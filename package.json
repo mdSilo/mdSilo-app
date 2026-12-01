@@ -34,7 +34,7 @@
     "@excalidraw/excalidraw": "0.18.0-3c916c5",
     "@headlessui/react": "^2.2.10",
     "@lezer/highlight": "^1.2.5",
-    "@lezer/markdown": "^1.8.1",
+    "@lezer/markdown": "^1.8.2",
     "@mdsilo/plugin-api": "workspace:*",
     "@mozilla/readability": "^0.6.0",
     "@popperjs/core": "^2.11.8",
