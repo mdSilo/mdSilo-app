@@ -25,7 +25,7 @@
     "markdown-it": "^15.0.3",
     "markdown-it-container": "^4.0.0",
     "markdown-it-mathjax": "^2.0.0",
-    "mermaid": "12.2.0",
+    "mermaid": "12.4.0",
     "mhchemparser": "4.2.1",
     "prosemirror-commands": "1.7.2",
     "prosemirror-dropcursor": "1.8.4",
