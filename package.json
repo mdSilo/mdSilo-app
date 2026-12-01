@@ -69,7 +69,7 @@
     "mdsmirror": "workspace:*",
     "mermaid": "12.2.0",
     "minisearch": "^7.2.0",
-    "moment": "2.30.1",
+    "moment": "2.31.0",
     "overlayscrollbars": "^2.17.0",
     "overlayscrollbars-react": "^0.5.7",
     "prosemirror-utils": "^1.2.2",
