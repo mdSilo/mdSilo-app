@@ -67,7 +67,7 @@
     "markmap-view": "0.18.12",
     "mdsilo-publish": "workspace:*",
     "mdsmirror": "workspace:*",
-    "mermaid": "12.2.0",
+    "mermaid": "12.4.0",
     "minisearch": "^7.2.0",
     "moment": "2.30.1",
     "overlayscrollbars": "^2.17.0",
