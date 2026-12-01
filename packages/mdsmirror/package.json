@@ -55,7 +55,7 @@
     "@storybook/addon-a11y": "^10.6.4",
     "@storybook/addon-docs": "^10.6.4",
     "@storybook/addon-webpack5-compiler-swc": "^4.0.2",
-    "@storybook/react-webpack5": "^10.6.4",
+    "@storybook/react-webpack5": "^10.6.9",
     "@storybook/test-runner": "^0.26.0",
     "@types/katex": "^0.16.8",
     "@types/lodash": "^4.17.27",
