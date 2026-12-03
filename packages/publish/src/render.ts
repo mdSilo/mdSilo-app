@@ -71,14 +71,16 @@ const EXTERNAL = /^(https?:|mailto:)/i;
 
 /** Remove the front matter (`---` ... `---` at the start). */
 export function stripFrontMatter(content: string): string {
-  const match = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/.exec(content);
-  return match ? content.slice(match[0].length) : content;
+  const clean = content.startsWith('\uFEFF') ? content.slice(1) : content;
+  const match = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/.exec(clean);
+  return match ? clean.slice(match[0].length) : clean;
 }
 
 /** The fields of the front matter, `key: value` lines. */
 export function frontMatter(content: string): Record<string, string> {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(\r?\n|$)/.exec(content);
-  const fields: Record<string, string> = {};
+  const clean = content.startsWith('\uFEFF') ? content.slice(1) : content;
+  const match = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(\r?\n|$)/.exec(clean);
+  const fields: Record<string, string> = Object.create(null);
   for (const line of match?.[1].split(/\r?\n/) ?? []) {
     const kv = /^([\w-]+)\s*:\s*(.*)$/.exec(line);
     if (kv) fields[kv[1].toLowerCase()] = kv[2].trim().replace(/^["']|["']$/g, '');
@@ -182,6 +184,7 @@ export function renderNote(content: string, page: string, resolver: Resolver, fe
 /** Plain text of HTML, for the search. */
 export const textOf = (html: string) =>
   html
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
     .replace(/<[^>]*>/g, ' ')
     .replace(/&(amp|lt|gt|quot|#39);/g, (_, e: string) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[e] as string)
     .replace(/\s+/g, ' ')

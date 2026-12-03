@@ -5,7 +5,10 @@ export default function isUrl(text: string) {
 
   try {
     const url = new URL(text);
-    return url.hostname !== "";
+    return (
+      (url.protocol === "http:" || url.protocol === "https:") &&
+      url.hostname !== ""
+    );
   } catch (err) {
     return false;
   }

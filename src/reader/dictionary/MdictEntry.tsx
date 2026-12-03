@@ -56,7 +56,9 @@ async function withResources(
     }),
   );
   return css.replace(CSS_URL, (all, dq, sq, bare) => {
-    const url = found.get(String(dq ?? sq ?? bare ?? "").trim());
+    const raw = String(dq ?? sq ?? bare ?? "").trim();
+    if (EXTERNAL.test(raw) && !/^data:image\//i.test(raw)) return "none";
+    const url = found.get(raw);
     return url ? `url("${url}")` : all;
   });
 }
@@ -87,8 +89,11 @@ async function stylesOf(
       }
     }),
   );
-  // the style sheet as text, in <style>: no closing it early
-  const css = [...files, ...fromMdd].join("\n").replace(/<\/style/gi, "");
+  // the style sheet as text, in <style>: no closing it early, no remote @import
+  const css = [...files, ...fromMdd]
+    .join("\n")
+    .replace(/<\/style/gi, "")
+    .replace(/@import\b[^;]*(?:;|$)/gi, "");
   return withResources(css, opened.mdds, urls);
 }
 
@@ -136,8 +141,12 @@ export default function MdictEntry({
         return;
       }
       const css = await stylesOf(ws, dict, opened, styles ?? [], urls);
+      if (cancelled) {
+        urls.splice(0).forEach((u) => URL.revokeObjectURL(u));
+        return;
+      }
       const sheet = root.querySelector("style[data-dict]");
-      if (!cancelled && sheet) sheet.textContent = css;
+      if (sheet) sheet.textContent = css;
       // with the styles of the dictionary applied
       adapt();
       const imgs = [
@@ -150,11 +159,15 @@ export default function MdictEntry({
             img.getAttribute("data-mdict-src") ?? "",
           );
           if (!url) return;
+          if (cancelled) {
+            URL.revokeObjectURL(url);
+            return;
+          }
           urls.push(url);
-          if (!cancelled) img.src = url;
+          img.src = url;
         }),
       );
-      if (cancelled) urls.forEach((u) => URL.revokeObjectURL(u));
+      if (cancelled) urls.splice(0).forEach((u) => URL.revokeObjectURL(u));
     })();
 
     const onClick = (e: Event) => {

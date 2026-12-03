@@ -1,14 +1,18 @@
 // Atomic writes, and the writes of the app hidden from the dir watcher.
 
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 /// suffix of the temp file written before renaming it to the target
 pub const TMP_SUFFIX: &str = ".mdsilo-tmp";
+
+/// monotonic counter for unique temp file names under concurrent writes
+static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// how long a write of the app is remembered
 const SELF_WRITE_TTL: Duration = Duration::from_secs(60);
@@ -27,10 +31,26 @@ pub fn is_temp(path: &Path) -> bool {
     .is_some_and(|name| name.ends_with(TMP_SUFFIX))
 }
 
-/// Write the file at once: to a temp file in the same dir, then renamed to
-/// the path, so a crash never leaves it half written. A symlink is written
-/// through, to keep the link.
-pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
+fn unique_tmp_path(path: &Path) -> PathBuf {
+  let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+  let tag = format!(
+    ".{}-{}{}",
+    std::process::id(),
+    TMP_SEQ.fetch_add(1, Ordering::Relaxed),
+    TMP_SUFFIX
+  );
+  // Keep total filename <= 240 bytes (well under 255-byte FS limits) while
+  // truncating on a valid UTF-8 char boundary.
+  let max_stem = 240usize.saturating_sub(1 + tag.len());
+  let mut end = name.len().min(max_stem);
+  while end > 0 && !name.is_char_boundary(end) {
+    end -= 1;
+  }
+  let stem = if end == 0 { "f" } else { &name[..end] };
+  path.with_file_name(format!(".{stem}{tag}"))
+}
+
+fn write_atomic_inner(path: &Path, data: &[u8], private: bool) -> io::Result<()> {
   if let Some(dir) = path.parent() {
     fs::create_dir_all(dir)?;
   }
@@ -39,17 +59,39 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
   if is_link {
     fs::write(path, data)?;
   } else {
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let tmp = path.with_file_name(format!(".{}{}", name, TMP_SUFFIX));
+    let tmp = unique_tmp_path(path);
+    let existing_perms = if !private {
+      fs::metadata(path).ok().map(|m| m.permissions())
+    } else {
+      None
+    };
     let written = (|| {
-      let mut file = File::create(&tmp)?;
+      let mut opts = OpenOptions::new();
+      opts.write(true).create_new(true);
+      #[cfg(unix)]
+      if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+      }
+      let mut file = opts.open(&tmp)?;
       file.write_all(data)?;
       file.sync_all()?;
-      // keep the permissions of the file replaced
-      if let Ok(meta) = fs::metadata(path) {
-        fs::set_permissions(&tmp, meta.permissions())?;
+      drop(file);
+      #[cfg(unix)]
+      if private {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+      } else if let Some(perms) = existing_perms {
+        fs::set_permissions(&tmp, perms)?;
       }
-      fs::rename(&tmp, path)
+      #[cfg(not(unix))]
+      let restore_perms = existing_perms;
+      fs::rename(&tmp, path)?;
+      #[cfg(not(unix))]
+      if let Some(perms) = restore_perms {
+        let _ = fs::set_permissions(path, perms);
+      }
+      Ok(())
     })();
     if let Err(e) = written {
       let _ = fs::remove_file(&tmp);
@@ -62,6 +104,19 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     Err(_) => forget_write(path),
   }
   Ok(())
+}
+
+/// Write the file at once: to a temp file in the same dir, then renamed to
+/// the path, so a crash never leaves it half written. A symlink is written
+/// through, to keep the link.
+pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
+  write_atomic_inner(path, data, false)
+}
+
+/// Same as `write_atomic`, creating the temp file with `0o600` permissions on
+/// Unix before any secret bytes are written.
+pub fn write_atomic_private(path: &Path, data: &[u8]) -> io::Result<()> {
+  write_atomic_inner(path, data, true)
 }
 
 fn remember_write(path: &Path, len: u64, modified: Option<SystemTime>) {
@@ -171,6 +226,29 @@ mod tests {
       fs::metadata(&target).unwrap().permissions().mode() & 0o777,
       0o600
     );
+    fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
+  fn handles_concurrent_writes_and_long_utf8_names() {
+    let dir = temp_dir("concurrent");
+    let path = dir.join("shared.md");
+    std::thread::scope(|s| {
+      for t in 0..8 {
+        let p = &path;
+        s.spawn(move || {
+          for i in 0..10 {
+            let body = format!("writer-{t}-iter-{i}");
+            write_atomic(p, body.as_bytes()).unwrap();
+          }
+        });
+      }
+    });
+    assert!(fs::read_to_string(&path).unwrap().starts_with("writer-"));
+    // 80 CJK chars = 240 bytes + ".md" = 243 bytes (still <= 255 bytes on disk)
+    let long = dir.join(format!("{}.md", "笔".repeat(80)));
+    write_atomic(&long, b"ok").unwrap();
+    assert_eq!(fs::read_to_string(&long).unwrap(), "ok");
     fs::remove_dir_all(&dir).unwrap();
   }
 }

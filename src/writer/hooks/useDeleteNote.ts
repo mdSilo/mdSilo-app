@@ -10,8 +10,11 @@ export default function useDeleteNote(noteId: string, noteTitle: string) {
   const dispatch = currentView.dispatch;
 
   const onDeleteClick = useCallback(async () => {
-    dispatch({ view: "default" });
-    doDeleteNote(noteId, noteTitle);
+    const { currentNoteId, besideNoteId } = store.getState();
+    if (!(besideNoteId === noteId && currentNoteId !== noteId)) {
+      dispatch({ view: "default" });
+    }
+    await doDeleteNote(noteId, noteTitle);
   }, [dispatch, noteId, noteTitle]);
 
   return onDeleteClick;

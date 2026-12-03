@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+} from "react";
 import copy from "copy-to-clipboard";
 import {
   TbArrowBackUp,
@@ -49,6 +57,7 @@ import {
   saveChat,
   newChat,
   openChatNote,
+  resolvePendingFetch,
   resolvePolish,
   retryLast,
   sendMessage,
@@ -78,6 +87,7 @@ export default function ChatPane() {
   const noteId = useChat((s) => s.noteId);
   const saveError = useChat((s) => s.saveError);
   const polish = useChat((s) => s.polish);
+  const pendingFetch = useChat((s) => s.pendingFetch);
   const providers = useAiProviders((s) => s.providers);
   const searchServices = useAiProviders((s) => s.searchServices);
   const web = useChat((s) => s.web);
@@ -91,6 +101,7 @@ export default function ChatPane() {
   const loaded = useAiProviders((s) => s.loaded);
   const [draft, setDraft] = useState("");
   const listRef = useRef<HTMLDivElement>(null);
+  const stickBottomRef = useRef(true);
   const { onOpenLink } = useLinkHandlers();
 
   useEffect(() => {
@@ -105,11 +116,11 @@ export default function ChatPane() {
     if (queued && !busy)
       void sendMessage(queued.prompt, view, { polish: queued.polish });
   }, [queued, busy, view]);
-  // the newest at the bottom, in sight
+  // keep the newest in sight unless the user scrolled up to read earlier text
   useEffect(() => {
     const list = listRef.current;
-    if (list) list.scrollTop = list.scrollHeight;
-  }, [messages]);
+    if (list && stickBottomRef.current) list.scrollTop = list.scrollHeight;
+  }, [messages, pendingFetch]);
 
   const viewNote = view.view === "md" ? view.params?.noteId : undefined;
   const kind = viewKindOf(view);
@@ -118,6 +129,14 @@ export default function ChatPane() {
   useEffect(() => {
     if (!scopes.includes(scope)) useChat.setState({ scope: "auto" });
   }, [scopes, scope]);
+  // keep `folder` synced with the currently open note when scope is "folder"
+  useEffect(() => {
+    if (scope === "folder" && viewNote) {
+      const nextFolder = folderOf(viewNote);
+      if (useChat.getState().folder !== nextFolder)
+        useChat.setState({ folder: nextFolder });
+    }
+  }, [scope, viewNote]);
   const scopeLabels: Record<Scope, string> = {
     auto: {
       note: t("This note"),
@@ -155,7 +174,10 @@ export default function ChatPane() {
   };
   const askTags = () => void sendMessage(tagsPrompt(usedTags()), view);
   const [made, setMade] = useState("");
+  const [reviewing, setReviewing] = useState(false);
   const review = async () => {
+    if (reviewing) return;
+    setReviewing(true);
     setMade(t("Reading your week…"));
     try {
       const id = await makeWeeklyReview();
@@ -167,6 +189,8 @@ export default function ChatPane() {
       await openInApp({ note: toWorkspacePath(ws, id) }, dispatch);
     } catch (e) {
       setMade(e instanceof Error ? e.message : String(e));
+    } finally {
+      setReviewing(false);
     }
   };
   const askViews = () =>
@@ -191,15 +215,19 @@ export default function ChatPane() {
     )}.`;
 
   /** a citation or a link of an answer: opened in the app */
-  const onClick = (e: MouseEvent<HTMLDivElement>, msg: ChatMsg) => {
-    const link = (e.target as HTMLElement).closest("a");
-    if (!link) return;
-    e.preventDefault();
-    const cite = link.classList.contains(CITE_CLASS)
-      ? msg.sources?.[Number(link.dataset.cite) - 1]?.href
-      : link.getAttribute("href");
-    if (cite) void onOpenLink(cite);
-  };
+  const onClick = useCallback(
+    (e: MouseEvent<HTMLDivElement>, msg: ChatMsg) => {
+      const link = (e.target as HTMLElement).closest("a");
+      if (!link) return;
+      e.preventDefault();
+      const cite = link.classList.contains(CITE_CLASS)
+        ? msg.sources?.[Number(link.dataset.cite) - 1]?.href
+        : link.getAttribute("href");
+      if (cite) void onOpenLink(cite);
+    },
+    [onOpenLink],
+  );
+  const onRetry = useCallback(() => void retryLast(view), [view]);
 
   return (
     <div
@@ -245,6 +273,18 @@ export default function ChatPane() {
           ))}
         </select>
         <span className="flex-1" />
+        {provider ? (
+          <span
+            className="hidden sm:inline text-xs truncate max-w-28 text-base-content/60"
+            title={
+              provider.settings?.chatModel
+                ? `${provider.label} · ${provider.settings.chatModel}`
+                : provider.label
+            }
+          >
+            {provider.settings?.chatModel || provider.label}
+          </span>
+        ) : null}
         <button
           type="button"
           className={`btn btn-xs btn-square ${web && canWeb ? "btn-primary" : "btn-ghost"}`}
@@ -287,7 +327,10 @@ export default function ChatPane() {
           type="button"
           className="btn btn-ghost btn-xs btn-square"
           title={t("Close (Ctrl/⌘+J)")}
-          onClick={() => setIsChatOpen(false)}
+          onClick={() => {
+            resolvePolish(undefined);
+            setIsChatOpen(false);
+          }}
         >
           <TbX size={16} />
         </button>
@@ -296,6 +339,11 @@ export default function ChatPane() {
       <div
         ref={listRef}
         className="flex flex-col flex-1 gap-3 p-2 overflow-y-auto text-sm"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stickBottomRef.current =
+            el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        }}
       >
         {loaded && providers.length === 0 ? (
           <div className="p-3 text-center">
@@ -319,6 +367,7 @@ export default function ChatPane() {
           <div className="flex flex-wrap items-center justify-center gap-1">
             <QuickButton
               label={t("Weekly review")}
+              disabled={reviewing}
               onClick={() => void review()}
             />
             <QuickButton
@@ -358,12 +407,41 @@ export default function ChatPane() {
               msg={msg}
               last={i === messages.length - 1}
               polishing={polish?.msgId === msg.id}
-              onClick={(e) => onClick(e, msg)}
-              onRetry={() => void retryLast(view)}
+              onClick={onClick}
+              onRetry={onRetry}
               chatNoteId={noteId}
             />
           ),
         )}
+        {pendingFetch ? (
+          <div
+            className="flex flex-col gap-2 p-2 text-xs border rounded border-warning/50 bg-warning/10"
+            data-testid="fetch-confirm"
+          >
+            <p className="font-medium">
+              {t("Allow AI to fetch this web page?")}
+            </p>
+            <p className="break-all font-mono text-base-content/80">
+              {pendingFetch.url}
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                className="btn btn-primary btn-xs"
+                onClick={() => resolvePendingFetch(true)}
+              >
+                {t("Allow")}
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs"
+                onClick={() => resolvePendingFetch(false)}
+              >
+                {t("Deny")}
+              </button>
+            </div>
+          </div>
+        ) : null}
         {saveError ? (
           <p className="text-xs text-error">
             {t("The chat could not be kept: {error}", { error: saveError })}
@@ -471,13 +549,20 @@ export default function ChatPane() {
 
 function QuickButton({
   label,
+  disabled,
   onClick,
 }: {
   label: string;
+  disabled?: boolean;
   onClick: () => void;
 }) {
   return (
-    <button type="button" className="btn btn-xs" onClick={onClick}>
+    <button
+      type="button"
+      className="btn btn-xs"
+      disabled={disabled}
+      onClick={onClick}
+    >
       {label}
     </button>
   );
@@ -491,7 +576,7 @@ function targetNote(): string | undefined {
   return undefined;
 }
 
-function Answer({
+const Answer = memo(function Answer({
   msg,
   last,
   polishing,
@@ -502,7 +587,7 @@ function Answer({
   msg: ChatMsg;
   last: boolean;
   polishing: boolean;
-  onClick: (e: MouseEvent<HTMLDivElement>) => void;
+  onClick: (e: MouseEvent<HTMLDivElement>, msg: ChatMsg) => void;
   onRetry: () => void;
   chatNoteId?: string;
 }) {
@@ -551,7 +636,7 @@ function Answer({
       {html ? (
         <div
           className="ai-answer prose prose-sm max-w-none break-words"
-          onClick={onClick}
+          onClick={(e) => onClick(e, msg)}
           dangerouslySetInnerHTML={{ __html: html }}
         />
       ) : null}
@@ -610,7 +695,7 @@ function Answer({
       ) : null}
     </div>
   );
-}
+});
 
 function IconAction({
   title,
@@ -638,6 +723,7 @@ function IconAction({
 function WebSources({ msg }: { msg: ChatMsg }) {
   const t = useT();
   const [saving, setSaving] = useState("");
+  const [saveErr, setSaveErr] = useState("");
   const pages = (msg.sources ?? [])
     .map((s, i) => ({ ...s, n: i + 1 }))
     .filter((s) => /^https?:\/\//i.test(s.href))
@@ -645,6 +731,7 @@ function WebSources({ msg }: { msg: ChatMsg }) {
   if (pages.length === 0) return null;
   const save = async (url: string, title?: string, excerpt?: string) => {
     setSaving(url);
+    setSaveErr("");
     try {
       const clip = await clipPage(url, title, excerpt);
       if (!clip) return;
@@ -662,6 +749,8 @@ function WebSources({ msg }: { msg: ChatMsg }) {
         ),
       }));
       await saveChat();
+    } catch (e) {
+      setSaveErr(e instanceof Error ? e.message : String(e));
     } finally {
       setSaving("");
     }
@@ -693,6 +782,7 @@ function WebSources({ msg }: { msg: ChatMsg }) {
           ) : null}
         </li>
       ))}
+      {saveErr ? <li className="text-error">{saveErr}</li> : null}
     </ul>
   );
 }

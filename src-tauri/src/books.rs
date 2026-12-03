@@ -22,6 +22,7 @@ fn chunk_offsets() -> impl Iterator<Item = u64> {
 
 /// The partial MD5 of a file: of its chunks at the offsets above, quick even
 /// for a big book, and the same for the same content wherever it is.
+#[allow(dead_code)]
 pub fn partial_md5(fs: &dyn WorkspaceFs, path: &Path) -> std::io::Result<String> {
   let size = fs
     .stat(path)
@@ -39,13 +40,42 @@ pub fn partial_md5(fs: &dyn WorkspaceFs, path: &Path) -> std::io::Result<String>
   Ok(hex(&hasher.finalize()))
 }
 
+fn partial_md5_file(path: &Path) -> std::io::Result<String> {
+  let mut file = File::open(path)?;
+  let size = file.metadata()?.len();
+  let mut hasher = Md5::new();
+  let mut buf = [0u8; CHUNK as usize];
+  for offset in chunk_offsets() {
+    if offset >= size {
+      break;
+    }
+    file.seek(SeekFrom::Start(offset))?;
+    let mut read_total = 0usize;
+    let want = ((size - offset).min(CHUNK)) as usize;
+    while read_total < want {
+      let n = file.read(&mut buf[read_total..want])?;
+      if n == 0 {
+        break;
+      }
+      read_total += n;
+    }
+    hasher.update(&buf[..read_total]);
+  }
+  Ok(hex(&hasher.finalize()))
+}
+
 /// The id of a book file, see partial_md5; empty if it cannot be read.
 #[tauri::command]
 pub async fn book_hash(file_path: String) -> String {
-  partial_md5(&LocalFs, Path::new(&file_path)).unwrap_or_else(|e| {
-    log_error(format!("Error on [book_hash, {file_path}]: {e:?}"));
-    String::new()
-  })
+  let path = file_path.clone();
+  tauri::async_runtime::spawn_blocking(move || partial_md5_file(Path::new(&path)))
+    .await
+    .map_err(|e| std::io::Error::other(e.to_string()))
+    .and_then(|r| r)
+    .unwrap_or_else(|e| {
+      log_error(format!("Error on [book_hash, {file_path}]: {e:?}"));
+      String::new()
+    })
 }
 
 /// The bytes of a file, sent as binary, not as a JSON array of numbers.
@@ -123,14 +153,19 @@ pub async fn read_book_file(
   start: u64,
   len: u64,
 ) -> Result<tauri::ipc::Response, String> {
-  let file = OPEN_BOOKS
-    .lock()
-    .map_err(|e| e.to_string())?
-    .files
-    .iter()
-    .find(|(i, _)| *i == id)
-    .map(|(_, f)| f.clone())
-    .ok_or_else(|| format!("the book file {id} is not open"))?;
+  let file = {
+    let mut open = OPEN_BOOKS.lock().map_err(|e| e.to_string())?;
+    let pos = open
+      .files
+      .iter()
+      .position(|(i, _)| *i == id)
+      .ok_or_else(|| format!("the book file {id} is not open"))?;
+    // LRU touch: move the accessed book to the back so active books aren't evicted
+    let entry = open.files.remove(pos).unwrap();
+    let f = entry.1.clone();
+    open.files.push_back(entry);
+    f
+  };
   let bytes =
     tauri::async_runtime::spawn_blocking(move || -> std::io::Result<Vec<u8>> {
       let mut file = file
@@ -174,7 +209,11 @@ pub async fn shrink_book_images(file_path: String) -> Result<usize, String> {
 /// Write bytes to a file, e.g. the cover of a book cached.
 #[tauri::command]
 pub async fn write_file_bytes(file_path: String, data: Vec<u8>) -> bool {
-  LocalFs.write_atomic(Path::new(&file_path), &data).is_ok()
+  tauri::async_runtime::spawn_blocking(move || {
+    LocalFs.write_atomic(Path::new(&file_path), &data).is_ok()
+  })
+  .await
+  .unwrap_or(false)
 }
 
 /// Write the bytes of the request, sent as binary (a big book), to the file

@@ -129,12 +129,15 @@ impl IndexDb {
       .conn
       .transaction::<_, diesel::result::Error, _>(|conn| {
         for path in paths {
+          // Range predicate is UTF-8 byte-exact (unlike SQLite substr which
+          // counts characters) and uses the PRIMARY KEY index.
+          // ASCII '/' is 0x2F and '0' is 0x30.
           diesel::sql_query(
-            "DELETE FROM files WHERE path = ? OR substr(path, 1, ?) = ?",
+            "DELETE FROM files WHERE path = ? OR (path >= ? AND path < ?)",
           )
           .bind::<Text, _>(path)
-          .bind::<Integer, _>(path.len() as i32 + 1)
           .bind::<Text, _>(format!("{path}/"))
+          .bind::<Text, _>(format!("{path}0"))
           .execute(conn)?;
         }
         Ok(())
@@ -228,12 +231,18 @@ mod tests {
       parsed
     );
     assert_eq!(db.all().len(), 3);
-    // a dir: its files too, not the paths sharing its prefix
-    db.put(&[row("subway.md", &Parsed::default())]).unwrap();
-    db.delete(&["sub".to_string()]).unwrap();
+    // a dir: its files too, not the paths sharing its prefix (ASCII and UTF-8)
+    db.put(&[
+      row("subway.md", &Parsed::default()),
+      row("笔记", &Parsed::default()),
+      row("笔记/随笔.md", &Parsed::default()),
+      row("笔记本.md", &Parsed::default()),
+    ])
+    .unwrap();
+    db.delete(&["sub".to_string(), "笔记".to_string()]).unwrap();
     let mut paths: Vec<String> = db.all().into_iter().map(|r| r.path).collect();
     paths.sort();
-    assert_eq!(paths, ["a.md", "subway.md"]);
+    assert_eq!(paths, ["a.md", "subway.md", "笔记本.md"]);
     assert!(!db.book_indexed("h"));
     db.set_book_indexed("h", true).unwrap();
     assert!(db.book_indexed("h"));
@@ -241,7 +250,7 @@ mod tests {
     assert!(!db.book_indexed("h"));
     drop(db);
     // reopened: kept
-    assert_eq!(IndexDb::open(&path).unwrap().all().len(), 2);
+    assert_eq!(IndexDb::open(&path).unwrap().all().len(), 3);
     std::fs::remove_dir_all(&dir).unwrap();
   }
 }

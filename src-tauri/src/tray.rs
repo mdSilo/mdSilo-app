@@ -25,25 +25,28 @@ pub fn setup<R: Runtime>(app: &mut App<R>) -> tauri::Result<()> {
 
   builder
     .on_menu_event(|app, event| {
-      let Some(window) = app.get_webview_window(MAIN_WIN) else {
-        return;
-      };
-
+      let window = app.get_webview_window(MAIN_WIN);
       match event.id.as_ref() {
         "show" => {
-          let _ = window.set_focus();
-          let _ = window.show();
+          if let Some(window) = window {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+          }
         }
         "hide" => {
-          let _ = window.hide();
+          if let Some(window) = window {
+            let _ = window.hide();
+          }
         }
         // the first quit closes the window (the guard does): the app quits
         // once it is gone, see lib.rs; the next quit, or no window to close,
         // quits at once
-        "quit"
-          if QUITTING.swap(true, Ordering::SeqCst) || window.close().is_err() =>
-        {
-          app.exit(0)
+        "quit" => {
+          let closed_ok = window.as_ref().is_some_and(|w| w.close().is_ok());
+          if QUITTING.swap(true, Ordering::SeqCst) || !closed_ok {
+            app.exit(0);
+          }
         }
         _ => {}
       }
@@ -53,9 +56,9 @@ pub fn setup<R: Runtime>(app: &mut App<R>) -> tauri::Result<()> {
         && button == tauri::tray::MouseButton::Left
         && let Some(window) = tray.app_handle().get_webview_window(MAIN_WIN)
       {
-        let _ = window.set_focus();
         let _ = window.unminimize();
         let _ = window.show();
+        let _ = window.set_focus();
       }
     })
     .build(app)?;

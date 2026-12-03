@@ -85,9 +85,11 @@ async function follow(from: string, to: string) {
     const { moveIssueNotePaths } = await import("@/issue/issueStore");
     await moveIssueNotePaths(from, to);
   }
+  if (store.getState().initDir !== initDir) return;
   if (kind !== "note" && layout === "workspace") {
     await followBooks(initDir, from, to);
   }
+  if (store.getState().initDir !== initDir) return;
   for (const listener of listeners) listener({ from, to });
 }
 

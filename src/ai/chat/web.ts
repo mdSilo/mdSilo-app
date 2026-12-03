@@ -1,6 +1,7 @@
 import { blocksOf, textOf } from "@/reader/blocks";
 import { articleOfPage, decodeHtml, readBytes } from "@/feed/fullText";
 import { clipArticle } from "@/feed/clip";
+import { isPublicWebUrl } from "@/host/web/feed";
 import type { ServerTool, ToolCall, ToolSpec } from "../protocol";
 import type { AiProvider, SearchService } from "../providers";
 import { fetchJson } from "../transport";
@@ -112,7 +113,9 @@ export async function readPage(
   url: string,
 ): Promise<{ title: string; html: string; paragraphs: string[] }> {
   if (!/^https?:\/\//i.test(url)) throw new Error(`Not a web address: ${url}`);
-  const html = decodeHtml(await readBytes(url));
+  if (!isPublicWebUrl(url))
+    throw new Error(`Private or local addresses cannot be fetched: ${url}`);
+  const html = decodeHtml(await readBytes(url, true));
   const page = await articleOfPage(html, url);
   const doc = new DOMParser().parseFromString(page?.html ?? html, "text/html");
   let paragraphs = blocksOf(doc).map(textOf);
@@ -135,6 +138,7 @@ export async function runWebTool(
   call: ToolCall,
   service: SearchService | undefined,
   first: number,
+  confirmFetch?: (url: string) => Promise<boolean>,
 ): Promise<ToolResult> {
   try {
     if (!call.input) throw new Error("The input is not valid JSON.");
@@ -152,6 +156,17 @@ export async function runWebTool(
       };
     }
     const url = String(call.input.url ?? "").trim();
+    if (!/^https?:\/\//i.test(url))
+      throw new Error(`Not a web address: ${url}`);
+    if (!isPublicWebUrl(url))
+      throw new Error(`Private or local addresses cannot be fetched: ${url}`);
+    if (confirmFetch && !(await confirmFetch(url))) {
+      return {
+        text: `Error: The user declined to fetch ${url}.`,
+        chunks: [],
+        step: `fetch_page: declined`,
+      };
+    }
     const { title, paragraphs } = await readPage(url);
     const chunks: Chunk[] = [];
     let used = 0;

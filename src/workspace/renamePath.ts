@@ -8,12 +8,17 @@ import { normalizeSlash, renameFile } from "./util";
 /** a name of a file: none of the characters some systems do not allow */
 export const BAD_NAME = /[\\/:*?"<>|]/;
 
+/** Windows reserved device names */
+const RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+
 /** Why the name can not be used, if so: a name only, not a path */
 export const invalidName = (name: string): string | undefined => {
   if (!name) return t("Enter a name");
   if (BAD_NAME.test(name)) return 'A name can not contain \\ / : * ? " < > |';
   // hidden, never listed; or `.` and `..`
   if (name.startsWith(".")) return "A name can not start with .";
+  if (name.endsWith(".")) return "A name can not end with .";
+  if (RESERVED_NAME.test(name)) return "This name is reserved by the system";
   return undefined;
 };
 
@@ -53,7 +58,9 @@ export async function renamePath(
   const invalid = invalidName(name);
   if (invalid) return invalid;
   const src = normalizeSlash(from);
-  const to = `${src.slice(0, src.lastIndexOf("/"))}/${name}${ext}`;
+  const slash = src.lastIndexOf("/");
+  if (slash < 0) return t("Failed to rename");
+  const to = `${src.slice(0, slash)}/${name}${ext}`;
   if (to === src) return undefined;
   if (await invoke<boolean>("file_exist", { filePath: to }).catch(() => false))
     return `${name}${ext} already exists`;

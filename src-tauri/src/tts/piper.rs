@@ -103,20 +103,26 @@ impl Engine for Piper {
     options: &SpeakOptions,
     config: &Config,
   ) -> Result<Audio> {
-    let voices = self.voices(config)?;
+    let dir = config.get("voices").ok_or("No folder of Piper voices")?;
+    let voices = voices_in(Path::new(dir));
     let lang = options.lang.as_deref().unwrap_or("").to_lowercase();
     let base = lang.split('-').next().unwrap_or("").to_string();
-    let model = options
-      .voice
-      .clone()
-      .or_else(|| {
+    let model = match &options.voice {
+      Some(requested) => {
+        // Ensure requested voice model belongs to the configured voices dir
         voices
           .iter()
-          .find(|v| !base.is_empty() && v.lang.to_lowercase().starts_with(&base))
-          .or(voices.first())
+          .find(|v| v.id == *requested)
           .map(|v| v.id.clone())
-      })
-      .ok_or("No Piper voice")?;
+          .ok_or_else(|| "Requested Piper voice not found in voices folder".to_string())?
+      }
+      None => voices
+        .iter()
+        .find(|v| !base.is_empty() && v.lang.to_lowercase().starts_with(&base))
+        .or(voices.first())
+        .map(|v| v.id.clone())
+        .ok_or("No Piper voice")?,
+    };
     audio_of("wav", |path| {
       let mut command = Command::new(program(config));
       command.args(["-m", &model, "-f"]).arg(path);

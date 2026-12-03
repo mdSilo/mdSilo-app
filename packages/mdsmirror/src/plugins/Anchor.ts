@@ -6,7 +6,7 @@ import textToSlug from "../core/queries/textToSlug";
 
 /** Unique ids from the slugs of the text: `slug`, then `slug-1`... */
 const uniqueIds = (prefix?: string) => {
-  const seen: Record<string, number> = {};
+  const seen: Record<string, number> = Object.create(null);
   return (text: string) => {
     const slug = textToSlug(text, 0, prefix);
     const count = seen[slug] || 0;

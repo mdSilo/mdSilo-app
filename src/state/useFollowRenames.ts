@@ -21,20 +21,25 @@ export default function useFollowRenames(
           path ? movedPath(normalizeSlash(path), from, to) : undefined;
         if (view.view === "md" && view.params) {
           const noteId = moved(view.params.noteId);
-          if (!noteId) return;
           const stackIds = view.params.stackIds?.map((id) => moved(id) ?? id);
+          const stackChanged = Boolean(
+            stackIds &&
+              view.params.stackIds &&
+              stackIds.some((id, i) => id !== view.params!.stackIds![i]),
+          );
+          if (!noteId && !stackChanged) return;
           dispatch({
             view: "md",
             params: {
               ...view.params,
-              noteId,
+              noteId: noteId ?? view.params.noteId,
               ...(stackIds ? { stackIds } : {}),
             },
           });
         } else if (view.view === "book") {
           // the book open is at the new path already: not opened again
           const path = moved(view.bookPath);
-          if (path) dispatch({ view: "book", path });
+          if (path) dispatch({ view: "book", path, cfi: view.bookCfi });
         } else if (view.view === "drawing") {
           const path = moved(view.drawingPath);
           if (path) dispatch({ view: "drawing", path });

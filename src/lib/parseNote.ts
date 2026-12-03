@@ -1,6 +1,7 @@
 import {
   findNoteLinks,
   HASHTAG_REGEX,
+  isEscapedAt,
   maskCode,
   safeDecode,
 } from "@/lib/mdlink";
@@ -58,15 +59,15 @@ export const issueLinks = (content: string): number[] =>
  * The books linked, by id or by title (`{{title}}`, `[x](book:title)`), in
  * order, once each; not in code.
  */
-export function bookLinks(content: string): string[] {
+export function bookLinks(content: string, preMasked?: string): string[] {
   if (!content.includes("book:") && !content.includes("{{")) return [];
-  const masked = maskCode(content);
+  const masked = preMasked ?? maskCode(content);
   const found: Array<[number, string]> = [];
   for (const m of masked.matchAll(BOOK_LINK_REGEX))
     found.push([m.index ?? 0, m[1]]);
   for (const m of masked.matchAll(ITEM_LINK_REGEX)) {
     const index = m.index ?? 0;
-    if (index > 0 && masked[index - 1] === "\\") continue;
+    if (isEscapedAt(masked, index)) continue;
     found.push([index, m[1].replace(/\\([!-/:-@[-`{-~])/g, "$1")]);
   }
   const refs = found
@@ -77,11 +78,16 @@ export function bookLinks(content: string): string[] {
 }
 
 export function parseNote(content: string): Parsed {
+  const needMask =
+    content.includes("[") ||
+    content.includes("book:") ||
+    content.includes("{{");
+  const masked = needMask ? maskCode(content) : content;
   return {
-    links: findNoteLinks(content).map((link) => link.title),
+    links: findNoteLinks(content, masked).map((link) => link.title),
     tags: noteTags(content),
     issues: issueLinks(content),
-    books: bookLinks(content),
+    books: bookLinks(content, masked),
     has_tasks: MAYBE_TASKS.test(content),
   };
 }

@@ -15,6 +15,7 @@ fn client() -> Result<&'static reqwest::blocking::Client> {
     LazyLock::new(|| {
       reqwest::blocking::Client::builder()
         .user_agent(concat!("mdsilo/", env!("CARGO_PKG_VERSION")))
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|e| e.to_string())
@@ -119,10 +120,21 @@ pub struct Azure {
   voices: Mutex<Option<(String, Vec<Voice>)>>,
 }
 
+fn valid_azure_region(region: &str) -> bool {
+  !region.is_empty()
+    && region.len() <= 32
+    && region
+      .bytes()
+      .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 impl Azure {
   fn endpoint(config: &Config, path: &str) -> Result<(String, String)> {
     let key = setting(config, "key").ok_or("No key of Azure Speech")?;
     let region = setting(config, "region").ok_or("No region of Azure Speech")?;
+    if !valid_azure_region(region) {
+      return Err(format!("Invalid Azure Speech region: {region}"));
+    }
     Ok((
       format!("https://{region}.tts.speech.microsoft.com/cognitiveservices/{path}"),
       key.to_string(),
@@ -160,11 +172,13 @@ impl Engine for Azure {
 
   fn voices(&self, config: &Config) -> Result<Vec<Voice>> {
     let (url, key) = Self::endpoint(config, "voices/list")?;
-    let mut cached = self.voices.lock().unwrap();
-    if let Some((of, voices)) = cached.as_ref()
-      && *of == url
     {
-      return Ok(voices.clone());
+      let cached = self.voices.lock().unwrap_or_else(|e| e.into_inner());
+      if let Some((of, voices)) = cached.as_ref()
+        && *of == url
+      {
+        return Ok(voices.clone());
+      }
     }
     let response = client()?
       .get(&url)
@@ -172,6 +186,7 @@ impl Engine for Azure {
       .send()
       .map_err(|e| e.to_string())?;
     let voices = parse_azure_voices(&checked(response)?)?;
+    let mut cached = self.voices.lock().unwrap_or_else(|e| e.into_inner());
     *cached = Some((url, voices.clone()));
     Ok(voices)
   }

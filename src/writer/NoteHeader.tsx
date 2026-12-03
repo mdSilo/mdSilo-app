@@ -23,6 +23,7 @@ import { exportPdf, exportPng } from "@/writer/hooks/useExport";
 import { store, useStore } from "@/state/store";
 import useIsMobile from "@/lib/hooks/useIsMobile";
 import { closeBeside, reloadBeside, swapBeside } from "@/writer/beside";
+import { flushSave } from "@/workspace/pendingSaves";
 import { openFilePath } from "@/workspace/open";
 import { Spinner, Tooltip } from "@/ui/ui";
 import Portal from "@/ui/Portal";
@@ -48,7 +49,9 @@ export default function NoteHeader({
 }) {
   const t = useT();
   const currentNote = useCurrentMdContext();
-  const note = useStore((state) => state.notes.get(currentNote.id));
+  const noteTitle = useStore(
+    (state) => state.notes.get(currentNote.id)?.title,
+  );
 
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const [popperElement, setPopperElement] = useState<HTMLElement | null>(null);
@@ -64,9 +67,10 @@ export default function NoteHeader({
   const darkMode = useStore((state) => state.darkMode);
   const setRawMode = useStore((state) => state.setRawMode);
   const pluginModes = usePluginNoteModes();
-  // the mode is of all the notes: the ones shown read again, as saved
+  // the mode is of all the notes: flush pending saves first, then read again
   const setRaw = useCallback(
     async (mode: string) => {
+      await flushSave();
       const shown = store.getState().currentNoteId;
       if (shown) await openFilePath(shown, true);
       await reloadBeside();
@@ -299,7 +303,7 @@ export default function NoteHeader({
                     </DropdownItem>
                     <DropdownItem
                       onClick={() =>
-                        exportPdf(note?.title ?? "", darkMode, beside)
+                        exportPdf(noteTitle ?? "", darkMode, beside)
                       }
                       className="border-t border-base-300"
                     >
@@ -325,7 +329,7 @@ export default function NoteHeader({
         <Portal>
           <NoteDelModal
             noteId={currentNote.id}
-            noteTitle={note?.title ?? ""}
+            noteTitle={noteTitle ?? ""}
             isOpen={isNoteDelModalOpen}
             handleClose={() => setIsNoteDelModalOpen(false)}
           />

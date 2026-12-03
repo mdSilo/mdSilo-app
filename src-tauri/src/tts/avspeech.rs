@@ -3,9 +3,8 @@
 //! an utterance is written to buffers (`writeUtterance:toBufferCallback:`),
 //! made a WAV here.
 
-use std::cell::RefCell;
 use std::ptr::NonNull;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use block2::RcBlock;
@@ -48,39 +47,60 @@ fn all_voices() -> Vec<Voice> {
   }
 }
 
-/// The first channel of a buffer, as 16-bit samples, and its rate; none at
-/// the end (an empty buffer).
+enum BufferEvent {
+  Samples(f64, Vec<i16>),
+  End,
+  Unsupported,
+}
+
+/// The first channel of a buffer, as 16-bit samples, and its rate.
 ///
 /// # Safety
 /// `buffer` is a buffer given to the callback of `writeUtterance`.
-unsafe fn samples_of(buffer: &AVAudioBuffer) -> Option<(f64, Vec<i16>)> {
-  let pcm = buffer.downcast_ref::<AVAudioPCMBuffer>()?;
+unsafe fn samples_of(buffer: &AVAudioBuffer) -> BufferEvent {
+  let Some(pcm) = buffer.downcast_ref::<AVAudioPCMBuffer>() else {
+    return BufferEvent::End;
+  };
   // SAFETY: the buffer is valid during the callback; the channel data has
   // frameLength frames, interleaved or not
   unsafe {
     let frames = pcm.frameLength() as usize;
     if frames == 0 {
-      return None;
+      return BufferEvent::End;
     }
     let format = pcm.format();
-    let stride = if format.isInterleaved() {
-      format.channelCount() as usize
-    } else {
-      1
-    };
+    let channels = format.channelCount() as usize;
+    if channels == 0 {
+      return BufferEvent::Unsupported;
+    }
+    let stride = if format.isInterleaved() { channels } else { 1 };
     let common = format.commonFormat();
     let samples = if common == AVAudioCommonFormat::PCMFormatInt16 {
-      let data = (*pcm.int16ChannelData()).as_ptr();
+      let channels_ptr = pcm.int16ChannelData();
+      if channels_ptr.is_null() {
+        return BufferEvent::Unsupported;
+      }
+      let data = (*channels_ptr).as_ptr();
+      if data.is_null() {
+        return BufferEvent::Unsupported;
+      }
       (0..frames).map(|i| *data.add(i * stride)).collect()
     } else if common == AVAudioCommonFormat::PCMFormatFloat32 {
-      let data = (*pcm.floatChannelData()).as_ptr();
+      let channels_ptr = pcm.floatChannelData();
+      if channels_ptr.is_null() {
+        return BufferEvent::Unsupported;
+      }
+      let data = (*channels_ptr).as_ptr();
+      if data.is_null() {
+        return BufferEvent::Unsupported;
+      }
       (0..frames)
         .map(|i| (*data.add(i * stride) * 32767.0).clamp(-32768.0, 32767.0) as i16)
         .collect()
     } else {
-      return None;
+      return BufferEvent::Unsupported;
     };
-    Some((format.sampleRate(), samples))
+    BufferEvent::Samples(format.sampleRate(), samples)
   }
 }
 
@@ -111,10 +131,13 @@ impl Engine for AvSpeech {
     options: &SpeakOptions,
     _: &Config,
   ) -> Result<Audio> {
-    let (sender, buffers) = mpsc::channel::<Option<(f64, Vec<i16>)>>();
+    let (sender, buffers) = mpsc::channel::<BufferEvent>();
     let text = text.to_string();
     let voice = options.voice.clone();
     let lang = options.lang.clone();
+    let alive: Arc<Mutex<Option<objc2::rc::Retained<AVSpeechSynthesizer>>>> =
+      Arc::new(Mutex::new(None));
+    let alive_main = Arc::clone(&alive);
     // made on the main thread, its run loop delivering the buffers
     DispatchQueue::main().exec_async(move || {
       // SAFETY: the synthesizer and the utterance made and used here, on the
@@ -135,13 +158,16 @@ impl Engine for AvSpeech {
         utterance.setVoice(chosen.as_deref());
         // the synthesizer alive until the last buffer, then let go (it
         // keeps the block, the block kept it)
-        let alive = RefCell::new(Some(synth.clone()));
+        if let Ok(mut guard) = alive_main.lock() {
+          *guard = Some(synth.clone());
+        }
+        let alive_cb = Arc::clone(&alive_main);
         let block = RcBlock::new(move |buffer: NonNull<AVAudioBuffer>| {
-          let samples = samples_of(buffer.as_ref());
-          let end = samples.is_none();
-          let _ = sender.send(samples);
-          if end {
-            alive.borrow_mut().take();
+          let event = samples_of(buffer.as_ref());
+          let end = !matches!(event, BufferEvent::Samples(_, _));
+          let _ = sender.send(event);
+          if end && let Ok(mut guard) = alive_cb.lock() {
+            guard.take();
           }
         });
         synth.writeUtterance_toBufferCallback(&utterance, RcBlock::as_ptr(&block));
@@ -149,16 +175,29 @@ impl Engine for AvSpeech {
     });
     let mut rate = 22050.0;
     let mut samples = Vec::new();
+    let release_synth = |alive: &Arc<Mutex<Option<objc2::rc::Retained<AVSpeechSynthesizer>>>>| {
+      if let Ok(mut guard) = alive.lock() {
+        guard.take();
+      }
+    };
     loop {
       match buffers.recv_timeout(BUFFER_TIMEOUT) {
-        Ok(Some((r, s))) => {
+        Ok(BufferEvent::Samples(r, s)) => {
           rate = r;
           samples.extend(s);
         }
-        Ok(None) => break,
-        Err(_) => return Err("The speech of macOS does not answer".into()),
+        Ok(BufferEvent::End) => break,
+        Ok(BufferEvent::Unsupported) => {
+          release_synth(&alive);
+          return Err("Unsupported audio buffer format from macOS speech".into());
+        }
+        Err(_) => {
+          release_synth(&alive);
+          return Err("The speech of macOS does not answer".into());
+        }
       }
     }
+    release_synth(&alive);
     if samples.is_empty() {
       return Err("The speech of macOS made no audio".into());
     }

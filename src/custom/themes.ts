@@ -72,17 +72,25 @@ export const themeInfoOf = (theme: CustomTheme): ThemeInfo => ({
   dark: theme.dark,
 });
 
-// only variables, and values that can't end the rule
+// only safe theme ids, variables, and values that can't break out or fetch
+const SAFE_THEME_ID = /^[a-zA-Z0-9_-]{1,64}$/;
 const VAR = /^--[a-z0-9-]+$/;
-const cleanValue = (value: string) => value.replace(/[;{}<>]/g, "").trim();
+const cleanValue = (value: string) => {
+  const cleaned = value.replace(/[\r\n\f;{}<>]/g, "").trim();
+  if (/(?:url|expression)\s*\(|@import\b/i.test(cleaned)) return "";
+  return cleaned;
+};
 
 /** The CSS of themes, as daisyUI themes. */
 export function themeCss(themes: CustomTheme[]): string {
   return themes
+    .filter((theme) => SAFE_THEME_ID.test(theme.id))
     .map((theme) => {
       const vars = Object.entries(theme.vars)
         .filter(([key]) => VAR.test(key))
-        .map(([key, value]) => `  ${key}: ${cleanValue(value)};`)
+        .map(([key, value]) => [key, cleanValue(value)] as const)
+        .filter(([, value]) => Boolean(value))
+        .map(([key, value]) => `  ${key}: ${value};`)
         .join("\n");
       return `[data-theme="${themeName(theme)}"] {\n  color-scheme: ${theme.dark ? "dark" : "light"};\n${vars}\n}`;
     })
@@ -111,11 +119,16 @@ export function parseThemeCss(
 
 /** The variables of a theme applied, read from the page (to start a theme from it). */
 export function themeVarsOf(dataTheme: string): Record<string, string> {
-  const el = document.createElement("div");
-  el.dataset.theme = dataTheme;
-  el.hidden = true;
-  document.body.appendChild(el);
-  const style = getComputedStyle(el);
+  const active = document.documentElement.dataset.theme === dataTheme;
+  let el: HTMLDivElement | undefined;
+  const target = active
+    ? document.documentElement
+    : ((el = document.createElement("div")),
+      (el.dataset.theme = dataTheme),
+      (el.hidden = true),
+      document.body.appendChild(el),
+      el);
+  const style = getComputedStyle(target);
   const vars: Record<string, string> = {};
   for (const key of [
     ...THEME_COLORS.map((c) => `--color-${c}`),
@@ -124,17 +137,23 @@ export function themeVarsOf(dataTheme: string): Record<string, string> {
     const value = style.getPropertyValue(key).trim();
     if (value) vars[key] = value;
   }
-  el.remove();
+  el?.remove();
   return vars;
 }
+
+let hexCtx: CanvasRenderingContext2D | null | undefined;
 
 /** A CSS color as `#rrggbb`, for color inputs; '' if it can't be drawn. */
 export function toHex(color: string): string {
   if (/^#[0-9a-f]{6}$/i.test(color)) return color.toLowerCase();
   try {
-    const ctx = document
-      .createElement("canvas")
-      .getContext("2d", { willReadFrequently: true });
+    if (hexCtx === undefined) {
+      const canvas = document.createElement("canvas");
+      canvas.width = 1;
+      canvas.height = 1;
+      hexCtx = canvas.getContext("2d", { willReadFrequently: true });
+    }
+    const ctx = hexCtx;
     if (!ctx) return "";
     ctx.fillStyle = "#000";
     ctx.fillStyle = color;

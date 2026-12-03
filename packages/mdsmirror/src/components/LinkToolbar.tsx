@@ -83,9 +83,11 @@ export default class LinkToolbar extends React.Component<Props> {
 
     if (this.props.searchTriggerOpen) {
       this.props.resetSearchTrigger && this.props.resetSearchTrigger();
-      dispatch(view.state.tr.delete(from - 2, from));
-      from = from - 2;
-      to = to - 2;
+      if (from >= 2) {
+        dispatch(view.state.tr.delete(from - 2, from));
+        from = from - 2;
+        to = to - 2;
+      }
     }
 
     const href = `creating#${title}…`;
@@ -132,9 +134,11 @@ export default class LinkToolbar extends React.Component<Props> {
 
     if (this.props.searchTriggerOpen) {
       this.props.resetSearchTrigger && this.props.resetSearchTrigger();
-      dispatch(view.state.tr.delete(from - 2, from));
-      from = from - 2;
-      to = to - 2;
+      if (from >= 2) {
+        dispatch(view.state.tr.delete(from - 2, from));
+        from = from - 2;
+        to = to - 2;
+      }
     }
 
     dispatch(

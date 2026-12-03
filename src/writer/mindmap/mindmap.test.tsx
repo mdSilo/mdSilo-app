@@ -30,9 +30,26 @@ describe("Mindmap", () => {
       { content: string; children: { content: string }[] },
     ];
     expect(svg.id).toBe("mindmap");
-    expect(options.id).toBe("My Map");
+    expect(options.id).toBe("mm-My-Map");
     expect(root.content).toBe("Root");
     expect(root.children[0].content).toBe("Child");
+  });
+
+  test("sanitizes raw HTML in markdown nodes", () => {
+    render(
+      <Mindmap
+        title="x hidden fixed"
+        mdValue={'# Safe <img src=x onerror="alert(1)">'}
+      />,
+    );
+    const [, options, root] = vi.mocked(Markmap.create).mock.calls.at(-1) as unknown as [
+      SVGSVGElement,
+      { id: string },
+      { content: string },
+    ];
+    expect(options.id).toBe("mm-x-hidden-fixed");
+    expect(root.content).not.toContain("<img");
+    expect(root.content).toContain("&lt;img");
   });
 
   test("skips empty content", () => {
@@ -65,13 +82,11 @@ describe("Mindmap", () => {
     expect(svg).toContain("background-color:white");
   });
 
-  test("falls back to the mindmap folder when the dialog is cancelled", async () => {
+  test("does not write when the save dialog is cancelled", async () => {
+    vi.mocked(dialog.save).mockResolvedValueOnce(null);
     render(<Mindmap title="" mdValue="# a" initDir="/root" />);
     await userEvent.click(screen.getByText("SAVE RAW SVG"));
-    await waitFor(() => expect(writeFile).toHaveBeenCalled());
-    expect(vi.mocked(writeFile).mock.calls[0][0]).toBe(
-      "/root/mindmap/untitled-mindmap.svg",
-    );
+    expect(writeFile).not.toHaveBeenCalled();
   });
 
   test("does not save without an init dir", async () => {

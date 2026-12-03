@@ -27,14 +27,23 @@ export default class WikiLink extends Mark {
           }),
         },
       ],
-      toDOM: (node) => [
-        "a",
-        {
-          ...node.attrs,
-          rel: "noopener noreferrer nofollow",
-        },
-        0,
-      ],
+      toDOM: (node) => {
+        const rawHref =
+          typeof node.attrs.href === "string" ? node.attrs.href : "";
+        const safeHref = /^\s*(javascript|vbscript|data):/i.test(rawHref)
+          ? "#"
+          : rawHref;
+        return [
+          "a",
+          {
+            ...node.attrs,
+            href: safeHref,
+            "wiki-link": safeHref,
+            rel: "noopener noreferrer nofollow",
+          },
+          0,
+        ];
+      },
     };
   }
 
@@ -56,14 +65,15 @@ export default class WikiLink extends Mark {
 
         if (okay) {
           const hrefLink = href.trim(); //.replace(/\s/g, '_');
-          tr.replaceWith(start, end, this.editor.schema.text(href)).addMark(
+          const label = (_alt || href).trim() || href;
+          tr.replaceWith(start, end, this.editor.schema.text(label)).addMark(
             start,
-            start + href.length,
+            start + label.length,
             type.create({ href: hrefLink })
           );
+          // create new use href as title if not existing
+          this.options.onCreateLink && this.options.onCreateLink(hrefLink);
         }
-        // create new use href as title if not existing
-        this.options.onCreateLink && this.options.onCreateLink(href.trim());
 
         return tr;
       }),

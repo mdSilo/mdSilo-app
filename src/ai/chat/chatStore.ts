@@ -61,6 +61,8 @@ type ChatState = {
   queued?: Queued;
   /** the text selected in a note to polish, answered by `resolvePolish` */
   polish?: { msgId?: string; resolve: (text?: string) => void };
+  /** a web page fetch waiting for explicit user confirmation */
+  pendingFetch?: { url: string; resolve: (allowed: boolean) => void };
 };
 
 const fresh = () => ({
@@ -73,6 +75,7 @@ const fresh = () => ({
   noteId: undefined,
   saveError: undefined,
   queued: undefined,
+  pendingFetch: undefined,
 });
 
 export const useChat = create<ChatState>(() => ({
@@ -121,11 +124,23 @@ export function resolvePolish(text?: string) {
   polish?.resolve(text?.trim() || undefined);
 }
 
+/** Allow or deny a pending AI web page fetch. */
+export function resolvePendingFetch(allowed: boolean) {
+  const pending = useChat.getState().pendingFetch;
+  if (!pending) return;
+  useChat.setState({ pendingFetch: undefined });
+  pending.resolve(allowed);
+}
+
 export function stopChat() {
+  resolvePendingFetch(false);
   useChat.getState().controller?.abort();
 }
 
+let openSeq = 0;
+
 export function newChat() {
+  openSeq++;
   stopChat();
   resolvePolish(undefined);
   useChat.setState(fresh());
@@ -134,7 +149,10 @@ export function newChat() {
 /** Go on with a chat kept in a note. */
 export async function openChatNote(noteId: string) {
   newChat();
-  const { meta, messages } = parseChat(await noteContent(noteId));
+  const seq = ++openSeq;
+  const content = await noteContent(noteId);
+  if (seq !== openSeq) return;
+  const { meta, messages } = parseChat(content);
   useChat.setState({
     messages,
     noteId,
@@ -318,9 +336,10 @@ export async function sendMessage(
             turnText += delta.text;
             written += delta.text;
             update(answer.id, { text: written });
-          } else if (delta.type === "error")
+          } else if (delta.type === "error") {
             update(answer.id, { error: delta.message });
-          else if (delta.type === "stop") {
+            break;
+          } else if (delta.type === "stop") {
             const said = stopMessage(delta.reason);
             if (said) update(answer.id, { error: said });
           } else if (delta.type === "cite") cite(delta.sources);
@@ -377,10 +396,28 @@ export async function sendMessage(
         { role: "assistant", content: turnText, toolCalls: calls, raw },
       ];
       const last = round === MAX_ROUNDS - 1;
+      const confirmFetch = (url: string) =>
+        new Promise<boolean>((resolveConfirm) => {
+          if (controller.signal.aborted) {
+            resolveConfirm(false);
+            return;
+          }
+          const finish = (allowed: boolean) => {
+            controller.signal.removeEventListener("abort", onAbort);
+            resolveConfirm(allowed);
+          };
+          const onAbort = () => {
+            if (useChat.getState().pendingFetch?.resolve === finish)
+              useChat.setState({ pendingFetch: undefined });
+            finish(false);
+          };
+          controller.signal.addEventListener("abort", onAbort, { once: true });
+          useChat.setState({ pendingFetch: { url, resolve: finish } });
+        });
       for (const call of calls) {
         const first = sources.length + 1;
         const result = isWebTool(call.name)
-          ? await runWebTool(call, service, first)
+          ? await runWebTool(call, service, first, confirmFetch)
           : toolScope
             ? await runTool(call, toolScope, first)
             : {
@@ -404,12 +441,19 @@ export async function sendMessage(
       update(answer.id, { error: e instanceof Error ? e.message : String(e) });
   } finally {
     update(answer.id, { streaming: false });
-    useChat.setState({ busy: false, controller: undefined });
+    if (useChat.getState().controller === controller) {
+      useChat.setState({
+        busy: false,
+        controller: undefined,
+        pendingFetch: undefined,
+      });
+    }
     // nothing to polish with: none taken
     const polish = useChat.getState().polish;
     if (polish?.msgId === answer.id && !written.trim())
       resolvePolish(undefined);
-    if (written.trim()) await save();
+    if (written.trim() && useChat.getState().messages.some((m) => m.id === answer.id))
+      await save();
   }
 }
 

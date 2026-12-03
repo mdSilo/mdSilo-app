@@ -207,7 +207,7 @@ body:not(.notesBodyType) > .title, body:not(.notesBodyType) > .epigraph {
 
 const template = html => `<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml">
-    <head><link href="${style}" rel="stylesheet" type="text/css"/></head>
+    <head><meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; base-uri 'none';" /><link href="${style}" rel="stylesheet" type="text/css"/></head>
     <body>${html}</body>
 </html>`
 
@@ -264,8 +264,8 @@ export const makeFB2 = async blob => {
     }
     if ($('coverpage image')) {
         const src = converter.getImageSrc($('coverpage image'))
-        book.getCover = () => fetch(src).then(res => res.blob())
-    } else book.getCover = () => null
+        book.getCover = () => (src ? fetch(src).then(res => res.blob()) : Promise.resolve(null))
+    } else book.getCover = () => Promise.resolve(null)
 
     // get convert each body
     const bodyData = Array.from(doc.querySelectorAll('body'), body => {
@@ -278,7 +278,8 @@ export const makeFB2 = async blob => {
     })
 
     const urls = []
-    const sectionData = bodyData[0][0]
+    const firstBody = bodyData[0]?.[0] ?? []
+    const sectionData = firstBody
         // make a separate section for each section in the first body
         .map(({ el, ids }, id) => {
             // set up titles for TOC

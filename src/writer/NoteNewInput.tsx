@@ -1,5 +1,5 @@
 import type { ForwardedRef } from "react";
-import { forwardRef, useCallback, useMemo, useState } from "react";
+import { forwardRef, useCallback, useEffect, useMemo, useState } from "react";
 import type { IconType as Icon } from "react-icons";
 import {
   TbFilePlus as IconFilePlus,
@@ -10,6 +10,8 @@ import useNoteSearch from "@/lib/hooks/useNoteSearch";
 import { ciStringEqual, regDateStr } from "@/lib/helper";
 import { joinPaths } from "@/workspace/util";
 import { addToListedDir, openFilePath } from "@/workspace/open";
+import FileAPI from "@/workspace/files";
+import { invalidName } from "@/workspace/renamePath";
 import { writeFile } from "@/workspace/write";
 import { Notes, store, useStore } from "@/state/store";
 import { defaultNote } from "@/types/model";
@@ -61,6 +63,10 @@ function FindOrCreateInput(props: Props, ref: ForwardedRef<HTMLInputElement>) {
   const [inputText, setInputText] = useState("");
   const [selectedOptionIndex, setSelectedOptionIndex] = useState<number>(0);
 
+  useEffect(() => {
+    setSelectedOptionIndex(0);
+  }, [inputText]);
+
   const inputTxt = inputText.trim();
   const search = useNoteSearch({ numOfResults: 10 });
   const searchResults = useMemo(
@@ -89,12 +95,11 @@ function FindOrCreateInput(props: Props, ref: ForwardedRef<HTMLInputElement>) {
     const result: Array<Option> = [];
     for (const note of recent)
       result.push({ id: note.id, type: OptionType.NOTE, text: note.title });
-    // Show new note option if there isn't a note called `inputTxt`
-    if (
-      inputTxt &&
-      (searchResults.length <= 0 ||
-        !ciStringEqual(inputTxt, searchResults[0].item.title))
-    ) {
+    // Show new note option if valid and no existing note has this exact title
+    const hasExact = notes
+      .values()
+      .some((n) => !n.is_dir && ciStringEqual(n.title, inputTxt));
+    if (inputTxt && !invalidName(inputTxt) && !hasExact) {
       result.push({
         id: "NEW_NOTE",
         type: OptionType.NEW_NOTE,
@@ -111,17 +116,27 @@ function FindOrCreateInput(props: Props, ref: ForwardedRef<HTMLInputElement>) {
       })),
     );
     return result;
-  }, [searchResults, inputTxt, recent, t]);
+  }, [searchResults, inputTxt, recent, notes, t]);
 
   const onOptionClick = useCallback(
     async (option: Option) => {
       onOptionClickCallback?.();
 
       if (option.type === OptionType.NEW_NOTE) {
+        if (!inputTxt || invalidName(inputTxt)) return;
         // at the root of a workspace: in writing/
         const noteDir = newNoteDir(currentDir);
         if (!noteDir) return;
         const notePath = await joinPaths(noteDir, [`${inputTxt}.md`]);
+        if (await new FileAPI(notePath).exists()) {
+          if (onPick) {
+            onPick(notePath);
+            return;
+          }
+          await openFilePath(notePath, true);
+          dispatch({ view: "md", params: { noteId: notePath } });
+          return;
+        }
         const note = {
           ...defaultNote,
           id: notePath,

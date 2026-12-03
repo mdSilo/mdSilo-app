@@ -137,6 +137,7 @@ fn client() -> io::Result<&'static reqwest::blocking::Client> {
       reqwest::blocking::Client::builder()
         .user_agent(concat!("git/2.0 (mdsilo ", env!("CARGO_PKG_VERSION"), ")"))
         .connect_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(300))
         .build()
         .map_err(|e| e.to_string())
     });
@@ -194,7 +195,8 @@ impl HttpStream {
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-      if content_type != expected {
+      let media_type = content_type.split(';').next().unwrap_or("").trim();
+      if !media_type.eq_ignore_ascii_case(&expected) {
         return Err(io::Error::other(format!(
           "{} is not a smart git server",
           self.url

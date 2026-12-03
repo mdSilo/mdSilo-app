@@ -47,7 +47,8 @@ import {
   emitCustomEvent,
 } from "@/lib/helper";
 import { imageExtensions, docExtensions } from "@/lib/file-extensions";
-import { encodeHref } from "@/lib/mdlink";
+import { encodeHref, safeDecode } from "@/lib/mdlink";
+import { invalidName } from "@/workspace/renamePath";
 import FileAPI from "@/workspace/files";
 import { writeFile, deleteFile } from "@/workspace/write";
 import { scheduleSave, flushSave } from "@/workspace/pendingSaves";
@@ -171,7 +172,8 @@ function Note(props: Props) {
   // need to update timely if possible
   const protocol = getAssetProtocol();
 
-  const storeNotes = useStore((state) => state.notes);
+  const isNoteExists = useStore((state) => state.notes.has(noteId));
+  const [titleRev, setTitleRev] = useState(0);
   // get note and properties: title,  content value....
   const thisNote: NoteType = useStore((state) => state.currentNote[noteId]);
   const isDaily = thisNote?.is_daily ?? false;
@@ -273,51 +275,72 @@ function Note(props: Props) {
 
   const isLoading = useStore((state) => state.isLoading);
   // the window is of the note or book shown, not of the note beside
-  if (!beside) setWindowTitle(`${title} - mdSilo`, isLoading);
+  useEffect(() => {
+    if (!beside) setWindowTitle(`${title} - mdSilo`, isLoading);
+  }, [beside, title, isLoading]);
+
   // update locally
   const onTitleChange = useCallback(
     async (newtitle: string) => {
-      // update note title in storage as unique title
-      const newTitle = newtitle.trim() || getUntitledTitle(noteId);
-      const isTitleUnique = () => {
-        const notesArr = storeNotes.values();
-        return notesArr.findIndex((n) => n.title === newTitle) === -1;
-      };
-      if (isTitleUnique()) {
-        // the file is read again, then moved: with all the changes
-        await flushSave(noteId);
-        await updateBacklinks(title, newTitle);
-        // on rename file:
-        // 0- reload the old note to store.
-        await openFilePath(noteId, false);
-        const oldPath = noteId;
-        // 1- new FilePath
-        const dirPath = await getDirPath(oldPath);
-        const newPath = await joinPaths(dirPath, [`${newTitle}.md`]);
-        // 2- swap value on disk: delete then write
-        const swapContent =
-          store.getState().notes.get(noteId)?.content || mdContent;
+      const trimmed = newtitle.trim();
+      if (trimmed === title) return;
+      const newTitle = trimmed || getUntitledTitle(noteId);
+      if (invalidName(newTitle)) {
+        setTitleRev((n) => n + 1);
+        return;
+      }
+      const notesMap = store.getState().notes;
+      const isTitleUnique =
+        notesMap
+          .values()
+          .findIndex(
+            (n) => !n.is_dir && n.id !== noteId && ciStringEqual(n.title, newTitle),
+          ) === -1;
+      if (!isTitleUnique) {
+        setTitleRev((n) => n + 1);
+        return;
+      }
+      // flush pending edits before renaming on disk
+      await flushSave(noteId);
+      await openFilePath(noteId, false);
+      const oldPath = noteId;
+      const dirPath = await getDirPath(oldPath);
+      const newPath = await joinPaths(dirPath, [`${newTitle}.md`]);
+      const sameCaseInsensitive = ciStringEqual(oldPath, newPath);
+      if (!sameCaseInsensitive && (await new FileAPI(newPath).exists())) {
+        setTitleRev((n) => n + 1);
+        return;
+      }
+      const swapContent =
+        store.getState().notes.get(noteId)?.content ?? mdContent;
+      if (sameCaseInsensitive) {
         await deleteFile(oldPath);
         await writeFile(newPath, swapContent);
-        // 3- delete the old redundant in store before upsert note
-        deleteNote(oldPath);
-        // 4- update note in store
-        const oldNote = storeNotes.get(noteId);
-        const newNote = {
-          ...(oldNote ?? defaultNote),
-          id: newPath,
-          title: newTitle,
-          file_path: newPath,
-        };
-        upsertNote(newNote);
-        addToListedDir(dirPath, [newNote]);
-        await updateIssueNoteLinks(oldPath, newPath, title, newTitle);
-        // 5- nav to renamed note
-        await openFilePath(newPath, true);
-        dispatch({ view: "md", params: { noteId: newPath } });
+      } else {
+        try {
+          await writeFile(newPath, swapContent);
+        } catch {
+          setTitleRev((n) => n + 1);
+          return;
+        }
+        await deleteFile(oldPath);
       }
+      const oldNote = store.getState().notes.get(noteId);
+      deleteNote(oldPath);
+      const newNote = {
+        ...(oldNote ?? defaultNote),
+        id: newPath,
+        title: newTitle,
+        file_path: newPath,
+      };
+      upsertNote(newNote);
+      addToListedDir(dirPath, [newNote]);
+      await updateBacklinks(title, newTitle);
+      await updateIssueNoteLinks(oldPath, newPath, title, newTitle);
+      await openFilePath(newPath, true);
+      dispatch({ view: "md", params: { noteId: newPath } });
     },
-    [noteId, storeNotes, title, mdContent, deleteNote, upsertNote, dispatch],
+    [noteId, title, mdContent, deleteNote, upsertNote, dispatch],
   );
 
   // Search
@@ -332,16 +355,22 @@ function Note(props: Props) {
   const onCreateNote = useCallback(
     async (title: string) => {
       title = title.trim();
-      const existingNote = storeNotes.values().find((n) => n.title === title);
+      const existingNote = store
+        .getState()
+        .notes.values()
+        .find((n) => !n.is_dir && ciStringEqual(n.title, title));
       if (existingNote) {
         return encodeHref(existingNote.title);
+      }
+      if (!title || invalidName(title)) {
+        return encodeHref(title);
       }
       const parentDir = await getDirPath(notePath);
       await createNewNote(parentDir, title);
 
       return encodeHref(title);
     },
-    [notePath, storeNotes],
+    [notePath],
   );
 
   // open link: url, note title or issue:N; missing notes are created
@@ -400,14 +429,26 @@ function Note(props: Props) {
     [notesRoot, useAsset],
   );
 
-  // open Attachment file using defult application
+  // open Attachment file using default application (confined to workspace)
   const onClickAttachment = useCallback(
     async (href: string) => {
-      const realHref =
-        href.startsWith("./") && notesRoot
-          ? href.replace(".", notesRoot)
-          : href;
-      await openUrl(decodeURI(realHref));
+      const decoded = safeDecode(href.trim());
+      if (!decoded) return;
+      if (/^https?:\/\//i.test(decoded)) {
+        await openUrl(decoded);
+        return;
+      }
+      if (!notesRoot || !decoded.startsWith("./")) return;
+      const rel = decoded.slice(2).replace(/\\/g, "/");
+      const parts: string[] = [];
+      for (const seg of rel.split("/")) {
+        if (!seg || seg === ".") continue;
+        if (seg === "..") return; // block traversal outside workspace
+        parts.push(seg);
+      }
+      if (!parts.length) return;
+      const realHref = `${normalizeSlash(notesRoot)}/${parts.join("/")}`;
+      await openUrl(realHref);
     },
     [notesRoot],
   );
@@ -416,10 +457,15 @@ function Note(props: Props) {
     async (svg: string, ty: string) => {
       if (!notesRoot) return;
       const rawSVG = decodeHTMLEntity(svg);
-      const fname = `${title.trim().replaceAll(" ", "-") || "untitled"}-${ty}.svg`;
+      const safeTitle =
+        title
+          .trim()
+          .replace(/[\\/:*?"<>|]+/g, "-")
+          .replaceAll(" ", "-") || "untitled";
+      const fname = `${safeTitle}-${ty}.svg`;
       const dir = await saveDilog(fname);
-      const defaultDir = `${notesRoot}/mindmap/${fname}`;
-      const saveDir = normalizeSlash(dir || defaultDir);
+      if (!dir) return;
+      const saveDir = normalizeSlash(dir);
       await writeFile(saveDir, rawSVG);
     },
     [notesRoot, title],
@@ -433,34 +479,32 @@ function Note(props: Props) {
     [title],
   );
 
-  const customTheme = {
-    ...EDITOR_THEME,
-    fontFamily: fontFamilyWithCjk(
-      font,
-      cjkFont,
-      customFonts,
-      baseTheme.fontFamily,
-    ),
-    ...(codeFont || cjkFont
-      ? {
-          fontFamilyMono: fontFamilyWithCjk(
-            codeFont,
-            cjkFont,
-            customFonts,
-            baseTheme.fontFamilyMono,
-          ),
-        }
-      : null),
-    fontScale: [fontSize / 1.1, lineHt / 1.6, fontWt / 400],
-  };
+  const customTheme = useMemo(
+    () => ({
+      ...EDITOR_THEME,
+      fontFamily: fontFamilyWithCjk(
+        font,
+        cjkFont,
+        customFonts,
+        baseTheme.fontFamily,
+      ),
+      ...(codeFont || cjkFont
+        ? {
+            fontFamilyMono: fontFamilyWithCjk(
+              codeFont,
+              cjkFont,
+              customFonts,
+              baseTheme.fontFamilyMono,
+            ),
+          }
+        : null),
+      fontScale: [fontSize / 1.1, lineHt / 1.6, fontWt / 400],
+    }),
+    [font, cjkFont, codeFont, customFonts, fontSize, lineHt, fontWt],
+  );
 
   const noteContainerClassName = "flex flex-col w-full bg-base-100";
   const errorContainerClassName = `${noteContainerClassName} items-center justify-center h-full p-4`;
-
-  const isNoteExists = useMemo(
-    () => storeNotes.has(noteId),
-    [noteId, storeNotes],
-  );
 
   if (!isNoteExists) {
     return (
@@ -497,6 +541,7 @@ function Note(props: Props) {
                 {shortNotePath}
               </div>
               <Title
+                key={`${noteId}-${titleRev}`}
                 className="px-2 pb-1"
                 initialTitle={title}
                 onChange={onTitleChange}
@@ -533,6 +578,7 @@ function Note(props: Props) {
                 <Suspense fallback={<Spinner className="mx-auto" />}>
                   {pluginMode ? (
                     <PluginNoteMode
+                      key={`${pluginMode.name}:${noteId}`}
                       plugin={pluginMode.plugin}
                       mode={pluginMode.mode}
                       noteId={noteId}
@@ -664,17 +710,23 @@ const getUntitledTitle = (noteId: string) => {
 };
 
 const createNewNote = async (parentDir: string, title: string) => {
-  const notePath = await joinPaths(parentDir, [`${title}.md`]);
+  const safe = title.trim();
+  if (!safe || invalidName(safe)) {
+    throw new Error(`Invalid note title: ${title}`);
+  }
+  const notePath = await joinPaths(parentDir, [`${safe}.md`]);
   const newNote = {
     ...defaultNote,
     id: notePath,
-    title,
+    title: safe,
     file_path: notePath,
-    is_daily: regDateStr.test(title),
+    is_daily: regDateStr.test(safe),
   };
+  if (!(await new FileAPI(notePath).exists())) {
+    await writeFile(notePath, " ");
+  }
   store.getState().upsertNote(newNote);
   addToListedDir(parentDir, [newNote]);
-  await writeFile(notePath, " ");
 
   return notePath;
 };

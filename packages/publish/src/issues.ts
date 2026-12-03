@@ -37,14 +37,19 @@ export function labelChip(label: SiteLabel, href?: string) {
   const text = r * 0.299 + g * 0.587 + b * 0.114 > 150 ? '#1f2328' : '#ffffff';
   const style = `style="background:${full};color:${text}"`;
   const name = escapeHtml(label.name);
-  return href ? `<a class="label" ${style} href="${href}">${name}</a>` : `<span class="label" ${style}>${name}</span>`;
+  return href ? `<a class="label" ${style} href="${escapeHtml(href)}">${name}</a>` : `<span class="label" ${style}>${name}</span>`;
 }
 
-export const stateBadge = (state: SiteIssue['state']) => `<span class="state ${state}">${state === 'open' ? 'Open' : 'Closed'}</span>`;
+const normState = (state: SiteIssue['state']): 'open' | 'closed' => (state === 'open' ? 'open' : 'closed');
+
+export const stateBadge = (state: SiteIssue['state']) => {
+  const s = normState(state);
+  return `<span class="state ${s}">${s === 'open' ? 'Open' : 'Closed'}</span>`;
+};
 
 /** The due date; marked overdue in the browser, as of the day read. */
 const dueOf = (issue: SiteIssue) =>
-  issue.dueOn ? `<span class="due" data-due="${escapeHtml(issue.dueOn)}" data-state="${issue.state}">due ${escapeHtml(issue.dueOn)}</span>` : '';
+  issue.dueOn ? `<span class="due" data-due="${escapeHtml(issue.dueOn)}" data-state="${normState(issue.state)}">due ${escapeHtml(issue.dueOn)}</span>` : '';
 
 /** The events as the app words them, see src/issue/Timeline.tsx. */
 export function eventText(event: string, detail = '') {
@@ -126,7 +131,7 @@ function issueRow(from: string, issue: SiteIssue, ctx: IssueContext) {
   const done = issue.subtasks.filter((s) => s.done).length;
   const comments = issue.timeline.filter((t) => t.kind === 'comment').length;
   const data = [
-    `data-state="${issue.state}"`,
+    `data-state="${normState(issue.state)}"`,
     `data-labels="${escapeHtml(issue.labels.map((l) => l.name).join('\n'))}"`,
     `data-milestone="${escapeHtml(milestone?.title ?? '')}"`,
   ].join(' ');
@@ -150,7 +155,7 @@ export function issuesIndex(ctx: IssueContext) {
   const labels = [...new Set(ctx.issues.flatMap((i) => i.labels.map((l) => l.name)))].sort();
   const milestones = [...new Set(ctx.issues.map((i) => (i.milestone ? ctx.milestones.get(i.milestone)?.title : undefined)).filter((t): t is string => !!t))].sort();
   const options = (name: string, all: string, values: string[]) =>
-    `<select name="${name}" aria-label="${all}"><option value="">${all}</option>${values.map((v) => `<option>${escapeHtml(v)}</option>`).join('')}</select>`;
+    `<select name="${name}" aria-label="${all}"><option value="">${all}</option>${values.map((v) => (v !== v.trim() ? `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>` : `<option>${escapeHtml(v)}</option>`)).join('')}</select>`;
   const links = [
     ctx.milestones.size ? `<a href="${relHref(from, MILESTONES_INDEX)}">Milestones</a>` : '',
     ctx.projects.length ? `<a href="${relHref(from, PROJECTS_INDEX)}">Projects</a>` : '',

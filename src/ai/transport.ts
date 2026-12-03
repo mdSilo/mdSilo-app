@@ -31,9 +31,10 @@ export async function fetchJson(
   method: "GET" | "POST",
   path: string,
   body?: unknown,
+  signal?: AbortSignal,
 ): Promise<unknown> {
   if (!isWeb) return invoke("ai_fetch", { provider, method, path, body });
-  const response = await webFetch(provider, method, path, body);
+  const response = await webFetch(provider, method, path, body, signal);
   return response.json();
 }
 
@@ -87,6 +88,9 @@ async function* desktopStream(
     }
   } finally {
     signal?.removeEventListener("abort", onAbort);
+    if (!ended && error === undefined) {
+      void invoke("ai_cancel", { request }).catch(() => undefined);
+    }
   }
 }
 
@@ -177,6 +181,7 @@ export async function sendFromBrowser(
       blocked = e;
     }
   }
+  let viaRelay = false;
   if (!response) {
     const proxy = await relayProxy();
     if (!proxy)
@@ -202,12 +207,13 @@ export async function sendFromBrowser(
         { cause: e },
       );
     }
-    relayed.add(provider.id);
+    viaRelay = true;
   }
   if (!response.ok) {
     const text = await response.text().catch(() => "");
     throw new Error(`${response.status}: ${text.slice(0, 500)}`);
   }
+  if (viaRelay) relayed.add(provider.id);
   return response;
 }
 
@@ -240,6 +246,7 @@ async function* webStream(
     if ((e as Error)?.name === "AbortError") return;
     throw e;
   } finally {
+    void reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
 }

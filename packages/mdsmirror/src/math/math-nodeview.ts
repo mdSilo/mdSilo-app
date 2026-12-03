@@ -101,13 +101,17 @@ export class MathView implements NodeView {
     this.dom.appendChild(this._mathSrcElt);
 
     // ensure
-    this.dom.addEventListener("click", () => this.ensureFocus());
+    this._onClick = () => this.ensureFocus();
+    this.dom.addEventListener("click", this._onClick);
 
     // render initial content
     this.renderMath();
   }
 
+  private _onClick: () => void;
+
   destroy() {
+    this.dom.removeEventListener("click", this._onClick);
     // close the inner editor without rendering
     this.closeEditor(false);
 
@@ -251,8 +255,10 @@ export class MathView implements NodeView {
     this._innerView.updateState(state);
 
     if (!tr.getMeta("fromOutside")) {
+      const pos = this._getPos();
+      if (pos === undefined) return;
       const outerTr = this._outerView.state.tr,
-        offsetMap = StepMap.offset(this._getPos()! + 1);
+        offsetMap = StepMap.offset(pos + 1);
       for (let i = 0; i < transactions.length; i++) {
         const steps = transactions[i].steps;
         for (let j = 0; j < steps.length; j++) {

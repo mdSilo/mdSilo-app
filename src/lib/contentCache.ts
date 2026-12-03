@@ -11,6 +11,7 @@ import { store } from "@/state/store";
 export const CACHE_SIZE = 300;
 
 const cache = new Map<string, string>();
+const inFlight = new Map<string, Promise<string>>();
 
 const keyOf = (note: Pick<Note, "id" | "updated_at">) =>
   `${note.updated_at}\n${note.id}`;
@@ -36,14 +37,22 @@ export async function noteContent(id: string): Promise<string> {
     remember(key, cached);
     return cached;
   }
-  let content = "";
-  try {
-    content = (await invoke<string>("read_file", { filePath: id })) ?? "";
-  } catch (e) {
-    console.error(`Failed to read ${id}`, e);
-  }
-  remember(key, content);
-  return content;
+  const pending = inFlight.get(key);
+  if (pending) return pending;
+  const promise = (async () => {
+    try {
+      const content = (await invoke<string>("read_file", { filePath: id })) ?? "";
+      remember(key, content);
+      return content;
+    } catch (e) {
+      console.error(`Failed to read ${id}`, e);
+      return "";
+    } finally {
+      inFlight.delete(key);
+    }
+  })();
+  inFlight.set(key, promise);
+  return promise;
 }
 
 /** The notes with their content, the ones not loaded read (a few at a time). */

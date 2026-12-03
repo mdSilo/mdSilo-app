@@ -103,8 +103,8 @@ function highlightBlock(
 type DecorProps = {
   /** The prosemirror document */
   doc: Node;
-  /** The node name. */
-  name: string;
+  /** The node name(s). */
+  name: string | string[];
   /** Whether to include line numbers */
   lineNumbers?: boolean;
   /**
@@ -115,10 +115,11 @@ type DecorProps = {
 };
 
 export function getDecorations({ doc, name, lineNumbers, cache }: DecorProps) {
+  const names = Array.isArray(name) ? name : [name];
   const decorations: Decoration[] = [];
 
   doc.descendants((node, pos) => {
-    if (node.type.name !== name) {
+    if (!names.includes(node.type.name)) {
       // no code blocks in inline content
       return !node.isTextblock;
     }
@@ -163,9 +164,10 @@ export default function Prism({
   name,
   lineNumbers,
 }: {
-  name: string;
+  name: string | string[];
   lineNumbers?: boolean;
 }) {
+  const names = Array.isArray(name) ? name : [name];
   let highlighted = false;
   const cache = new WeakMap<Node, BlockHighlight>();
 
@@ -177,14 +179,15 @@ export default function Prism({
         const nodeName = state.selection.$head.parent.type.name;
         const previousNodeName = oldState.selection.$head.parent.type.name;
         const codeBlockChanged =
-          transaction.docChanged && [nodeName, previousNodeName].includes(name);
+          transaction.docChanged &&
+          (names.includes(nodeName) || names.includes(previousNodeName));
         const ySyncEdit = !!transaction.getMeta("y-sync$");
 
         if (!highlighted || codeBlockChanged || ySyncEdit) {
           highlighted = true;
           return getDecorations({
             doc: transaction.doc,
-            name,
+            name: names,
             lineNumbers,
             cache,
           });
@@ -194,16 +197,27 @@ export default function Prism({
       },
     },
     view: (view) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       if (!highlighted) {
         // we don't highlight code blocks on the first render as part of mounting
         // as it's expensive (relative to the rest of the document). Instead let
         // it render un-highlighted and then trigger a defered render of Prism
         // by updating the plugins metadata
-        setTimeout(() => {
-          view.dispatch(view.state.tr.setMeta("prism", { loaded: true }));
+        timer = setTimeout(() => {
+          timer = undefined;
+          if (!view.isDestroyed) {
+            view.dispatch(view.state.tr.setMeta("prism", { loaded: true }));
+          }
         }, 10);
       }
-      return {};
+      return {
+        destroy() {
+          if (timer !== undefined) {
+            clearTimeout(timer);
+            timer = undefined;
+          }
+        },
+      };
     },
     props: {
       decorations(state) {

@@ -31,18 +31,30 @@ export function textBlocksOf(doc: ProsemirrorNode): TextBlock[] {
 
 export const blockMarksKey = new PluginKey<DecorationSet>("blockMarks");
 
+function isSafeCssColor(color: string): boolean {
+  const c = color.trim();
+  if (!c || c.length > 64 || /[;{}<>\\]|url\s*\(/i.test(c)) {
+    return false;
+  }
+  if (typeof CSS !== "undefined" && typeof CSS.supports === "function") {
+    return CSS.supports("color", c);
+  }
+  return /^[#a-zA-Z0-9(),.\s/%+-]+$/.test(c);
+}
+
 function decorationsOf(doc: ProsemirrorNode, marks: BlockMark[]) {
   const blocks = textBlocksOf(doc);
   return DecorationSet.create(
     doc,
     marks.flatMap(({ index, color }) => {
       const block = blocks[index];
-      if (!block) return [];
+      if (!block || !isSafeCssColor(color)) return [];
+      const safe = color.trim();
       return [
         Decoration.node(block.pos, block.pos + block.node.nodeSize, {
           class: "block-mark",
           // a margin of the color, the text where it was
-          style: `background-color: ${color}; box-shadow: 0 0 0 6px ${color}; border-radius: 2px;`,
+          style: `background-color: ${safe}; box-shadow: 0 0 0 6px ${safe}; border-radius: 2px;`,
         }),
       ];
     })

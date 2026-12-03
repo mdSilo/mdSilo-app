@@ -44,6 +44,7 @@ export function emit(event: string, payload?: unknown): void {
 const watchedDirs = new Set<string>();
 
 export function watchDir(dir: string): void {
+  watchedDirs.clear();
   watchedDirs.add(normalize(dir));
 }
 

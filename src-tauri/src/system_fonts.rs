@@ -14,7 +14,7 @@ pub(crate) fn clean(families: Vec<String>) -> Vec<String> {
     .map(|f| f.trim().to_string())
     .filter(|f| !f.is_empty() && !f.starts_with('.'))
     .collect();
-  families.sort_by_key(|f| f.to_lowercase());
+  families.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
   families.dedup();
   families
 }

@@ -66,7 +66,14 @@ export function shareSettings(): () => void {
       if (payload.from === from) return;
       applying = true;
       try {
-        store.setState(payload.values);
+        const next: Shared = { ...payload.values };
+        if (next.lastBooks) {
+          next.lastBooks = {
+            ...store.getState().lastBooks,
+            ...next.lastBooks,
+          };
+        }
+        store.setState(next);
       } finally {
         applying = false;
       }

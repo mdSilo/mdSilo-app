@@ -16,7 +16,7 @@ export default function NotePage() {
   const params = currentView.state.params;
   const noteId = params?.noteId || "";
   // mounted again when the note changed on disk, e.g. by a sync
-  const reloads = useNoteReloads((s) => s.seq);
+  const reloads = useNoteReloads((s) => s.allSeq + (s.byNote[noteId] ?? 0));
   // const hlHash = params?.hash || '';
   // a note beside it (parallel writing): not on a phone
   const beside = useStore((s) => s.besideNoteId);

@@ -128,9 +128,21 @@ export default function PluginNoteMode({
     [noteId],
   );
 
+  const prevNoteId = useRef(noteId);
+  if (prevNoteId.current !== noteId) {
+    prevNoteId.current = noteId;
+    text.current = content;
+    written.current = [];
+  }
+
   // changed elsewhere: by another app, git, or a plugin of the workspace
   useEffect(() => {
-    if (content === text.current || written.current.includes(content)) return;
+    if (content === text.current) return;
+    const idx = written.current.indexOf(content);
+    if (idx >= 0) {
+      written.current.splice(idx, 1);
+      return;
+    }
     text.current = content;
     host.current?.emit("note.changed");
   }, [content]);

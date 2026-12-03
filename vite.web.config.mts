@@ -20,7 +20,9 @@ import { injectPrecache, precacheOf } from './web/pwa-precache.mjs';
 
 /** CORS proxy for fetching feeds, mounted at `/__cors_proxy__?url=` on dev/preview server */
 const corsProxy = (): Plugin => {
-  const handler = createCorsProxyHandler();
+  const handler = createCorsProxyHandler({
+    relayHosts: process.env.RELAY_HOSTS,
+  });
   return {
     name: 'mdsilo-cors-proxy',
     configureServer(server) {
@@ -56,6 +58,7 @@ const pwaHead = (): Plugin => {
               `<link rel="apple-touch-icon" href="${base}icons/apple-touch-icon.png" />`,
               '<meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)" />',
               '<meta name="theme-color" content="#262626" media="(prefers-color-scheme: dark)" />',
+              '<meta name="referrer" content="no-referrer" />',
               '<meta name="mobile-web-app-capable" content="yes" />',
               '<meta name="apple-mobile-web-app-capable" content="yes" />',
               '<meta name="apple-mobile-web-app-status-bar-style" content="default" />',

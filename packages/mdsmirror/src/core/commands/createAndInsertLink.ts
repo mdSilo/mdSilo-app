@@ -6,29 +6,19 @@ import { ToastType } from "../../types";
 function findPlaceholderLink(doc: Node, href: string) {
   let result: { pos: number; node: Node } | undefined;
 
-  function findLinks(node: Node, pos = 0) {
-    // get text nodes
+  doc.descendants((node, pos) => {
+    if (result) return false;
     if (node.type.name === "text") {
-      // get marks for text nodes
-      node.marks.forEach((mark) => {
-        // any of the marks links?
-        if (mark.type.name === "link") {
-          // any of the links to other docs?
-          if (mark.attrs.href === href) {
-            result = { node, pos };
-          }
+      for (const mark of node.marks) {
+        if (mark.type.name === "link" && mark.attrs.href === href) {
+          result = { node, pos };
+          return false;
         }
-      });
+      }
     }
+    return true;
+  });
 
-    if (!node.content.size) {
-      return;
-    }
-
-    node.descendants(findLinks);
-  }
-
-  findLinks(doc);
   return result;
 }
 

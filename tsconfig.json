@@ -25,12 +25,14 @@
     "types": ["vite/client", "vitest/globals", "node"]
   },
   "include": [
-    "next-env.d.ts",
     "**/*.ts",
     "**/*.tsx"
   ],
   "exclude": [
     "node_modules",
+    "dist",
+    "dist-web",
+    "src-tauri",
     "**/*.spec.ts",
     "packages/mdsmirror"
   ]

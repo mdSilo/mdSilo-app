@@ -104,7 +104,7 @@ pub async fn update_install(
     let mut downloaded: u64 = 0;
     // an event per percent (or per MB, when the size is not known)
     let mut last_step: u64 = u64::MAX;
-    update
+    let result = update
       .download_and_install(
         |chunk, total| {
           downloaded += chunk as u64;
@@ -119,8 +119,16 @@ pub async fn update_install(
         },
         || {},
       )
-      .await
-      .map_err(|e| e.to_string())?;
+      .await;
+    if let Err(e) = result {
+      // Put the pending update back so transient download failures can be retried
+      if let Ok(mut slot) = pending.0.lock()
+        && slot.is_none()
+      {
+        *slot = Some(update);
+      }
+      return Err(e.to_string());
+    }
     app.restart();
   }
   #[cfg(not(desktop))]

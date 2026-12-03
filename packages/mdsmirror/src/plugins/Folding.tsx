@@ -4,15 +4,18 @@ import { Decoration, DecorationSet } from "prosemirror-view";
 import Extension from "../core/Extension";
 import findCollapsedNodes from "../core/queries/findCollapsedNodes";
 
-const foldedDecorations = (doc: PmNode) =>
-  DecorationSet.create(
+const foldedDecorations = (doc: PmNode) => {
+  const collapsed = findCollapsedNodes(doc);
+  if (!collapsed.length) return DecorationSet.empty;
+  return DecorationSet.create(
     doc,
-    findCollapsedNodes(doc).map((block) =>
+    collapsed.map((block) =>
       Decoration.node(block.pos, block.pos + block.node.nodeSize, {
         class: "folded-content",
       })
     )
   );
+};
 
 export default class Folding extends Extension {
   get name() {

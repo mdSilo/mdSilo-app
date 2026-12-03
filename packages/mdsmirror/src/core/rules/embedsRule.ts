@@ -45,45 +45,27 @@ export default function linksToEmbeds(embeds: EmbedDescriptor[]) {
   return function markdownEmbeds(md: MarkdownIt) {
     md.core.ruler.after("inline", "embeds", (state) => {
       const tokens = state.tokens;
-      let insideLink;
 
-      for (let i = 0; i < tokens.length - 1; i++) {
-        // once we find an inline token look through it's children for links
-        if (isInline(tokens[i]) && isParagraph(tokens[i - 1])) {
+      for (let i = 1; i < tokens.length - 1; i++) {
+        // Only convert a standalone link that is the sole content of a top-level paragraph
+        if (
+          isInline(tokens[i]) &&
+          isParagraph(tokens[i - 1]) &&
+          tokens[i + 1]?.type === "paragraph_close"
+        ) {
           const tokenChildren = tokens[i].children || [];
-
-          for (let j = 0; j < tokenChildren.length - 1; j++) {
-            const current = tokenChildren[j];
-            if (!current) {
-              continue;
-            }
-
-            if (isLinkOpen(current)) {
-              insideLink = current;
-              continue;
-            }
-
-            if (isLinkClose(current)) {
-              insideLink = null;
-              continue;
-            }
-
-            // of hey, we found a link – lets check to see if it should be
-            // converted to an embed
-            if (insideLink) {
-              const result = isEmbed(current, insideLink);
-              if (result) {
-                const { content } = current;
-
-                // convert to embed token
-                const token = new state.Token("embed", "iframe", 0);
-                token.attrSet("href", content);
-
-                // delete the inline link – this makes the assumption that the
-                // embed is the only thing in the para.
-                tokens.splice(i - 1, 3, token);
-                break;
-              }
+          if (
+            tokenChildren.length === 3 &&
+            isLinkOpen(tokenChildren[0]) &&
+            isLinkClose(tokenChildren[2])
+          ) {
+            const current = tokenChildren[1];
+            const result = isEmbed(current, tokenChildren[0]);
+            if (result) {
+              const token = new state.Token("embed", "iframe", 0);
+              token.attrSet("href", current.content);
+              tokens.splice(i - 1, 3, token);
+              i--;
             }
           }
         }

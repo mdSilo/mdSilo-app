@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { TbBooks, TbHeadphones, TbPlus, TbRss, TbX } from "react-icons/tb";
 import { Tooltip } from "@/ui/ui";
 import DigestSetting from "@/ai/DigestSetting";
@@ -19,7 +19,6 @@ export function FeedManager(props: Props) {
   const t = useT();
   const { channelList, handleAddFeed, handleDelete } = props;
 
-  const [realList, setRealList] = useState<ChannelType[]>(channelList);
   const [showAdd, setShowAdd] = useState(false);
   const [searchText, setSearchText] = useState<string>("");
 
@@ -32,34 +31,42 @@ export function FeedManager(props: Props) {
   const [loading, setLoading] = useState(false);
   const [confirming, setConfirming] = useState(false);
 
-  useEffect(() => {
-    setRealList(channelList);
-  }, [channelList]);
+  const realList = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    if (!q) return channelList;
+    return channelList.filter(
+      (item) =>
+        item.title.toLowerCase().includes(q) ||
+        item.link.toLowerCase().includes(q),
+    );
+  }, [channelList, searchText]);
 
   const handleLoad = async () => {
     setLoading(true);
-    if (feedType === "opds") {
-      try {
-        const catalog = await loadCatalog(feedUrl);
-        setFeedTitle(catalog.title);
-        setDescription(catalog.subtitle);
-      } catch {
-        setDescription(t("Cannot find an OPDS catalog, please check the URL"));
+    try {
+      if (feedType === "opds") {
+        try {
+          const catalog = await loadCatalog(feedUrl);
+          setFeedTitle(catalog.title);
+          setDescription(catalog.subtitle);
+        } catch {
+          setDescription(t("Cannot find an OPDS catalog, please check the URL"));
+        }
+        return;
       }
-      setLoading(false);
-      return;
-    }
-    const res = await dataAgent.fetchFeed(feedUrl);
-    // console.log("res from rust", res);
-    if (!res) {
+      const res = await dataAgent.fetchFeed(feedUrl);
+      if (!res) {
+        setDescription(t("Cannot find any feed, please check the URL"));
+        return;
+      }
+      const { channel } = res;
+      setFeedTitle(channel.title);
+      setDescription(channel.description || "");
+    } catch {
       setDescription(t("Cannot find any feed, please check the URL"));
+    } finally {
       setLoading(false);
-      return;
     }
-    const { channel } = res;
-    setFeedTitle(channel.title);
-    setDescription(channel.description || "");
-    setLoading(false);
   };
 
   const handleCancel = () => {
@@ -72,19 +79,12 @@ export function FeedManager(props: Props) {
   };
 
   const handleSave = async () => {
-    await handleAddFeed(feedUrl, feedType, feedTitle);
-    setConfirming(false);
-    setShowAdd(false);
-  };
-
-  const handleSearch = (txt: string) => {
-    if (txt) {
-      const result = channelList.filter((item) => {
-        return item.title.indexOf(txt) > -1 || item.link.indexOf(txt) > -1;
-      });
-      setRealList(result);
-    } else {
-      setRealList(channelList);
+    setConfirming(true);
+    try {
+      await handleAddFeed(feedUrl, feedType, feedTitle);
+      setShowAdd(false);
+    } finally {
+      setConfirming(false);
     }
   };
 
@@ -197,14 +197,10 @@ export function FeedManager(props: Props) {
             className="p-1 m-1 bg-base-200 border-base-300 rounded-xs"
             placeholder={t("Search Feed")}
             value={searchText}
-            onChange={(e) => {
-              setSearchText(e.target.value);
-              handleSearch(e.target.value);
-            }}
+            onChange={(e) => setSearchText(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 e.preventDefault();
-                handleSearch(searchText);
               }
             }}
           />

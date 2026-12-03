@@ -5,6 +5,7 @@ import {
   EditorState,
   Extension,
   StateEffect,
+  Transaction,
 } from "@codemirror/state";
 import { indentWithTab } from "@codemirror/commands";
 import { EditorView, keymap, ViewUpdate, placeholder } from "@codemirror/view";
@@ -146,7 +147,7 @@ export function useCodeMirror(props: UseCodeMirror) {
     if (view && value !== currentValue) {
       view.dispatch({
         changes: { from: 0, to: currentValue.length, insert: value || "" },
-        annotations: [External.of(true)],
+        annotations: [External.of(true), Transaction.addToHistory.of(false)],
       });
     }
   }, [value, view]);
@@ -167,6 +168,7 @@ export function useCodeMirror(props: UseCodeMirror) {
     minWidth,
     maxWidth,
     editable,
+    readOnly,
     defaultIndentWithTab,
     defaultBasicSetup,
   ]);

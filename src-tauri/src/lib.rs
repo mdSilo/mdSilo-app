@@ -178,6 +178,9 @@ pub fn run() {
     })
     .setup(|app| {
       tray::setup(app)?;
+      if let Ok(cache) = tts::cache_dir() {
+        let _ = app.asset_protocol_scope().allow_directory(&cache, true);
+      }
       // frontend: src/workspace/directory.ts/DirectoryAPI/unlisten
       app.listen_any("unlisten_dir", |_| files::unlisten_dir());
       Ok(())

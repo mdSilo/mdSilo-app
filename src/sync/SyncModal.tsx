@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { store, useStore } from "@/state/store";
 import { useCurrentViewContext } from "@/state/useCurrentView";
 import { BaseModal } from "@/ui/BaseModal";
@@ -55,20 +55,28 @@ export default function SyncModal({ ws, isOpen, handleClose }: Props) {
   const [editing, setEditing] = useState(false);
   const [setupError, setSetupError] = useState<string>();
   const [saving, setSaving] = useState(false);
+  const refreshSeq = useRef(0);
 
   const refresh = useCallback(async () => {
+    const seq = ++refreshSeq.current;
     try {
       const next = await syncInfo(ws);
+      if (seq !== refreshSeq.current) return;
       setInfo(next);
       setForm(formOf(next));
       setEditing(!next.isRepo || !next.remoteUrl);
     } catch (e) {
+      if (seq !== refreshSeq.current) return;
       setSetupError(String(e));
     }
   }, [ws]);
 
   useEffect(() => {
+    const seqRef = refreshSeq;
     if (isOpen) void refresh();
+    return () => {
+      seqRef.current++;
+    };
   }, [isOpen, refresh]);
   // the count of changes, after a sync
   useEffect(() => {
@@ -238,6 +246,7 @@ export default function SyncModal({ ws, isOpen, handleClose }: Props) {
                   className="btn btn-sm btn-ghost"
                   onClick={() => {
                     setEditing(false);
+                    setForgetToken(false);
                     setForm(formOf(info));
                   }}
                 >

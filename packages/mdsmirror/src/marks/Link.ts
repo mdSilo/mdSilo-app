@@ -8,6 +8,16 @@ import getMarkRange from "../core/queries/getMarkRange";
 import { Dispatch } from "../types";
 import Mark from "./Mark";
 
+const UNSAFE_SCHEME = /^\s*(javascript|vbscript|data):/i;
+
+export function isSafeHref(href: string | null | undefined): boolean {
+  if (!href) return true;
+  // Strip ASCII control characters and whitespace before scheme check
+
+  const normalized = href.replace(/[\u0000-\u0020]+/g, "");
+  return !UNSAFE_SCHEME.test(normalized);
+}
+
 const LINK_INPUT_REGEX = /\[([^[]+)]\((\S+)\)$/;
 
 function isPlainURL(link: PmMark, parent: Node, index: number, side: -1 | 1) {
@@ -48,19 +58,24 @@ export default class Link extends Mark {
       parseDOM: [
         {
           tag: "a[href]",
-          getAttrs: (dom: HTMLElement) => ({
-            href: dom.getAttribute("href"),
-          }),
+          getAttrs: (dom: HTMLElement) => {
+            const raw = dom.getAttribute("href") || "";
+            return { href: isSafeHref(raw) ? raw : "" };
+          },
         },
       ],
-      toDOM: (node) => [
-        "a",
-        {
-          ...node.attrs,
-          rel: "noopener noreferrer nofollow",
-        },
-        0,
-      ],
+      toDOM: (node) => {
+        const href = isSafeHref(node.attrs.href) ? node.attrs.href : "";
+        return [
+          "a",
+          {
+            ...node.attrs,
+            ...(href ? { href } : { href: undefined }),
+            rel: "noopener noreferrer nofollow",
+          },
+          0,
+        ];
+      },
     };
   }
 
@@ -70,7 +85,7 @@ export default class Link extends Mark {
         const [okay, alt, href] = match;
         const { tr } = state;
 
-        if (okay) {
+        if (okay && isSafeHref(href)) {
           tr.replaceWith(start, end, this.editor.schema.text(alt)).addMark(
             start,
             start + alt.length,
@@ -170,12 +185,31 @@ export default class Link extends Mark {
             return false;
           },
           click: (view, event) => {
-            if (!(event.target instanceof HTMLAnchorElement)) {
+            const anchor =
+              event.target instanceof Element
+                ? event.target.closest("a")
+                : null;
+            if (!anchor) {
               return false;
             }
 
-            if (event.target.matches(".component-attachment *")) {
+            if (anchor.closest(".component-attachment")) {
               return false;
+            }
+
+            // Never allow native browser navigation inside the editor WebView
+            event.preventDefault();
+            const href = anchor.getAttribute("href") || "";
+            if (
+              href &&
+              isSafeHref(href) &&
+              (!view.editable ||
+                !view.hasFocus() ||
+                event.metaKey ||
+                event.ctrlKey)
+            ) {
+              this.editor.props.onOpenLink?.(href);
+              return true;
             }
 
             return false;

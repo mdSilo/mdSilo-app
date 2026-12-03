@@ -382,12 +382,91 @@ async function fetchBytes(url: string): Promise<Uint8Array | null> {
   }
 }
 
+function isPrivateIpv4(host: string): boolean {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return false;
+  const o = m.slice(1).map(Number);
+  if (o.some((n) => n > 255)) return true;
+  return (
+    o[0] === 0 ||
+    o[0] === 10 ||
+    o[0] === 127 ||
+    (o[0] === 100 && o[1] >= 64 && o[1] <= 127) ||
+    (o[0] === 169 && o[1] === 254) ||
+    (o[0] === 172 && o[1] >= 16 && o[1] <= 31) ||
+    (o[0] === 192 && o[1] === 168) ||
+    (o[0] === 198 && (o[1] === 18 || o[1] === 19)) ||
+    o[0] >= 224
+  );
+}
+
+export function isPublicWebUrl(raw: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+  if (u.username || u.password) return false;
+  const host = u.hostname.toLowerCase().replace(/\.$/, "");
+  if (!host) return false;
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".home.arpa")
+  )
+    return false;
+  if (isPrivateIpv4(host)) return false;
+  if (host.startsWith("[") && host.endsWith("]")) {
+    const ip = host.slice(1, -1).toLowerCase();
+    if (
+      ip === "::" ||
+      ip === "::1" ||
+      ip.startsWith("fe8") ||
+      ip.startsWith("fe9") ||
+      ip.startsWith("fea") ||
+      ip.startsWith("feb") ||
+      ip.startsWith("fc") ||
+      ip.startsWith("fd") ||
+      ip.startsWith("ff") ||
+      ip.startsWith("2001:db8:")
+    )
+      return false;
+    const mapped = /^::ffff:([0-9a-f.:]+)$/.exec(ip);
+    if (mapped) {
+      const tail = mapped[1];
+      if (tail.includes(".")) return !isPrivateIpv4(tail);
+      const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+      if (hex) {
+        const hi = parseInt(hex[1], 16);
+        const lo = parseInt(hex[2], 16);
+        return !isPrivateIpv4(
+          `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`,
+        );
+      }
+      return false;
+    }
+  }
+  return true;
+}
+
 /** The bytes of a page or an image: directly, else via the CORS proxy if any. */
-export async function fetchUrl(url: string): Promise<Uint8Array> {
+export async function fetchUrl(
+  url: string,
+  publicOnly = false,
+): Promise<Uint8Array> {
   if (!/^https?:\/\//i.test(url)) throw new Error(`not a web url: ${url}`);
+  const isPublic = isPublicWebUrl(url);
+  if (publicOnly && !isPublic)
+    throw new Error(`Private or local addresses cannot be fetched: ${url}`);
   const direct = await fetchBytes(url);
   if (direct) return direct;
-  const proxy = await getCorsProxy();
+  const rawProxy = await getCorsProxy();
+  const proxy =
+    rawProxy === PUBLIC_CORS_PROXY && (publicOnly || !isPublic) ? "" : rawProxy;
   const proxied = proxy ? await fetchBytes(proxiedUrl(proxy, url)) : null;
   if (proxied) return proxied;
   throw new Error(
@@ -575,18 +654,31 @@ async function updateArticles(
   });
 }
 
+async function updateOneArticle(
+  url: string,
+  update: Partial<Article>,
+): Promise<number> {
+  return tx(ARTICLES, "readwrite", async (t) => {
+    const s = t.objectStore(ARTICLES);
+    const article = await reqToPromise<Article | undefined>(s.get(url));
+    if (!article) return 0;
+    await reqToPromise(s.put({ ...article, ...update }));
+    return 1;
+  });
+}
+
 export function updateArticleReadStatus(
   url: string,
   status: number,
 ): Promise<number> {
-  return updateArticles((a) => a.url === url, { read_status: status });
+  return updateOneArticle(url, { read_status: status });
 }
 
 export function updateArticleStarStatus(
   url: string,
   status: number,
 ): Promise<number> {
-  return updateArticles((a) => a.url === url, { star_status: status });
+  return updateOneArticle(url, { star_status: status });
 }
 
 export function updateAllReadStatus(

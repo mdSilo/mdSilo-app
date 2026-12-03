@@ -54,6 +54,8 @@ type State = {
 
 class LinkEditor extends React.Component<Props, State> {
   discardInputValue = false;
+  mounted = true;
+  searchSeq = 0;
   initialValue = this.href;
   initialSelectionLength = this.props.to - this.props.from;
 
@@ -86,6 +88,7 @@ class LinkEditor extends React.Component<Props, State> {
   }
 
   componentWillUnmount = () => {
+    this.mounted = false;
     // If we discarded the changes then nothing to do
     if (this.discardInputValue) {
       return;
@@ -123,7 +126,10 @@ class LinkEditor extends React.Component<Props, State> {
       case "Enter": {
         event.preventDefault();
         const { selectedIndex, value } = this.state;
-        const results = this.state.results[value] || [];
+        const results =
+          this.state.results[value.trim()] ||
+          this.state.results[this.state.previousValue] ||
+          [];
         const { onCreateLink } = this.props;
 
         // an item is picked, not typed: the first one found if none chosen
@@ -213,15 +219,18 @@ class LinkEditor extends React.Component<Props, State> {
     });
 
     const trimmedValue = value.trim();
+    const searcher =
+      this.props.isItemSearch && this.props.onSearchItem
+        ? this.props.onSearchItem
+        : this.props.isHashTagSearch && this.props.onSearchHashTag
+          ? this.props.onSearchHashTag
+          : this.props.onSearchLink;
 
-    if (trimmedValue && this.props.onSearchLink) {
+    if (trimmedValue && searcher) {
+      const seq = ++this.searchSeq;
       try {
-        const results =
-          this.props.isItemSearch && this.props.onSearchItem
-            ? await this.props.onSearchItem(trimmedValue)
-            : this.props.isHashTagSearch && this.props.onSearchHashTag
-              ? await this.props.onSearchHashTag(trimmedValue)
-              : await this.props.onSearchLink(trimmedValue);
+        const results = await searcher(trimmedValue);
+        if (!this.mounted || seq !== this.searchSeq) return;
         this.setState((state) => ({
           results: {
             ...state.results,

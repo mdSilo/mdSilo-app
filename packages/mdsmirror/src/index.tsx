@@ -313,6 +313,7 @@ class MsEditor extends React.PureComponent<Props, State> {
 
   isInited = false;
   isBlurred: boolean;
+  lastEmittedValue?: string;
   // the direction of the first strong character of the doc, see calculateDir
   contentDir?: "rtl" | "ltr";
   dictionaryCache?: {
@@ -358,9 +359,20 @@ class MsEditor extends React.PureComponent<Props, State> {
     }
   }
 
+  componentWillUnmount() {
+    if (this.view && !this.view.isDestroyed) {
+      this.view.destroy();
+    }
+    this.isInited = false;
+  }
+
   componentDidUpdate(prevProps: Props) {
     // Allow changes to the 'value' prop to update the editor from outside
-    if (this.props.value && prevProps.value !== this.props.value) {
+    if (
+      this.props.value !== undefined &&
+      prevProps.value !== this.props.value &&
+      this.props.value !== this.lastEmittedValue
+    ) {
       const doc = this.createDocument(this.props.value);
       // the same document, e.g. the note loaded again: keep the state, so the
       // selection and the history; the editor may have added a trailing line
@@ -801,8 +813,16 @@ class MsEditor extends React.PureComponent<Props, State> {
   };
 
   handleChange = () => {
-    if (!this.props.onChange) return;
-    this.props.onChange(this.text(), this.json());
+    const { onChange } = this.props;
+    if (!onChange) return;
+    const text = this.text();
+    this.lastEmittedValue = text;
+    // Skip full ProseMirror JSON serialization when caller only accepts `(text)`
+    if (onChange.length === 1) {
+      (onChange as (v: string) => void)(text);
+      return;
+    }
+    onChange(text, this.json());
   };
 
   handleSave = () => {

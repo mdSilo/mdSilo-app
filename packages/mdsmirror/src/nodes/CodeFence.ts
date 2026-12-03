@@ -254,7 +254,8 @@ export default class CodeFence extends Node {
     const result = view.posAtCoords({ top, left });
 
     if (result) {
-      const node = view.state.doc.nodeAt(result.pos);
+      const pos = result.inside >= 0 ? result.inside : result.pos;
+      const node = view.state.doc.nodeAt(pos);
       if (node) {
         copy(node.textContent);
       }
@@ -309,12 +310,13 @@ export default class CodeFence extends Node {
   };
 
   get plugins() {
+    const codeNames = ["code_fence", "code_block"];
     return [
-      Prism({ name: this.name, lineNumbers: this.options.showLineNumber }),
+      Prism({ name: codeNames, lineNumbers: this.options.showLineNumber }),
       ...DIAGRAM_LANGUAGES.map((pluginKey) =>
         Diagram({
           pluginKey,
-          name: this.name,
+          name: codeNames,
           dark: this.options.dark,
           onSave: this.options.onSaveDiagram,
         })
@@ -322,7 +324,7 @@ export default class CodeFence extends Node {
       ...this.renderedLanguages.map((pluginKey) =>
         Diagram({
           pluginKey,
-          name: this.name,
+          name: codeNames,
           dark: this.options.dark,
           render: this.options.codeRenderers[pluginKey],
         })
@@ -339,10 +341,16 @@ export default class CodeFence extends Node {
   }
 
   toMarkdown(state: MarkdownSerializerState, node: ProsemirrorNode) {
-    state.write("```" + (node.attrs.language || "") + "\n");
-    state.text(node.textContent, false);
+    const content = node.textContent;
+    let maxTicks = 2;
+    for (const m of content.matchAll(/`+/g)) {
+      if (m[0].length > maxTicks) maxTicks = m[0].length;
+    }
+    const fence = "`".repeat(maxTicks + 1);
+    state.write(fence + (node.attrs.language || "") + "\n");
+    state.text(content, false);
     state.ensureNewLine();
-    state.write("```");
+    state.write(fence);
     state.closeBlock(node);
   }
 

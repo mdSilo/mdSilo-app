@@ -11,22 +11,34 @@ import { codeBlockPlugins, renderCode } from "@/plugins/codeBlocks";
  * ones kept from a build before (see renderCache.ts) not taken again.
  */
 
+let mermaidQueue: Promise<unknown> = Promise.resolve();
+
 export const siteRenderers: Renderers = {
-  mermaid: async (code) => {
-    const { default: mermaid } = await import("mermaid");
-    mermaid.initialize({
-      startOnLoad: false,
-      securityLevel: "strict",
-      htmlLabels: false,
-      suppressErrorRendering: true,
-      fontFamily: "system-ui, sans-serif",
-      theme: "default",
-    });
-    const id = `site-mermaid-${md5(code).slice(0, 12)}`;
-    const { svg } = await mermaid.render(id, code);
-    return svg;
+  mermaid: (code) => {
+    const task = mermaidQueue
+      .catch(() => undefined)
+      .then(async () => {
+        const { default: mermaid } = await import("mermaid");
+        mermaid.initialize({
+          startOnLoad: false,
+          securityLevel: "strict",
+          htmlLabels: false,
+          suppressErrorRendering: true,
+          fontFamily: "system-ui, sans-serif",
+          theme: "default",
+        });
+        const id = `site-mermaid-${md5(code).slice(0, 12)}`;
+        const { svg } = await mermaid.render(id, code);
+        return svg;
+      });
+    mermaidQueue = task;
+    return task;
   },
   echarts: async (code) => {
+    const parsed: unknown = JSON.parse(code);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("ECharts option must be a JSON object");
+    }
     const echarts = await import("echarts");
     const chart = echarts.init(null, null, {
       renderer: "svg",
@@ -35,10 +47,7 @@ export const siteRenderers: Renderers = {
       height: 400,
     });
     try {
-      chart.setOption(
-        { animation: false, ...(JSON.parse(code) as object) },
-        true,
-      );
+      chart.setOption({ animation: false, ...(parsed as object) }, true);
       return chart.renderToSVGString({ useViewBox: true });
     } finally {
       chart.dispose();
@@ -50,13 +59,13 @@ export const siteRenderers: Renderers = {
 /**
  * The code blocks the enabled plugins draw, in the light theme; with `dark`,
  * in the dark theme: the site shows them as the color scheme of the reader.
+ * Built-in diagram languages are excluded so plugins cannot hijack them in dark mode.
  */
 export const pluginSiteRenderers = (dark = false): Renderers =>
   Object.fromEntries(
-    [...codeBlockPlugins().keys()].map((lang) => [
-      lang,
-      (code: string) => renderCode(lang, code, dark),
-    ]),
+    [...codeBlockPlugins().keys()]
+      .filter((lang) => !Object.hasOwn(siteRenderers, lang))
+      .map((lang) => [lang, (code: string) => renderCode(lang, code, dark)]),
   );
 
 /** The diagrams of the site, and the code blocks of the plugins; a plugin draws no built-in one */

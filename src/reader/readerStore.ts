@@ -212,44 +212,59 @@ export function createReaderStore() {
     }, SAVE_DELAY_MS);
   }
 
-  async function saveNotes() {
+  let notesQueue: Promise<void> = Promise.resolve();
+  let stateQueue: Promise<void> = Promise.resolve();
+
+  function saveNotes(): Promise<void> {
     if (notesTimer) clearTimeout(notesTimer);
     notesTimer = undefined;
-    if (!notesDirty) return;
-    notesDirty = false;
-    const { path, hash, entry, notes } = useStore.getState();
-    if (!path || !hash) return;
-    const header: BookHeader = {
-      hash,
-      title: entry?.title || titleOfFile(path),
-      ...(entry?.author ? { author: entry.author } : {}),
-      file: nameOf(path),
+    const run = async () => {
+      if (!notesDirty) return;
+      notesDirty = false;
+      const { path, hash, entry, notes } = useStore.getState();
+      if (!path || !hash) return;
+      const header: BookHeader = {
+        hash,
+        title: entry?.title || titleOfFile(path),
+        ...(entry?.author ? { author: entry.author } : {}),
+        file: nameOf(path),
+      };
+      try {
+        await writeNotes(path, header, notes);
+      } catch (e) {
+        notesDirty = true;
+        console.error("Failed to save the annotations", e);
+      }
     };
-    try {
-      await writeNotes(path, header, notes);
-    } catch (e) {
-      console.error("Failed to save the annotations", e);
-    }
+    const next = notesQueue.then(run, run);
+    notesQueue = next.catch(() => undefined);
+    return next;
   }
 
-  async function saveState() {
+  function saveState(): Promise<void> {
     if (stateTimer) clearTimeout(stateTimer);
     stateTimer = undefined;
-    if (!stateDirty) return;
-    stateDirty = false;
-    const { ws, hash, location, time } = useStore.getState();
-    if (!ws || !hash) return;
-    try {
-      const old = location ? undefined : await readBookState(ws, hash);
-      await writeBookState(ws, hash, {
-        location: location?.cfi ?? old?.location,
-        fraction: location?.fraction ?? old?.fraction,
-        ...(Object.keys(time).length ? { time } : {}),
-        updatedAt: new Date().toISOString(),
-      });
-    } catch (e) {
-      console.error("Failed to save the reading state", e);
-    }
+    const run = async () => {
+      if (!stateDirty) return;
+      stateDirty = false;
+      const { ws, hash, location, time } = useStore.getState();
+      if (!ws || !hash) return;
+      try {
+        const old = location ? undefined : await readBookState(ws, hash);
+        await writeBookState(ws, hash, {
+          location: location?.cfi ?? old?.location,
+          fraction: location?.fraction ?? old?.fraction,
+          ...(Object.keys(time).length ? { time } : {}),
+          updatedAt: new Date().toISOString(),
+        });
+      } catch (e) {
+        stateDirty = true;
+        console.error("Failed to save the reading state", e);
+      }
+    };
+    const next = stateQueue.then(run, run);
+    stateQueue = next.catch(() => undefined);
+    return next;
   }
 
   /** The book open, if any, saved and closed. */
@@ -297,12 +312,23 @@ export function createReaderStore() {
         writingMode: "auto",
         vertical: false,
       });
+      let openedBook: BookDoc | undefined;
+      let openedRange: RangeBook | undefined;
       try {
-        const [file, fileHash] = await Promise.all([
+        const [fileRes, hashRes] = await Promise.allSettled([
           readBookFile(path),
           invoke<string>("book_hash", { filePath: path }),
         ]);
+        if (fileRes.status === "fulfilled" && !(fileRes.value instanceof Blob)) {
+          openedRange = fileRes.value;
+        }
+        if (fileRes.status === "rejected") throw fileRes.reason;
+        if (hashRes.status === "rejected") throw hashRes.reason;
+        const file = fileRes.value;
+        const fileHash = hashRes.value;
         const { book, format } = await openBook(file);
+        openedBook = book;
+        openedRange = undefined; // ownership transferred to book.destroy()
         const CFI = await import("foliate-js/epubcfi.js");
         compareCfi = CFI.compare;
         const mdPath = annotationsPathOf(path);
@@ -367,6 +393,9 @@ export function createReaderStore() {
           );
         }
       } catch (e) {
+        if (openedBook)
+          await Promise.resolve(openedBook.destroy?.()).catch(() => undefined);
+        else if (openedRange) await openedRange.close().catch(() => undefined);
         if (seq !== openSeq) return;
         console.error(`Failed to open the book ${path}`, e);
         set({

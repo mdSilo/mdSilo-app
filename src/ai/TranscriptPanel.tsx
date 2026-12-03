@@ -40,14 +40,19 @@ export default function TranscriptPanel({ pod }: { pod: PodType }) {
   const t = useT();
   const { dispatch } = useCurrentViewContext();
   const time = usePlayer((s) => s.podTime);
-  const notes = useStore((s) => s.notes);
   const [path, setPath] = useState<string>();
+  const noteRev = useStore((s) =>
+    path ? s.notes.get(path)?.updated_at : s.notes.size,
+  );
   const [paragraphs, setParagraphs] = useState<Segment[]>([]);
   const [open, setOpen] = useState(false);
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
   const [done, setDone] = useState("");
   const listRef = useRef<HTMLOListElement>(null);
+  const controllerRef = useRef<AbortController | null>(null);
+  const podUrlRef = useRef(pod.url);
+  podUrlRef.current = pod.url;
   const loaded = useAiProviders((s) => s.loaded);
   const canTranscribe = useAiProviders((s) =>
     s.providers.some(
@@ -68,14 +73,26 @@ export default function TranscriptPanel({ pod }: { pod: PodType }) {
     void transcriptOf(pod).then(async (found) => {
       if (!live) return;
       setPath(found);
-      if (found)
-        setParagraphs(parseTranscript(await noteContent(found)).paragraphs);
+      if (found) {
+        const content = await noteContent(found);
+        if (!live) return;
+        setParagraphs(parseTranscript(content).paragraphs);
+      }
     });
     return () => {
       live = false;
     };
     // the note changed (made, edited): read again
-  }, [pod, notes]);
+  }, [pod, noteRev]);
+
+  useEffect(() => {
+    setProgress("");
+    setError("");
+    return () => {
+      controllerRef.current?.abort();
+      controllerRef.current = null;
+    };
+  }, [pod.url]);
 
   const at = playingAt(paragraphs, time);
   useEffect(() => {
@@ -85,27 +102,44 @@ export default function TranscriptPanel({ pod }: { pod: PodType }) {
   }, [at, open]);
 
   const run = async () => {
+    controllerRef.current?.abort();
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    const targetUrl = pod.url;
     setError("");
     try {
-      const made = await transcribeEpisode(pod, (state, n, of) =>
-        setProgress(
-          state === "download"
-            ? t("Fetching the audio…")
-            : of && of > 1
-              ? t("Transcribing part {n} of {of}…", {
-                  n: Math.min(n! + 1, of),
-                  of,
-                })
-              : t("Transcribing…"),
-        ),
+      const made = await transcribeEpisode(
+        pod,
+        (state, n, of) => {
+          if (controller.signal.aborted || podUrlRef.current !== targetUrl)
+            return;
+          setProgress(
+            state === "download"
+              ? t("Fetching the audio…")
+              : of && of > 1
+                ? t("Transcribing part {n} of {of}…", {
+                    n: Math.min(n! + 1, of),
+                    of,
+                  })
+                : t("Transcribing…"),
+          );
+        },
+        controller.signal,
       );
+      if (controller.signal.aborted || podUrlRef.current !== targetUrl) return;
+      const content = await noteContent(made);
+      if (controller.signal.aborted || podUrlRef.current !== targetUrl) return;
       setPath(made);
-      setParagraphs(parseTranscript(await noteContent(made)).paragraphs);
+      setParagraphs(parseTranscript(content).paragraphs);
       setOpen(true);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (!controller.signal.aborted && podUrlRef.current === targetUrl)
+        setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setProgress("");
+      if (controllerRef.current === controller) {
+        controllerRef.current = null;
+        setProgress("");
+      }
     }
   };
 

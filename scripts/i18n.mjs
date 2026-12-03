@@ -72,12 +72,27 @@ const UI_CALLS = new Set([
   "prompt",
 ]);
 
-function walk(dir, out = []) {
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+function walk(dir, out = [], seen = new Set()) {
+  let real;
+  try {
+    real = fs.realpathSync(dir);
+  } catch {
+    return out;
+  }
+  if (seen.has(real)) return out;
+  seen.add(real);
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const e of entries) {
     const full = path.join(dir, e.name);
     if (e.isDirectory()) {
-      if (e.name !== "node_modules") walk(full, out);
+      if (e.name !== "node_modules") walk(full, out, seen);
     } else if (
+      e.isFile() &&
       /\.(tsx?|jsx?)$/.test(e.name) &&
       !/\.(test|spec)\.[jt]sx?$/.test(e.name) &&
       !e.name.endsWith(".d.ts") &&
@@ -147,8 +162,7 @@ function line(sf, node) {
   return sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
 }
 
-function ignored(sf, node) {
-  const lines = sf.text.split("\n");
+function ignored(sf, lines, node) {
   const n = line(sf, node);
   return (
     /i18n-ignore/.test(lines[n - 1] ?? "") ||
@@ -201,8 +215,9 @@ function find(targets) {
   const found = [];
   for (const file of files) {
     const sf = parse(file);
+    const lines = sf.text.split("\n");
     const add = (node, s, what) => {
-      if (!isText(s) || inKeyCall(node) || inCode(node) || ignored(sf, node))
+      if (!isText(s) || inKeyCall(node) || inCode(node) || ignored(sf, lines, node))
         return;
       found.push({
         file: path.relative(ROOT, file),
@@ -261,7 +276,7 @@ function collectKeys() {
   const keys = new Set();
   const dynamic = [];
   // the module of t() itself
-  const self = path.join(SRC, "i18n");
+  const self = path.join(SRC, "i18n") + path.sep;
   for (const file of walk(SRC).filter((f) => !f.startsWith(self))) {
     const sf = parse(file);
     const visit = (node) => {
@@ -289,15 +304,17 @@ function collectKeys() {
 
 function sync(check) {
   const { keys, dynamic } = collectKeys();
+  const keySet = new Set(keys);
   let failed = false;
   const locales = fs.readdirSync(LOCALES).filter((f) => f.endsWith(".json"));
   for (const f of locales) {
     const file = path.join(LOCALES, f);
     const old = JSON.parse(fs.readFileSync(file, "utf8"));
-    const next = {};
-    for (const k of keys) next[k] = typeof old[k] === "string" ? old[k] : "";
-    const added = keys.filter((k) => !(k in old));
-    const removed = Object.keys(old).filter((k) => !keys.includes(k));
+    const next = Object.create(null);
+    for (const k of keys)
+      next[k] = Object.hasOwn(old, k) && typeof old[k] === "string" ? old[k] : "";
+    const added = keys.filter((k) => !Object.hasOwn(old, k));
+    const removed = Object.keys(old).filter((k) => !keySet.has(k));
     const missing = keys.filter((k) => !next[k]);
     if (check) {
       if (added.length || missing.length) failed = true;

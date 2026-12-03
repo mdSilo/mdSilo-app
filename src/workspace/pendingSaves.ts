@@ -50,7 +50,10 @@ export function scheduleSave(path: string, content: string) {
 
 /** Write the pending save of `path` now, or of all the paths. */
 export async function flushSave(path?: string): Promise<void> {
-  const paths = path === undefined ? [...pending.keys()] : [path];
+  const paths =
+    path === undefined
+      ? [...new Set([...pending.keys(), ...writing.keys()])]
+      : [path];
   await Promise.all(
     paths.map((p) => {
       const save = pending.get(p);

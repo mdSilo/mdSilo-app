@@ -29,12 +29,13 @@ function VirtualTree(props: Props) {
 
   const flattenNode = useCallback(
     (node: TreeNodeType, depth: number, result: FlattenedTreeNode[]) => {
-      const { id, labelNode, children, showArrow } = node;
+      const { id, labelNode, children, showArrow, toIndent } = node;
       const collapsed = closedNodeIds.includes(id);
       result.push({
         id,
         labelNode,
         showArrow: showArrow ?? true,
+        toIndent: toIndent ?? true,
         hasChildren: (children ?? []).length > 0,
         depth,
         collapsed,

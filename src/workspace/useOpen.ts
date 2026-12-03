@@ -18,6 +18,7 @@ import {
   isWeb,
 } from "@/workspace/util";
 import DirectoryAPI from "@/workspace/directory";
+import { flushSave } from "@/workspace/pendingSaves";
 import { writeAllFile, writeFile } from "@/workspace/write";
 import { rmFileNameExt } from "@/workspace/process";
 import { READING_DIR, WRITING_DIR, resolveLayout } from "@/workspace/layout";
@@ -199,19 +200,25 @@ export const listInitDir = async (dirPath: string) => {
   }
 };
 
+let initDirSeq = 0;
+
 const listInitDirNow = async (dirPath: string) => {
+  const seq = ++initDirSeq;
   try {
     await setWorkspace(dirPath);
+    if (seq !== initDirSeq) return;
     store.getState().upsertRecentDir(dirPath);
     // listen on init dir only
     await listDir(dirPath);
+    if (seq !== initDirSeq) return;
     await expandLayoutRoots(dirPath);
+    if (seq !== initDirSeq) return;
     // the folder shows (the explorer, the views of a folder) once it is
     // listed: not as an empty one meanwhile, or for good if listing fails
     store.getState().setCurrentDir(dirPath);
   } catch (e) {
     // back to no folder, where the history can be clicked again
-    if (store.getState().initDir === dirPath) {
+    if (seq === initDirSeq && store.getState().initDir === dirPath) {
       store.getState().setInitDir(undefined);
       store.getState().setLayout(undefined);
       store.getState().setCurrentDir(undefined);
@@ -335,10 +342,18 @@ export const openJsonFile = async () => {
       const dirName = await joinPaths(parentDir, [rmFileNameExt(jsonName)]);
       // 2- json to markdown files and save
       const notes = Object.values(jsonData.notesobj);
+      const usedNames = new Set<string>();
       for (const note of notes) {
-        const title = note.title;
+        const rawTitle = String(note.title ?? "Untitled")
+          .replace(/[\\/:*?"<>|\0]+/g, "_")
+          .replace(/^\.+/, "")
+          .trim() || "Untitled";
+        let name = rawTitle;
+        for (let i = 1; usedNames.has(name.toLowerCase()); i++)
+          name = `${rawTitle}-${i}`;
+        usedNames.add(name.toLowerCase());
         const content = note.content;
-        const filePath = await joinPaths(dirName, [`${title}.md`]);
+        const filePath = await joinPaths(dirName, [`${name}.md`]);
         await writeFile(filePath, content);
       }
       // 3- open that folder
@@ -358,12 +373,20 @@ export const onSave = async () => {
 };
 
 function cleanStore() {
+  initDirSeq++;
+  void flushSave().catch(() => undefined);
   // cleaning store, *first tree then notes*
   store.getState().setNoteTree({});
   store.getState().setExpandedDirs({});
   store.getState().setNotes(NoteMap.EMPTY);
   store.getState().setCurrentDir(undefined);
   store.getState().setCurrentNoteId("");
+  store.setState({
+    currentNote: {},
+    besideNoteId: "",
+    besideDrawing: "",
+    notePane: "main",
+  });
   store.getState().setLayout(undefined);
   store.getState().setIsLoaded(false);
   store.getState().setIsLoading(false);

@@ -55,7 +55,7 @@ Needed on web for services that refuse browsers, and for some feeds.
 - [ ] A wrong key: **Test** shows the provider's error (e.g. `401 …`), not a crash.
 - [ ] **Delete** a provider: it's gone, and stays gone after a restart.
 - [ ] After a few chats, "This month (…)" shows requests and tokens.
-- [ ] **Desktop:** the keys are in the app's data folder, `ai-config.json`, not in the workspace (check that `git status` in the workspace shows nothing of them).
+- [ ] **Desktop:** the keys are in the app's data folder, `secrets/ai-config.json` (with `0600` permissions on Unix; legacy `ai-config.json` migrates automatically), not in the workspace (check that `git status` in the workspace shows nothing of them).
 
 ## 2. Translation by AI
 
@@ -88,10 +88,10 @@ Needed on web for services that refuse browsers, and for some feeds.
 ## 5. The web, and prompts
 
 - [ ] **Anthropic:** turn on 🌐, ask about something recent: steps "↳ web search: …", citations open the web pages; the pages are listed under the answer.
-- [ ] Ollama or OpenAI with a **search service**: 🌐 on: steps "↳ web search: …" / "↳ read page: …".
+- [ ] Ollama or OpenAI with a **search service**: 🌐 on: steps "↳ web search: …" / "↳ read page: …". Before fetching any web page, an inline confirmation prompt asks Allow / Deny (and private/local URLs are rejected).
 - [ ] No way to the web (Ollama, no search service): 🌐 is greyed out with a tooltip saying what to set up.
 - [ ] **Other views** on a selection: with the web, sources; without, the answer says it's the model's own knowledge.
-- [ ] **Save as clip** on a cited page: `clips/<title>.md` appears; its citation in the chat note now links to the clip.
+- [ ] **Save as clip** on a cited page: `reading/clips/<title>.md` (or `clips/<title>.md` in a legacy workspace) appears; its citation in the chat note now links to the clip.
 - [ ] Settings > AI > **Prompts**: add one using `{{selection}}`, save. It shows in the pane (above the input) and in the editor's ✨ menu; using it on a selection puts the text in the prompt. `.mdsilo/ai-prompts.json` exists.
 
 ## 6. Audio

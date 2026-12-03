@@ -4,6 +4,8 @@ import { Markmap } from "markmap-view";
 import { writeFile } from "@/workspace/write";
 import { normalizeSlash } from "@/workspace/util";
 import { saveDilog } from "@/workspace/open";
+import { sanitizeHtml } from "@/lib/sanitize";
+import { useStore } from "@/state/store";
 import "./mindmap.css";
 import { useT } from "@/i18n";
 
@@ -14,62 +16,104 @@ type Props = {
   className?: string;
 };
 
+type MarkmapNode = {
+  content: string;
+  children?: MarkmapNode[];
+  [key: string]: unknown;
+};
+
+let sharedTransformer: Transformer | null = null;
+function getTransformer(): Transformer {
+  if (!sharedTransformer) {
+    sharedTransformer = new Transformer();
+    // Disable raw HTML parsing so untrusted Markdown cannot inject tags/handlers
+    (sharedTransformer as unknown as { md?: { set?: (o: { html: boolean }) => void } }).md?.set?.({
+      html: false,
+    });
+  }
+  return sharedTransformer;
+}
+
+function sanitizeTree<T extends MarkmapNode>(node: T): T {
+  return {
+    ...node,
+    content: node.content ? sanitizeHtml(node.content) : "",
+    ...(node.children ? { children: node.children.map(sanitizeTree) } : null),
+  };
+}
+
+function safeMarkmapId(title: string): string {
+  const slug = title
+    .trim()
+    .replace(/[^A-Za-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  return slug ? `mm-${slug}` : "mm-mindmap";
+}
+
 export function Mindmap(props: Props) {
   const t = useT();
   const { title, mdValue, initDir, className = "" } = props;
+  const darkMode = useStore((state) => state.darkMode);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
   const markmapRef = useRef<Markmap | null>(null);
 
-  const renderSVG = useCallback(() => {
+  useEffect(() => {
     if (!svgRef.current || !mdValue.trim()) {
       return;
     }
 
-    const transformer = new Transformer();
-    const { root } = transformer.transform(mdValue);
-    markmapRef.current?.destroy();
-    markmapRef.current = Markmap.create(
-      svgRef.current,
-      {
-        id: title,
-        embedGlobalCSS: true,
-      },
-      root,
-    );
+    const { root } = getTransformer().transform(mdValue);
+    const cleanRoot = sanitizeTree(root as unknown as MarkmapNode) as unknown as typeof root;
+    if (markmapRef.current && typeof markmapRef.current.setData === "function") {
+      markmapRef.current.setData(cleanRoot);
+    } else {
+      markmapRef.current?.destroy();
+      markmapRef.current = Markmap.create(
+        svgRef.current,
+        {
+          id: safeMarkmapId(title),
+          embedGlobalCSS: true,
+        },
+        cleanRoot,
+      );
+    }
   }, [mdValue, title]);
 
   useEffect(() => {
-    if (!svgRef.current) {
-      return;
-    }
-
-    renderSVG();
     return () => {
       markmapRef.current?.destroy();
       markmapRef.current = null;
     };
-  }, [renderSVG]);
+  }, []);
 
   const saveSVG = useCallback(async () => {
     const svgElement = svgRef.current;
     if (!svgElement || !initDir) return;
+    const safeTitle =
+      title
+        .trim()
+        .replace(/[\\/:*?"<>|]+/g, "-")
+        .replaceAll(" ", "-") || "untitled";
+    const fname = `${safeTitle}-mindmap.svg`;
+    const dir = await saveDilog(fname);
+    if (!dir) return;
+    const clone = svgElement.cloneNode(true) as SVGSVGElement;
     const w = svgElement.clientWidth;
     const h = svgElement.clientHeight;
     if (w && h) {
-      svgElement.setAttribute("viewBox", `0 0 ${w} ${h}`);
+      clone.setAttribute("viewBox", `0 0 ${w} ${h}`);
     }
-    svgElement.setAttribute("style", "background-color:white");
-    // prepare to save
-    const fname = `${title.trim().replaceAll(" ", "-") || "untitled"}-mindmap.svg`;
-    const dir = await saveDilog(fname);
-    const defaultDir = `${initDir}/mindmap/${fname}`;
-    const saveDir = normalizeSlash(dir || defaultDir);
-    await writeFile(saveDir, svgElement.outerHTML);
+    clone.setAttribute("style", "background-color:white");
+    const saveDir = normalizeSlash(dir);
+    await writeFile(saveDir, clone.outerHTML);
   }, [initDir, title]);
 
   return (
-    <div className={`w-full h-full bg-base-200 ${className}`}>
+    <div
+      className={`w-full h-full bg-base-200 ${darkMode ? "markmap-dark" : ""} ${className}`}
+    >
       <svg
         id="mindmap"
         ref={svgRef}

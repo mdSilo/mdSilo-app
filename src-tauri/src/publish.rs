@@ -29,13 +29,57 @@ pub struct Written {
   pub missing: Vec<String>,
 }
 
-/// A relative path that stays under its root: no `..`, no root, no drive.
+/// A relative path that stays under its root: non-empty, no `..`, no root, no drive.
 fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
+  if rel.is_empty() || rel.contains('\0') {
+    return None;
+  }
   let rel = Path::new(rel);
-  rel
-    .components()
-    .all(|c| matches!(c, Component::Normal(_)))
-    .then(|| root.join(rel))
+  let mut has_normal = false;
+  for c in rel.components() {
+    match c {
+      Component::Normal(_) => has_normal = true,
+      _ => return None,
+    }
+  }
+  has_normal.then(|| root.join(rel))
+}
+
+fn has_symlink_component(root: &Path, rel: &str) -> bool {
+  let mut cur = root.to_path_buf();
+  for c in Path::new(rel).components() {
+    if let Component::Normal(part) = c {
+      cur.push(part);
+      if fs::symlink_metadata(&cur)
+        .is_ok_and(|m| m.file_type().is_symlink())
+      {
+        return true;
+      }
+    }
+  }
+  false
+}
+
+fn is_safe_clear_target(ws: &Path, target: &Path) -> bool {
+  let Ok(real) = target.canonicalize() else {
+    return true;
+  };
+  if real.parent().is_none() {
+    return false;
+  }
+  if dirs::home_dir()
+    .and_then(|h| h.canonicalize().ok())
+    .is_some_and(|h| h == real)
+  {
+    return false;
+  }
+  if ws.canonicalize().ok().is_some_and(|w| w == real) {
+    return false;
+  }
+  if real.join(".git").exists() {
+    return false;
+  }
+  true
 }
 
 /// Write the site to `target`, emptied first if `clear` (the site of the app
@@ -47,19 +91,41 @@ fn write_site(
   clear: bool,
 ) -> Result<Written> {
   if clear && target.exists() {
+    if !is_safe_clear_target(ws, target) {
+      return Err("Refusing to clear unsafe target directory".into());
+    }
     fs::remove_dir_all(target).map_err(|e| e.to_string())?;
   }
+  let ws_real = ws.canonicalize().ok();
   let mut written = Written::default();
   for file in files {
     let to = safe_join(target, &file.path)
       .ok_or_else(|| format!("Not a path of the site: {}", file.path))?;
+    if !clear && has_symlink_component(target, &file.path) {
+      return Err(format!("Refusing to write through symlink: {}", file.path));
+    }
     if let Some(dir) = to.parent() {
       fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     if let Some(text) = &file.text {
       fs::write(&to, text).map_err(|e| e.to_string())?;
     } else if let Some(copy) = &file.copy {
-      match safe_join(ws, copy).filter(|from| from.is_file()) {
+      let source = safe_join(ws, copy).filter(|from| {
+        if has_symlink_component(ws, copy) {
+          return false;
+        }
+        let Ok(meta) = fs::symlink_metadata(from) else {
+          return false;
+        };
+        if !meta.file_type().is_file() {
+          return false;
+        }
+        match (&ws_real, from.canonicalize().ok()) {
+          (Some(root), Some(real)) => real.starts_with(root),
+          _ => true,
+        }
+      });
+      match source {
         Some(from) => {
           fs::copy(from, &to).map_err(|e| e.to_string())?;
         }
@@ -150,11 +216,11 @@ const MAX_FRONT_MATTER: usize = 64 * 1024;
 /// of packages/publish reads it, with its lines; "" if none. Only it read,
 /// not the rest of the file.
 fn front_matter_of(path: &Path) -> String {
-  use std::io::{BufRead, BufReader};
+  use std::io::{BufRead, BufReader, Read};
   let Ok(file) = fs::File::open(path) else {
     return String::new();
   };
-  let mut reader = BufReader::new(file);
+  let mut reader = BufReader::new(file.take((MAX_FRONT_MATTER + 1) as u64));
   let mut out = Vec::new();
   let mut line = Vec::new();
   for i in 0.. {

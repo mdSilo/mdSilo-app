@@ -39,11 +39,18 @@ export type LocalDictionary = {
 
 export const DICTIONARY_FILE_TYPES = ["mdx", "mdd", "css"];
 
+const isSafeSegment = (s: string) =>
+  Boolean(s) && !/[/\\]|\.\.|^\./.test(s) && !s.includes("\0");
+
 const listPath = (ws: string) => joinPath(ws, DATA_DIR, DICTIONARY_LIST_FILE);
-export const dictionaryDir = (ws: string, id: string) =>
-  joinPath(ws, DATA_DIR, DICTIONARY_DIR, id);
-export const dictionaryFile = (ws: string, id: string, name: string) =>
-  joinPath(dictionaryDir(ws, id), name);
+export const dictionaryDir = (ws: string, id: string) => {
+  if (!isSafeSegment(id)) throw new Error(`Invalid dictionary id: ${id}`);
+  return joinPath(ws, DATA_DIR, DICTIONARY_DIR, id);
+};
+export const dictionaryFile = (ws: string, id: string, name: string) => {
+  if (!isSafeSegment(name)) throw new Error(`Invalid dictionary file: ${name}`);
+  return joinPath(dictionaryDir(ws, id), name);
+};
 
 export async function readDictionaryList(
   ws: string,
@@ -53,7 +60,11 @@ export async function readDictionaryList(
     if (!text?.trim()) return [];
     const data = JSON.parse(text) as { dictionaries?: LocalDictionary[] };
     return (data.dictionaries ?? []).filter(
-      (d) => typeof d?.id === "string" && d.files?.mdx,
+      (d) =>
+        typeof d?.id === "string" &&
+        isSafeSegment(d.id) &&
+        typeof d.files?.mdx === "string" &&
+        isSafeSegment(d.files.mdx),
     );
   } catch (e) {
     if (e instanceof SyntaxError)

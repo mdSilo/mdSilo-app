@@ -19,19 +19,17 @@ import {
   TbLetterT,
 } from "react-icons/tb";
 
-const AirtableRegex = new RegExp("https://airtable.com/(?:embed/)?(shr.*)$");
-const BilibiliRegex =
-  /(?:https?:\/\/)?(www\.bilibili\.com)\/video\/([\w\d]+)?(\?\S+)?/i;
-const CodepenRegex = new RegExp("^https://codepen.io/(.*?)/(pen|embed)/(.*)$");
-const FigmaRegex = new RegExp(
-  "https://([w.-]+\\.)?figma\\.com/(file|proto)/([0-9a-zA-Z]{22,128})(?:/.*)?$"
-);
-const SpotifyRegex = new RegExp("https?://open\\.spotify\\.com/(.*)$");
-const TrelloRegex = /^https:\/\/trello\.com\/(c|b)\/([^/]*)(.*)?$/;
+const AirtableRegex = /^https:\/\/airtable\.com\/(?:embed\/)?(shr[\w-]+)$/;
+const CodepenRegex =
+  /^https:\/\/codepen\.io\/([^/?#]+)\/(pen|embed)\/([^/?#]+)$/;
+const FigmaRegex =
+  /^https:\/\/([w.-]+\.)?figma\.com\/(file|proto)\/([0-9a-zA-Z]{22,128})(?:\/[^?#]*)?$/;
+const SpotifyRegex = /^https?:\/\/open\.spotify\.com\/([^\s]+)$/;
+const TrelloRegex = /^https:\/\/trello\.com\/(c|b)\/([^/?#]+)(?:\/[^?#]*)?$/;
 const YouTubeRegex =
-  /(?:https?:\/\/)?(?:www\.)?youtu\.?be(?:\.com)?\/?.*(?:watch|embed)?(?:.*v=|v\/|\/)([a-zA-Z0-9_-]{11})$/i;
+  /^(?:https?:\/\/)?(?:www\.)?youtu\.?be(?:\.com)?\/(?:watch\?v=|embed\/|v\/)?([a-zA-Z0-9_-]{11})(?:[?&][^\s]*)?$/i;
 // itemcard of mdsilo as a embed object
-const itemRegex = new RegExp("^https://mdsilo.com/embed/item/(.+)$");
+const itemRegex = /^https:\/\/mdsilo\.com\/embed\/item\/(.+)$/;
 
 export const embeds: EmbedDescriptor[] = [
   {

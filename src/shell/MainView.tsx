@@ -72,9 +72,11 @@ export default function MainView() {
   const viewTy = state.view;
   const View = VIEWS[viewTy] ?? NotePage;
   return (
-    <Suspense fallback={<ViewLoading />}>
-      <View />
-    </Suspense>
+    <ErrorBoundary resetKey={viewTy}>
+      <Suspense fallback={<ViewLoading />}>
+        <View />
+      </Suspense>
+    </ErrorBoundary>
   );
 }
 

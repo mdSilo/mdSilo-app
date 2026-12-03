@@ -23,9 +23,7 @@ function normalizePastedMarkdown(text: string): string {
   const CHECKBOX_REGEX = /^\s?(\[(X|\s|_|-)\]\s(.*)?)/gim;
 
   // find checkboxes not contained in a list and wrap them in list items
-  while (text.match(CHECKBOX_REGEX)) {
-    text = text.replace(CHECKBOX_REGEX, (match) => `- ${match.trim()}`);
-  }
+  text = text.replace(CHECKBOX_REGEX, (match) => `- ${match.trim()}`);
 
   // find multiple newlines and insert a hard break to ensure they are respected
   text = text.replace(/\n{2,}/g, "\n\n\\\n");
@@ -114,7 +112,14 @@ export default class PasteHandler extends Extension {
             // Because VSCode is an especially popular editor that places metadata
             // on the clipboard, we can parse it to find out what kind of content
             // was pasted.
-            const vscodeMeta = vscode ? JSON.parse(vscode) : undefined;
+            let vscodeMeta: { mode?: string } | undefined;
+            if (vscode) {
+              try {
+                vscodeMeta = JSON.parse(vscode);
+              } catch {
+                vscodeMeta = undefined;
+              }
+            }
             const pasteCodeLanguage = vscodeMeta?.mode;
 
             if (pasteCodeLanguage && pasteCodeLanguage !== "markdown") {
@@ -123,8 +128,10 @@ export default class PasteHandler extends Extension {
                 view.state.tr
                   .replaceSelectionWith(
                     view.state.schema.nodes.code_fence.create({
-                      language: Object.keys(LANGUAGES).includes(vscodeMeta.mode)
-                        ? vscodeMeta.mode
+                      language: Object.keys(LANGUAGES).includes(
+                        pasteCodeLanguage
+                      )
+                        ? pasteCodeLanguage
                         : null,
                     })
                   )

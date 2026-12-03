@@ -44,32 +44,6 @@ EOF
   exit 0
 }
 
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -v|--version) [ $# -ge 2 ] || die "$1 needs a value"; version="${2#v}"; shift 2 ;;
-    -f|--format)  [ $# -ge 2 ] || die "$1 needs a value"; format="$2"; shift 2 ;;
-    --force)      force=1; shift ;;
-    --uninstall)  uninstall=1; shift ;;
-    -h|--help)    usage ;;
-    *) die "unknown option: $1 (see --help)" ;;
-  esac
-done
-
-OS=$(uname -s)
-case "$OS" in
-  Linux)
-    case "$format" in
-      ""|deb|rpm|appimage) ;;
-      AppImage) format=appimage ;;
-      *) die "unknown format: $format (deb, rpm or appimage)" ;;
-    esac
-    ;;
-  Darwin)
-    case "$format" in ""|app) format=app ;; *) die "--format is for Linux; macOS uses the .app" ;; esac
-    ;;
-  *) die "this script is for Linux and macOS; on Windows use install.ps1, or get the app at https://github.com/$REPO/releases" ;;
-esac
-
 # root runs commands directly, others through sudo (or doas)
 SUDO=""
 if [ "$(id -u)" -ne 0 ]; then
@@ -82,11 +56,34 @@ as_root() {
 
 fetch() { # fetch URL [OUTPUT]; prints to stdout without OUTPUT
   if has curl; then
-    if [ $# -ge 2 ]; then curl -fL --progress-bar -o "$2" "$1"; else curl -fsSL "$1"; fi
+    if [ $# -ge 2 ]; then curl --proto '=https' --tlsv1.2 -fL --progress-bar -o "$2" "$1"; else curl --proto '=https' --tlsv1.2 -fsSL "$1"; fi
   elif has wget; then
-    if [ $# -ge 2 ]; then wget -q --show-progress -O "$2" "$1"; else wget -qO- "$1"; fi
+    if [ $# -ge 2 ]; then wget --https-only -q --show-progress -O "$2" "$1"; else wget --https-only -qO- "$1"; fi
   else
     die "curl or wget is needed"
+  fi
+}
+
+parse_release_tag() {
+  if has jq; then
+    printf '%s\n' "$1" | jq -r '.tag_name // empty'
+  elif has python3; then
+    printf '%s\n' "$1" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name",""))'
+  else
+    printf '%s\n' "$1" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1
+  fi
+}
+
+parse_release_url() {
+  if has jq; then
+    printf '%s\n' "$1" | jq -r '.assets[]?.browser_download_url // empty' | grep -E "$2" | head -n 1
+  elif has python3; then
+    printf '%s\n' "$1" | python3 -c 'import json,sys
+for a in json.load(sys.stdin).get("assets",[]):
+  u = a.get("browser_download_url","")
+  if u: print(u)' | grep -E "$2" | head -n 1
+  else
+    printf '%s\n' "$1" | sed -n 's/.*"browser_download_url": *"\([^"]*\)".*/\1/p' | grep -E "$2" | head -n 1
   fi
 }
 
@@ -138,6 +135,39 @@ uninstall_appimage() {
   has update-desktop-database && update-desktop-database "$DESKTOP_DIR" 2>/dev/null || true
 }
 
+main() {
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -v|--version) [ $# -ge 2 ] || die "$1 needs a value"; version="${2#v}"; shift 2 ;;
+    -f|--format)  [ $# -ge 2 ] || die "$1 needs a value"; format="$2"; shift 2 ;;
+    --force)      force=1; shift ;;
+    --uninstall)  uninstall=1; shift ;;
+    -h|--help)    usage ;;
+    *) die "unknown option: $1 (see --help)" ;;
+  esac
+done
+
+if [ -n "$version" ]; then
+  case "$version" in
+    *[!0-9A-Za-z._-]*|.*) die "invalid version: $version" ;;
+  esac
+fi
+
+OS=$(uname -s)
+case "$OS" in
+  Linux)
+    case "$format" in
+      ""|deb|rpm|appimage) ;;
+      AppImage) format=appimage ;;
+      *) die "unknown format: $format (deb, rpm or appimage)" ;;
+    esac
+    ;;
+  Darwin)
+    case "$format" in ""|app) format=app ;; *) die "--format is for Linux; macOS uses the .app" ;; esac
+    ;;
+  *) die "this script is for Linux and macOS; on Windows use install.ps1, or get the app at https://github.com/$REPO/releases" ;;
+esac
+
 if [ "$uninstall" -eq 1 ]; then
   removed=0
   if [ "$OS" = Darwin ]; then
@@ -184,7 +214,7 @@ else
   release=$(fetch "$API/latest") || die "cannot get the latest release from GitHub (offline or rate limited?)"
 fi
 
-tag=$(printf '%s\n' "$release" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
+tag=$(parse_release_tag "$release")
 [ -n "$tag" ] || die "cannot read the release from GitHub"
 latest="${tag#"$APP"-v}"
 
@@ -194,8 +224,12 @@ case "$format" in
   appimage) pattern="_${img_arch}\\.AppImage\$" ;;
   app) pattern='_universal\.app\.tar\.gz$' ;;
 esac
-url=$(printf '%s\n' "$release" | sed -n 's/.*"browser_download_url": *"\([^"]*\)".*/\1/p' | grep -E "$pattern" | head -n 1)
+url=$(parse_release_url "$release" "$pattern")
 [ -n "$url" ] || die "release $latest has no $format package for $(uname -m)"
+case "$url" in
+  "https://github.com/$REPO/releases/download/"*) ;;
+  *) die "unexpected download URL: $url" ;;
+esac
 
 current=$(installed_version "$format")
 if [ -n "$current" ] && [ "$current" = "$latest" ] && [ "$force" -eq 0 ]; then
@@ -209,7 +243,8 @@ else
 fi
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT INT TERM
+cleanup() { [ -n "${tmp:-}" ] && rm -rf "$tmp"; }
+trap cleanup EXIT INT TERM
 file="$tmp/$(basename "$url")"
 fetch "$url" "$file" || die "download failed: $url"
 
@@ -231,12 +266,14 @@ case "$format" in
     ;;
   appimage)
     mkdir -p "$APPIMAGE_DIR" "$BIN_DIR" "$DESKTOP_DIR"
-    chmod +x "$file"
+    chmod 0755 "$file"
     # icons from the AppImage (extraction works without FUSE)
     if (cd "$tmp" && "$file" --appimage-extract 'usr/share/icons/*' >/dev/null 2>&1); then
       [ -d "$tmp/squashfs-root/usr/share/icons/hicolor" ] && mkdir -p "$ICON_DIR" && cp -R "$tmp/squashfs-root/usr/share/icons/hicolor" "$ICON_DIR/"
     fi
-    mv -f "$file" "$APPIMAGE_DIR/$APP.AppImage"
+    cp -f "$file" "$APPIMAGE_DIR/$APP.AppImage.new"
+    chmod 0755 "$APPIMAGE_DIR/$APP.AppImage.new"
+    mv -f "$APPIMAGE_DIR/$APP.AppImage.new" "$APPIMAGE_DIR/$APP.AppImage"
     ln -sf "$APPIMAGE_DIR/$APP.AppImage" "$BIN_DIR/$APP"
     printf '%s\n' "$latest" > "$APPIMAGE_DIR/version"
     cat > "$DESKTOP_DIR/$APP.desktop" <<EOF
@@ -244,7 +281,7 @@ case "$format" in
 Type=Application
 Name=mdSilo
 Comment=Notes, reading and feeds in one app
-Exec=$APPIMAGE_DIR/$APP.AppImage %U
+Exec="$APPIMAGE_DIR/$APP.AppImage" %U
 Icon=$APP
 Terminal=false
 Categories=Office;Utility;
@@ -265,8 +302,15 @@ EOF
       if [ -w /Applications ]; then dest="/Applications/$APP.app"; else dest="$HOME/Applications/$APP.app"; mkdir -p "$HOME/Applications"; fi
     fi
     if [ -w "$(dirname "$dest")" ] && { [ ! -e "$dest" ] || [ -w "$dest" ]; }; then run=""; else run="as_root"; fi
-    $run rm -rf "$dest"
-    $run mv "$tmp/x/$APP.app" "$dest"
+    backup="${dest}.mdsilo-old"
+    $run rm -rf "$backup"
+    if [ -e "$dest" ]; then $run mv "$dest" "$backup"; fi
+    if $run mv "$tmp/x/$APP.app" "$dest"; then
+      $run rm -rf "$backup"
+    else
+      if [ -e "$backup" ]; then $run mv "$backup" "$dest"; fi
+      die "failed to move $APP.app to $dest"
+    fi
     xattr -dr com.apple.quarantine "$dest" 2>/dev/null || true
     pgrep -x "$APP" >/dev/null 2>&1 && say "Note: mdSilo is running; quit and reopen it to use $latest."
     say "Installed to $dest"
@@ -274,3 +318,6 @@ EOF
 esac
 
 say "mdSilo $latest is installed. Run this script again to update."
+}
+
+main "$@"

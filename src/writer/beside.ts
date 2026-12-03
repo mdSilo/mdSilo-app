@@ -24,6 +24,8 @@ export const QUOTE_MIME = "application/x-mdsilo-quote";
 export const isBookNotes = (noteId: string) =>
   Boolean(bookPathOfAnnotations(noteId));
 
+let openBesideSeq = 0;
+
 /**
  * Open a note beside the note or book shown. Not the note shown (two
  * editors of one file would write over each other), not a dir, not the
@@ -37,13 +39,17 @@ export async function openBeside(noteId: string): Promise<boolean> {
     store.getState().setNotePane("side");
     return true;
   }
+  const seq = ++openBesideSeq;
   if (besideNoteId) await flushSave(besideNoteId);
   const note = await openFilePath(noteId, false);
-  if (!note || note.is_dir) return false;
+  if (seq !== openBesideSeq) return false;
+  if (!note || note.is_dir || note.id === store.getState().currentNoteId)
+    return false;
   store.setState((state) => {
+    const prev = state.besideNoteId;
     const currentNote = { ...state.currentNote, [note.id]: note };
-    if (besideNoteId && besideNoteId !== state.currentNoteId)
-      delete currentNote[besideNoteId];
+    if (prev && prev !== state.currentNoteId && prev !== note.id)
+      delete currentNote[prev];
     // one pane beside: the drawing there leaves it (see draw/)
     return {
       currentNote,

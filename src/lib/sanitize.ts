@@ -6,6 +6,7 @@ import DOMPurify, { type Config } from "dompurify";
   no style sheets, inline styles, classes (e.g. `fixed inset-0`), ids or forms.
 */
 const EXTERNAL_HTML: Config = {
+  USE_PROFILES: { html: true },
   FORBID_TAGS: [
     "style",
     "form",
@@ -15,12 +16,15 @@ const EXTERNAL_HTML: Config = {
     "select",
     "option",
   ],
-  FORBID_ATTR: ["style", "class", "id"],
+  FORBID_ATTR: ["style", "class", "id", "autoplay"],
 };
 
-// links open outside the app, without access to it
+// links open outside the app, without access to it (HTML & SVG <a>)
 DOMPurify.addHook("afterSanitizeAttributes", (node) => {
-  if (node.tagName === "A" && node.hasAttribute("href")) {
+  if (
+    node.tagName.toLowerCase() === "a" &&
+    (node.hasAttribute("href") || node.hasAttribute("xlink:href"))
+  ) {
     node.setAttribute("target", "_blank");
     node.setAttribute("rel", "noopener noreferrer");
   }
@@ -49,6 +53,7 @@ const PLUGIN_PICTURE: Config = {
     "foreignObject",
     "iframe",
   ],
+  FORBID_ATTR: ["autoplay"],
 };
 
 /** Sanitize the SVG or HTML drawn by a plugin; show it in a box that contains its layout (`contain: paint`). */

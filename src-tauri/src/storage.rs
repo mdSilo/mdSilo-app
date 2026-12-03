@@ -1,4 +1,4 @@
-use crate::atomic::write_atomic;
+use crate::atomic::{write_atomic, write_atomic_private};
 use chrono::offset::Local;
 use dirs::data_local_dir;
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,78 @@ pub(crate) fn data_dir() -> Option<PathBuf> {
   data_local_dir().map(|dir| dir.join("mdsilo"))
 }
 
+/// Filenames in `data_dir()` that hold secrets or internal DB files and must
+/// never be exposed through `get_data` / `set_data` / `delete_data`.
+const RESERVED_KEYS: &[&str] = &[
+  "ai-config.json",
+  "sync-credentials.json",
+  "tts-config.json",
+  "mdsilo.db",
+  "mdsilo.db-wal",
+  "mdsilo.db-shm",
+  "secrets",
+];
+
+/// Validate a storage key: plain single filename inside `data_dir()`, no path
+/// traversal, no separators, no leading dot, no reserved secret/DB names.
+pub(crate) fn is_valid_key(key: &str) -> bool {
+  if key.is_empty()
+    || key.len() > 128
+    || key.starts_with('.')
+    || key.contains("..")
+    || key.contains('/')
+    || key.contains('\\')
+    || key.contains(':')
+    || key.chars().any(|c| c.is_control())
+  {
+    return false;
+  }
+  let lower = key.to_ascii_lowercase();
+  !RESERVED_KEYS.contains(&lower.as_str())
+}
+
+static SECRET_MIGRATE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Path for a secret config file inside `data_dir/secrets/<name>`.
+/// If a legacy file exists at `data_dir/<name>` and the new file does not yet
+/// exist, it is migrated automatically with `0o600` permissions on Unix.
+pub(crate) fn secret_file_in(dir: &Path, name: &str) -> PathBuf {
+  let secrets_dir = dir.join("secrets");
+  let target = secrets_dir.join(name);
+  let legacy = dir.join(name);
+  if !target.exists() && legacy.is_file() {
+    let _guard = SECRET_MIGRATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if !target.exists()
+      && legacy.is_file()
+      && let Ok(bytes) = fs::read(&legacy)
+    {
+      let _ = fs::create_dir_all(&secrets_dir);
+      #[cfg(unix)]
+      {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(
+          &secrets_dir,
+          fs::Permissions::from_mode(0o700),
+        );
+      }
+      if write_atomic_private(&target, &bytes).is_ok() {
+        let _ = fs::remove_file(&legacy);
+      }
+    }
+  } else if secrets_dir.exists() {
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::PermissionsExt;
+      let _ = fs::set_permissions(&secrets_dir, fs::Permissions::from_mode(0o700));
+    }
+  }
+  target
+}
+
+pub(crate) fn secret_file(name: &str) -> Option<PathBuf> {
+  data_dir().map(|dir| secret_file_in(&dir, name))
+}
+
 #[tauri::command]
 pub fn create_mdsilo_dir() -> Option<PathBuf> {
   let Some(data_path) = data_dir() else {
@@ -40,6 +112,9 @@ pub fn create_mdsilo_dir() -> Option<PathBuf> {
 /// Store the JSON value under `key` in `dir`: JSON in bincode, as ever.
 /// It does not log: the log is stored with it.
 fn set_data_in(dir: &Path, key: &str, value: &Value) -> Result<(), String> {
+  if !is_valid_key(key) {
+    return Err(format!("Invalid storage key: {key}"));
+  }
   let vec_value = serde_json::to_vec(value)
     .map_err(|e| format!("Err on [set_data: serde_json::to_vec]: {e:?}"))?;
   let bin_value =
@@ -51,6 +126,9 @@ fn set_data_in(dir: &Path, key: &str, value: &Value) -> Result<(), String> {
 }
 
 fn get_data_in(dir: &Path, key: &str) -> StorageData {
+  if !is_valid_key(key) {
+    return StorageData::default();
+  }
   let Ok(bytes) = fs::read(dir.join(key)) else {
     return StorageData {
       status: false,
@@ -90,6 +168,9 @@ pub fn get_data(key: String) -> Result<StorageData, String> {
 
 #[tauri::command]
 pub fn delete_data(key: String) -> bool {
+  if !is_valid_key(&key) {
+    return false;
+  }
   match data_dir() {
     Some(dir) => fs::remove_file(dir.join(key)).is_ok(),
     None => false,
@@ -286,6 +367,46 @@ mod tests {
       }
     });
     assert_eq!(get_log_in(&dir).len(), 80);
+    fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
+  fn rejects_traversal_and_reserved_keys_and_migrates_secrets() {
+    let dir = temp_dir("secrets");
+    fs::create_dir_all(&dir).unwrap();
+    let legacy = dir.join("ai-config.json");
+    fs::write(&legacy, br#"[{"id":"p1","key":"sk-secret"}]"#).unwrap();
+
+    for bad in [
+      "",
+      "../etc/passwd",
+      "/etc/passwd",
+      "sub/key",
+      "sub\\key",
+      ".hidden",
+      "ai-config.json",
+      "sync-credentials.json",
+      "tts-config.json",
+      "mdsilo.db",
+    ] {
+      assert!(!is_valid_key(bad), "expected invalid key: {bad}");
+      assert!(set_data_in(&dir, bad, &serde_json::json!({})).is_err());
+      assert!(!get_data_in(&dir, bad).status);
+    }
+
+    let migrated = secret_file_in(&dir, "ai-config.json");
+    assert_eq!(migrated, dir.join("secrets").join("ai-config.json"));
+    assert!(migrated.is_file());
+    assert!(!legacy.exists());
+    assert!(fs::read_to_string(&migrated).unwrap().contains("sk-secret"));
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::PermissionsExt;
+      assert_eq!(
+        fs::metadata(&migrated).unwrap().permissions().mode() & 0o777,
+        0o600
+      );
+    }
     fs::remove_dir_all(&dir).unwrap();
   }
 }

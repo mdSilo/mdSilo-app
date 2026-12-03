@@ -58,7 +58,7 @@ The sidebar has four tabs:
 - **Hashtag** (`Ctrl/Cmd + Shift + H`): every `#tag#` in the workspace, click one to list its notes. See [[4 Linking|Linking]].
 - **Playlist** (`Ctrl/Cmd + Shift + P`): the episodes of your podcast channels.
 
-The count in the sidebar header is the number of notes. Below it, **Reading** and **Writing** are the two roots of the tree.
+The count in the sidebar header is the number of items in the current folder. Below it, **Reading**, **Writing** and (once created) **Drawing** are the roots of the workspace.
 
 ## Creating and opening
 

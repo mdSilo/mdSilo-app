@@ -2,10 +2,11 @@ import "@/lib/polyfills";
 import React, { lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles/index.css";
-import App from "@/App";
+import ErrorBoundary from "@/ui/ErrorBoundary";
 import { bookWindowParams, drawingWindowParams } from "@/state/windowKind";
 import { initI18n } from "@/i18n";
 
+const App = lazy(() => import("@/App"));
 // a window of one book, see shell/windows
 const BookWindow = lazy(() => import("@/shell/BookWindow"));
 const book = bookWindowParams();
@@ -19,17 +20,17 @@ const root = document.getElementById("root");
 const render = (root: HTMLElement) =>
   createRoot(root).render(
     <React.StrictMode>
-      {book ? (
+      <ErrorBoundary>
         <Suspense fallback={null}>
-          <BookWindow {...book} />
+          {book ? (
+            <BookWindow {...book} />
+          ) : drawing ? (
+            <DrawWindow {...drawing} />
+          ) : (
+            <App />
+          )}
         </Suspense>
-      ) : drawing ? (
-        <Suspense fallback={null}>
-          <DrawWindow {...drawing} />
-        </Suspense>
-      ) : (
-        <App />
-      )}
+      </ErrorBoundary>
     </React.StrictMode>,
   );
 

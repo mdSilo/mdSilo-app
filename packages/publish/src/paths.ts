@@ -45,8 +45,9 @@ export function relHref(from: string, to: string): string {
 
 /** `a/b/../c.md` -> `a/c.md`; undefined if it goes above the root. */
 export function normalizePath(path: string): string | undefined {
+  if (path.includes('\0')) return undefined;
   const out: string[] = [];
-  for (const part of path.split('/')) {
+  for (const part of path.replace(/\\/g, '/').split('/')) {
     if (part === '' || part === '.') continue;
     if (part === '..') {
       if (out.length === 0) return undefined;

@@ -121,14 +121,21 @@ pub fn shrink_zip(bytes: &[u8]) -> Result<Option<(Vec<u8>, usize)>, String> {
     ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
   let mut images: Vec<(usize, Vec<u8>)> = Vec::new();
   for i in 0..archive.len() {
-    let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+    let entry = archive.by_index(i).map_err(|e| e.to_string())?;
     let name = entry.name().map_err(|e| e.to_string())?;
     if !entry.is_file() || entry.size() <= SMALL_BYTES || !is_image_name(&name) {
       continue;
     }
     drop(name);
-    let mut data = Vec::with_capacity(entry.size() as usize);
-    entry.read_to_end(&mut data).map_err(|e| e.to_string())?;
+    const MAX_ZIP_IMAGE_BYTES: u64 = 64 << 20;
+    let mut data = Vec::with_capacity((entry.size().min(MAX_ZIP_IMAGE_BYTES)) as usize);
+    entry
+      .take(MAX_ZIP_IMAGE_BYTES + 1)
+      .read_to_end(&mut data)
+      .map_err(|e| e.to_string())?;
+    if data.len() as u64 > MAX_ZIP_IMAGE_BYTES {
+      continue;
+    }
     images.push((i, data));
   }
   let smaller = shrink_all(images);

@@ -48,12 +48,17 @@ export default class Attachment extends Node {
         },
       ],
       toDOM: (node) => {
+        const rawHref =
+          typeof node.attrs.href === "string" ? node.attrs.href : "";
+        const safeHref = /^\s*(javascript|vbscript|data):/i.test(rawHref)
+          ? "#"
+          : rawHref;
         return [
           "a",
           {
             class: `attachment`,
             id: node.attrs.id,
-            href: node.attrs.href,
+            href: safeHref,
             download: node.attrs.title,
             "data-size": node.attrs.size,
           },
@@ -112,12 +117,16 @@ export default class Attachment extends Node {
  * @returns Human readable filesize as a string
  */
 export function bytesToHumanReadable(bytes: number) {
-  const out = ("0".repeat((bytes.toString().length * 2) % 3) + bytes).match(
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return "";
+  }
+  const whole = Math.floor(bytes);
+  const out = ("0".repeat((whole.toString().length * 2) % 3) + whole).match(
     /.{3}/g
   );
 
-  if (!out || bytes < 1000) {
-    return bytes > 0 ? `${bytes} Bytes` : "";
+  if (!out || whole < 1000) {
+    return `${whole} Bytes`;
   }
 
   const f = out[1].substring(0, 2);

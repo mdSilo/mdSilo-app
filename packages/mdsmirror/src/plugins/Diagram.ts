@@ -28,19 +28,65 @@ const loadMermaid = () => (mermaidModule ??= import("mermaid"));
 const loadEcharts = () => (echartsModule ??= import("echarts"));
 const loadAbcjs = () => (abcjsModule ??= import("abcjs"));
 
+// Mermaid stores theme/security config globally; serialize initialize+render.
+let mermaidQueue: Promise<unknown> = Promise.resolve();
+let diagramSeq = 0;
+
+function sanitizeEchartsOption(value: unknown, depth = 0): unknown {
+  if (depth > 20 || value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeEchartsOption(item, depth + 1));
+  }
+  const obj = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+    if (k === "dataView") continue;
+    if ((k === "link" || k === "sublink") && typeof v === "string") {
+      if (!/^https?:\/\//i.test(v.trim())) continue;
+    }
+    if (k === "formatter" && typeof v === "string") {
+      // Keep plain template strings, strip any HTML tags
+      out[k] = v.replace(/[<>]/g, "");
+      continue;
+    }
+    out[k] = sanitizeEchartsOption(v, depth + 1);
+  }
+  return out;
+}
+
+function hardenEchartsRoot(raw: unknown): Record<string, unknown> {
+  const clean = (sanitizeEchartsOption(raw) ?? {}) as Record<string, unknown>;
+  if (Array.isArray(clean.tooltip)) {
+    clean.tooltip = clean.tooltip.map((t) =>
+      t && typeof t === "object"
+        ? { ...(t as Record<string, unknown>), renderMode: "richText" }
+        : t
+    );
+  } else if (clean.tooltip && typeof clean.tooltip === "object") {
+    clean.tooltip = {
+      ...(clean.tooltip as Record<string, unknown>),
+      renderMode: "richText",
+    };
+  } else {
+    clean.tooltip = { renderMode: "richText" };
+  }
+  return clean;
+}
+
 type StateProps = {
   doc: Node;
-  name: string;
+  names: string[];
   dark: boolean;
   pluginState: PluginState;
-  pluginKey: string; // 'mermaid' | 'echats' | 'abcjs' | 'smiles', or one of render
+  pluginKey: string; // 'mermaid' | 'echarts' | 'abcjs' | 'smiles', or one of render
   onSave?: SaveDiagram;
   render?: CodeRenderer;
 };
 
 function getNewState({
   doc,
-  name,
+  names,
   dark,
   pluginState,
   pluginKey,
@@ -48,11 +94,15 @@ function getNewState({
   render,
 }: StateProps) {
   const decorations: Decoration[] = [];
+  const nextVisibility: Record<string, boolean> = {
+    ...pluginState.diagramVisibility,
+  };
 
   // Find all blocks that represent diagrams
   const blocks: { node: Node; pos: number }[] = findBlockNodes(doc).filter(
     (item) =>
-      item.node.type.name === name && item.node.attrs.language === pluginKey
+      names.includes(item.node.type.name) &&
+      item.node.attrs.language === pluginKey
   );
 
   blocks.forEach((block, idx) => {
@@ -66,26 +116,26 @@ function getNewState({
     // a new one if none exists yet.
     let diagramId = existingDecorations[0]?.spec["diagramId"];
     if (diagramId === undefined) {
-      diagramId = `${pluginKey}-${Date.now()}-${idx}`;
+      diagramId = `${pluginKey}-${Date.now()}-${++diagramSeq}-${idx}`;
     }
 
     // Make the diagram visible by default if it contains source code
-    if (pluginState.diagramVisibility[diagramId] === undefined) {
-      pluginState.diagramVisibility[diagramId] = !!block.node.textContent;
+    if (nextVisibility[diagramId] === undefined) {
+      nextVisibility[diagramId] = !!block.node.textContent;
     }
 
-    const visible = pluginState.diagramVisibility[diagramId] !== false;
+    const visible = nextVisibility[diagramId] !== false;
     const diagramDecoration = Decoration.widget(
       block.pos + block.node.nodeSize,
       render
-        ? renderedWidget(pluginState, diagramId, block, dark, pluginKey, render)
+        ? renderedWidget(visible, diagramId, block, dark, pluginKey, render)
         : pluginKey === "mermaid"
-          ? mermaidWidget(pluginState, diagramId, block, dark, onSave)
+          ? mermaidWidget(visible, diagramId, block, dark, onSave)
           : pluginKey === "echarts"
-            ? echartsWidget(pluginState, diagramId, block, dark, onSave)
+            ? echartsWidget(visible, diagramId, block, dark, onSave)
             : pluginKey === "smiles"
-              ? smilesWidget(pluginState, diagramId, block, dark, onSave)
-              : abcWidget(pluginState, diagramId, block, dark, onSave),
+              ? smilesWidget(visible, diagramId, block, dark, onSave)
+              : abcWidget(visible, diagramId, block, dark, onSave),
       {
         diagramId,
         // what the widget is drawn from: keep the drawn diagram while it is
@@ -95,11 +145,18 @@ function getNewState({
         // kept with its code block: a block inserted right after it, like the
         // trailing paragraph at the end of the note, goes below the diagram
         side: -1,
+        destroy: (dom) => {
+          const cleanup = (dom as HTMLElement & { __dispose?: () => void })
+            ?.__dispose;
+          if (cleanup) cleanup();
+        },
       }
     );
 
-    const attributes = { "data-diagram-id": "" + diagramId };
-    if (pluginState.diagramVisibility[diagramId] !== false) {
+    const attributes: Record<string, string> = {
+      "data-diagram-id": "" + diagramId,
+    };
+    if (visible) {
       attributes["class"] = "code-hidden";
     }
 
@@ -116,13 +173,13 @@ function getNewState({
 
   return {
     decorationSet: DecorationSet.create(doc, decorations),
-    diagramVisibility: pluginState.diagramVisibility,
+    diagramVisibility: nextVisibility,
   };
 }
 
 const mermaidWidget =
   (
-    pluginState: PluginState,
+    visible: boolean,
     diagramId: string,
     block: any,
     dark: boolean,
@@ -134,49 +191,61 @@ const mermaidWidget =
     diagramWrapper.classList.add("mermaid-diagram-wrapper");
     mainWrapper.append(diagramWrapper);
 
-    if (pluginState.diagramVisibility[diagramId] === false) {
+    if (!visible) {
       mainWrapper.classList.add("diagram-hidden");
       return mainWrapper;
     }
 
-    loadMermaid().then((module) => {
+    let disposed = false;
+    (mainWrapper as HTMLElement & { __dispose?: () => void }).__dispose =
+      () => {
+        disposed = true;
+      };
+
+    const run = async () => {
+      if (disposed) return;
+      const module = await loadMermaid();
+      if (disposed) return;
       const config: any = {
-        startOnLoad: true,
+        startOnLoad: false,
         // the default, explicit: HTML in labels encoded, no click handlers
         securityLevel: "strict",
         htmlLabels: false,
         // no error diagram left in the page: the error is shown below
         suppressErrorRendering: true,
         fontFamily: "inherit",
+        theme: dark ? "dark" : "default",
       };
 
       if (dark) {
-        config.theme = "dark";
         config.themeVariables = { darkMode: true };
       }
 
       module.default.initialize(config);
-      module.default
-        .render(`mermaid-diagram-${diagramId}`, block.node.textContent)
-        .then(({ svg }) => {
-          diagramWrapper.innerHTML = svg;
+      const { svg } = await module.default.render(
+        `mermaid-diagram-${diagramId}`,
+        block.node.textContent
+      );
+      if (disposed) return;
+      diagramWrapper.innerHTML = svg;
 
-          if (onSave) {
-            const saveDiagramButton = document.createElement("button");
-            saveDiagramButton.innerText = "Save Diagram SVG";
-            saveDiagramButton.type = "button";
-            saveDiagramButton.classList.add("save-diagram-button");
-            saveDiagramButton.addEventListener("click", () =>
-              onSave(svg, "mermaid")
-            );
-            mainWrapper.append(saveDiagramButton);
-          }
-        })
-        .catch((error) => {
-          console.error(error);
-          // mermaid removes its error diagram once render rejects
-          diagramWrapper.textContent = `Mermaid: ${error?.message ?? error}`;
-        });
+      if (onSave) {
+        const saveDiagramButton = document.createElement("button");
+        saveDiagramButton.innerText = "Save Diagram SVG";
+        saveDiagramButton.type = "button";
+        saveDiagramButton.classList.add("save-diagram-button");
+        saveDiagramButton.addEventListener("click", () =>
+          onSave(svg, "mermaid")
+        );
+        mainWrapper.append(saveDiagramButton);
+      }
+    };
+
+    mermaidQueue = mermaidQueue.then(run, run).catch((error) => {
+      if (disposed) return;
+      console.error(error);
+      // mermaid removes its error diagram once render rejects
+      diagramWrapper.textContent = `Mermaid: ${error?.message ?? error}`;
     });
 
     return mainWrapper;
@@ -184,8 +253,8 @@ const mermaidWidget =
 
 const smilesWidget =
   (
-    pluginState: PluginState,
-    diagramId: string,
+    visible: boolean,
+    _diagramId: string,
     block: any,
     dark: boolean,
     onSave?: SaveDiagram
@@ -196,13 +265,20 @@ const smilesWidget =
     diagramWrapper.classList.add("smiles-diagram-wrapper");
     mainWrapper.append(diagramWrapper);
 
-    if (pluginState.diagramVisibility[diagramId] === false) {
+    if (!visible) {
       mainWrapper.classList.add("diagram-hidden");
       return mainWrapper;
     }
 
+    let disposed = false;
+    (mainWrapper as HTMLElement & { __dispose?: () => void }).__dispose =
+      () => {
+        disposed = true;
+      };
+
     renderSmiles(block.node.textContent, dark)
       .then((svg) => {
+        if (disposed) return;
         diagramWrapper.innerHTML = svg;
 
         if (onSave) {
@@ -219,6 +295,7 @@ const smilesWidget =
         }
       })
       .catch((error) => {
+        if (disposed) return;
         console.error(error);
         diagramWrapper.textContent = `SMILES: ${error?.message ?? error}`;
       });
@@ -229,8 +306,8 @@ const smilesWidget =
 /** A code block drawn by the renderer given, e.g. by a plugin of the app */
 const renderedWidget =
   (
-    pluginState: PluginState,
-    diagramId: string,
+    visible: boolean,
+    _diagramId: string,
     block: any,
     dark: boolean,
     lang: string,
@@ -242,16 +319,24 @@ const renderedWidget =
     diagramWrapper.classList.add("rendered-diagram-wrapper");
     mainWrapper.append(diagramWrapper);
 
-    if (pluginState.diagramVisibility[diagramId] === false) {
+    if (!visible) {
       mainWrapper.classList.add("diagram-hidden");
       return mainWrapper;
     }
 
+    let disposed = false;
+    (mainWrapper as HTMLElement & { __dispose?: () => void }).__dispose =
+      () => {
+        disposed = true;
+      };
+
     render(block.node.textContent, dark)
       .then((html) => {
+        if (disposed) return;
         diagramWrapper.innerHTML = html;
       })
       .catch((error) => {
+        if (disposed) return;
         console.error(error);
         diagramWrapper.textContent = `${lang}: ${error?.message ?? error}`;
       });
@@ -281,7 +366,7 @@ function combineSvgs(svgs: Element[]): string {
 
 const echartsWidget =
   (
-    pluginState: PluginState,
+    visible: boolean,
     diagramId: string,
     block: any,
     dark: boolean,
@@ -294,57 +379,80 @@ const echartsWidget =
     diagramWrapper.setAttribute("id", `echarts-diagram-${diagramId}`);
     mainWrapper.append(diagramWrapper);
 
-    if (pluginState.diagramVisibility[diagramId] === false) {
+    if (!visible) {
       mainWrapper.classList.add("diagram-hidden");
       return mainWrapper;
     }
 
-    loadEcharts().then((Echartsjs) => {
-      try {
-        const text = block.node.textContent;
-        const echartsData = JSON.parse(text);
-        Echartsjs.init(diagramWrapper, dark ? "dark" : undefined, {
-          renderer: "svg",
-          height: 600,
-        }).setOption(echartsData, true);
+    let disposed = false;
+    let chart: { dispose: () => void } | undefined;
+    (mainWrapper as HTMLElement & { __dispose?: () => void }).__dispose =
+      () => {
+        disposed = true;
+        chart?.dispose();
+        chart = undefined;
+      };
 
-        if (onSave) {
-          const saveDiagramButton = document.createElement("button");
-          saveDiagramButton.innerText = "Save Echarts SVG";
-          saveDiagramButton.type = "button";
-          saveDiagramButton.classList.add("save-diagram-button");
-          const echartsToSave = Echartsjs.init(
+    loadEcharts()
+      .then((Echartsjs) => {
+        if (disposed) return;
+        try {
+          const text = block.node.textContent;
+          const echartsData = hardenEchartsRoot(JSON.parse(text));
+          const instance = Echartsjs.init(
             diagramWrapper,
             dark ? "dark" : undefined,
-            { renderer: "svg", ssr: true, width: 800, height: 600 }
+            {
+              renderer: "svg",
+              height: 600,
+            }
           );
-          echartsToSave.setOption(echartsData, true);
-          const svg = echartsToSave.renderToSVGString({ useViewBox: true });
-          saveDiagramButton.addEventListener("click", () =>
-            onSave(svg || "", "echarts")
-          );
-          mainWrapper.append(saveDiagramButton);
+          chart = instance;
+          instance.setOption(echartsData, true);
+
+          if (onSave) {
+            const saveDiagramButton = document.createElement("button");
+            saveDiagramButton.innerText = "Save Echarts SVG";
+            saveDiagramButton.type = "button";
+            saveDiagramButton.classList.add("save-diagram-button");
+            saveDiagramButton.addEventListener("click", () => {
+              const echartsToSave = Echartsjs.init(
+                null as unknown as HTMLElement,
+                dark ? "dark" : undefined,
+                { renderer: "svg", ssr: true, width: 800, height: 600 }
+              );
+              try {
+                echartsToSave.setOption(echartsData, true);
+                const svg = echartsToSave.renderToSVGString({
+                  useViewBox: true,
+                });
+                onSave(svg || "", "echarts");
+              } finally {
+                echartsToSave.dispose();
+              }
+            });
+            mainWrapper.append(saveDiagramButton);
+          }
+        } catch (error) {
+          console.error(error);
+          diagramWrapper.textContent = `ECharts: ${(error as Error)?.message ?? error}`;
         }
-      } catch (error) {
+      })
+      .catch((error) => {
+        if (disposed) return;
         console.error(error);
-        const errorNode = document.getElementById(
-          `echarts-diagram-${diagramId}`
-        );
-        if (errorNode) {
-          diagramWrapper.appendChild(errorNode);
-        }
-      }
-    });
+        diagramWrapper.textContent = `ECharts: ${(error as Error)?.message ?? error}`;
+      });
 
     return mainWrapper;
   };
 
 const abcWidget =
   (
-    pluginState: PluginState,
+    visible: boolean,
     diagramId: string,
     block: any,
-    dark: boolean,
+    _dark: boolean,
     onSave?: SaveDiagram
   ) =>
   () => {
@@ -353,87 +461,100 @@ const abcWidget =
     diagramWrapper.classList.add("abcjs-diagram-wrapper");
     diagramWrapper.setAttribute("id", `abcjs-diagram-${diagramId}`);
     mainWrapper.append(diagramWrapper);
-    if (pluginState.diagramVisibility[diagramId] === false) {
+    if (!visible) {
       mainWrapper.classList.add("diagram-hidden");
       return mainWrapper;
     }
 
-    loadAbcjs().then((ABCJS) => {
-      try {
-        const text = block.node.textContent;
-        const visualObj = ABCJS.renderAbc(diagramWrapper, text, {});
+    let disposed = false;
+    (mainWrapper as HTMLElement & { __dispose?: () => void }).__dispose =
+      () => {
+        disposed = true;
+      };
 
-        const audioWrapper = document.createElement("div");
-        const audioId = `abcjs-audio-${diagramId}`;
-        audioWrapper.setAttribute("id", audioId);
-        audioWrapper.classList.add("abcjs-audio-wrapper");
-        mainWrapper.append(audioWrapper);
+    loadAbcjs()
+      .then((ABCJS) => {
+        if (disposed) return;
+        try {
+          const text = block.node.textContent;
+          const visualObj = ABCJS.renderAbc(diagramWrapper, text, {});
 
-        // add save button
-        if (onSave) {
-          const saveDiagramButton = document.createElement("button");
-          saveDiagramButton.innerText = "Save Music Notation SVG";
-          saveDiagramButton.type = "button";
-          saveDiagramButton.classList.add("save-diagram-button");
-          const svgElement = document.getElementById(
-            `abcjs-diagram-${diagramId}`
-          )?.firstElementChild;
-          if (svgElement) {
-            svgElement.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+          const audioWrapper = document.createElement("div");
+          const audioId = `abcjs-audio-${diagramId}`;
+          audioWrapper.setAttribute("id", audioId);
+          audioWrapper.classList.add("abcjs-audio-wrapper");
+          mainWrapper.append(audioWrapper);
+
+          // add save button
+          if (onSave) {
+            const saveDiagramButton = document.createElement("button");
+            saveDiagramButton.innerText = "Save Music Notation SVG";
+            saveDiagramButton.type = "button";
+            saveDiagramButton.classList.add("save-diagram-button");
+            const svgElement = diagramWrapper.firstElementChild;
+            if (svgElement) {
+              svgElement.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+            }
+            const svg = svgElement?.outerHTML;
+            saveDiagramButton.addEventListener("click", () =>
+              onSave(svg || "", "abc")
+            );
+            mainWrapper.append(saveDiagramButton);
           }
-          const svg = svgElement?.outerHTML;
-          saveDiagramButton.addEventListener("click", () =>
-            onSave(svg || "", "abc")
-          );
-          mainWrapper.append(saveDiagramButton);
-        }
 
-        if (ABCJS.synth.supportsAudio()) {
-          const controlOptions = {
-            displayPlay: true,
-            displayProgress: true,
-            displayClock: true,
-          };
-          const synthControl = new ABCJS.synth.SynthController();
-          synthControl.load(`#${audioId}`, null, controlOptions);
-          synthControl.disable(true);
-          const midiBuffer = new ABCJS.synth.CreateSynth();
-          midiBuffer
-            .init({
-              visualObj: visualObj[0],
-              millisecondsPerMeasure: 800,
-              options: { pan: [-0.5, 0.5] },
-            })
-            .then(() => {
-              synthControl.setTune(visualObj[0], true).then(() => {
-                document
-                  .querySelector(".abcjs-inline-audio")
-                  ?.classList.remove("disabled");
-                // workaroud play btn css issue
-                const playBtns = document.querySelectorAll(".abcjs-btn");
-                for (const btn of Array.from(playBtns)) {
-                  btn.innerHTML = ">|";
-                }
+          if (ABCJS.synth.supportsAudio() && visualObj[0]) {
+            const controlOptions = {
+              displayPlay: true,
+              displayProgress: true,
+              displayClock: true,
+            };
+            const synthControl = new ABCJS.synth.SynthController();
+            synthControl.load(audioWrapper, null, controlOptions);
+            synthControl.disable(true);
+            const midiBuffer = new ABCJS.synth.CreateSynth();
+            midiBuffer
+              .init({
+                visualObj: visualObj[0],
+                millisecondsPerMeasure: 800,
+                options: { pan: [-0.5, 0.5] },
+              })
+              .then(() => {
+                if (disposed) return;
+                return synthControl.setTune(visualObj[0], true).then(() => {
+                  if (disposed) return;
+                  audioWrapper
+                    .querySelector(".abcjs-inline-audio")
+                    ?.classList.remove("disabled");
+                  // workaroud play btn css issue
+                  const playBtns = audioWrapper.querySelectorAll(".abcjs-btn");
+                  for (const btn of Array.from(playBtns)) {
+                    btn.textContent = ">|";
+                  }
+                });
+              })
+              .catch((error) => {
+                console.error(error);
               });
-            });
-        } else {
-          console.warn("audio is not supported on this browser");
+          } else {
+            console.warn("audio is not supported on this browser");
+          }
+        } catch (error) {
+          console.error(error);
+          diagramWrapper.textContent = `ABC: ${(error as Error)?.message ?? error}`;
         }
-      } catch (error) {
+      })
+      .catch((error) => {
+        if (disposed) return;
         console.error(error);
-        const errorNode = document.getElementById(`abcjs-diagram-${diagramId}`);
-        if (errorNode) {
-          diagramWrapper.appendChild(errorNode);
-        }
-      }
-    });
+        diagramWrapper.textContent = `ABC: ${(error as Error)?.message ?? error}`;
+      });
 
     return mainWrapper;
   };
 
 type PluginProps = {
   pluginKey: string;
-  name: string;
+  name: string | string[];
   dark: boolean;
   onSave?: SaveDiagram;
   render?: CodeRenderer;
@@ -446,6 +567,7 @@ export default function Diagram({
   onSave,
   render,
 }: PluginProps) {
+  const names = Array.isArray(name) ? name : [name];
   let diagramShown = false;
   // the theme changes after the plugin is made: told by a transaction
   let isDark = dark;
@@ -469,14 +591,29 @@ export default function Diagram({
         const nodeName = state.selection.$head.parent.type.name;
         const previousNodeName = oldState.selection.$head.parent.type.name;
         const codeBlockChanged =
-          transaction.docChanged && [nodeName, previousNodeName].includes(name);
+          transaction.docChanged &&
+          (names.includes(nodeName) ||
+            names.includes(previousNodeName) ||
+            pluginState.decorationSet.find().length > 0 ||
+            findBlockNodes(transaction.doc).some(
+              (item) =>
+                names.includes(item.node.type.name) &&
+                item.node.attrs.language === pluginKey
+            ));
         const ySyncEdit = !!transaction.getMeta("y-sync$");
         const diagramMeta = transaction.getMeta(pluginKey);
         const diagramToggled = diagramMeta?.toggleDiagram !== undefined;
 
+        let workingState = pluginState;
         if (diagramToggled) {
-          pluginState.diagramVisibility[diagramMeta.toggleDiagram] =
-            !pluginState.diagramVisibility[diagramMeta.toggleDiagram];
+          workingState = {
+            ...pluginState,
+            diagramVisibility: {
+              ...pluginState.diagramVisibility,
+              [diagramMeta.toggleDiagram]:
+                !pluginState.diagramVisibility[diagramMeta.toggleDiagram],
+            },
+          };
         }
 
         const darkMeta = transaction.getMeta(DIAGRAM_DARK);
@@ -494,9 +631,9 @@ export default function Diagram({
           diagramShown = true;
           return getNewState({
             doc: transaction.doc,
-            name,
+            names,
             dark: isDark,
-            pluginState,
+            pluginState: workingState,
             pluginKey,
             onSave,
             render,
@@ -504,25 +641,36 @@ export default function Diagram({
         }
 
         return {
-          decorationSet: pluginState.decorationSet.map(
+          decorationSet: workingState.decorationSet.map(
             transaction.mapping,
             transaction.doc
           ),
-          diagramVisibility: pluginState.diagramVisibility,
+          diagramVisibility: workingState.diagramVisibility,
         };
       },
     },
     view: (view) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       if (!diagramShown) {
         // we don't draw diagrams on code blocks on the first render as part of mounting
         // as it's expensive (relative to the rest of the document). Instead let
         // it render without a diagram and then trigger a defered render of Diagram
         // by updating the plugins metadata
-        setTimeout(() => {
-          view.dispatch(view.state.tr.setMeta(pluginKey, { loaded: true }));
+        timer = setTimeout(() => {
+          timer = undefined;
+          if (!view.isDestroyed) {
+            view.dispatch(view.state.tr.setMeta(pluginKey, { loaded: true }));
+          }
         }, 10);
       }
-      return {};
+      return {
+        destroy() {
+          if (timer !== undefined) {
+            clearTimeout(timer);
+            timer = undefined;
+          }
+        },
+      };
     },
     props: {
       decorations(state) {

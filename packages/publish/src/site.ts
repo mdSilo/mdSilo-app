@@ -11,8 +11,8 @@ import type { PublishOptions, Renderers, SiteBook, SiteFile, SiteInput, SiteIssu
 const WRITING = 'writing/';
 const DATE_TITLE = /^([0-9]{4})-(0?[1-9]|1[0-2])-(0?[1-9]|[12][0-9]|3[01])$/;
 const BOOK_ID = /^[0-9a-f]{32}$/i;
-/** never published, whatever links to them */
-const PRIVATE_DIRS = /^(\.mdsilo|\.git)(\/|$)/;
+/** never published, whatever links to them (dotfiles & dotdirs, case-insensitive) */
+const PRIVATE_DIRS = /(^|\/)\./;
 
 const safeDecode = (text: string) => {
   try {
@@ -64,26 +64,41 @@ export function publishedIssues(issues: SiteIssue[], options: PublishOptions): S
   return labels.size ? issues.filter((i) => i.labels.some((l) => labels.has(l.name.toLowerCase()))) : issues;
 }
 
+/** Defensive scrub for diagram HTML/SVG returned by renderers. */
+function scrubDiagramHtml(html: string): string {
+  return html
+    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/\b(href|xlink:href|src)\s*=\s*(?:"\s*(?:javascript|vbscript):[^"]*"|'\s*(?:javascript|vbscript):[^']*')/gi, '');
+}
+
 /**
  * Draw the diagrams; one failing shows its code. A language with a dark
  * renderer too is drawn twice, shown as the color scheme of the reader.
  */
 async function drawDiagrams(rendered: Rendered[], renderers: Renderers, darkRenderers: Renderers) {
+  const cache = new Map<string, string>();
   for (const r of rendered) {
     for (const d of r.diagrams) {
-      const draw = renderers[d.lang];
-      const drawDark = darkRenderers[d.lang];
-      const lang = escapeHtml(d.lang);
-      let html = `<pre><code class="language-${lang}">${escapeHtml(d.code)}</code></pre>`;
-      try {
-        if (draw && drawDark) {
-          const [light, dark] = await Promise.all([draw(d.code), drawDark(d.code)]);
-          html = `<figure class="diagram ${lang} themed"><div class="light">${light}</div><div class="dark">${dark}</div></figure>`;
-        } else if (draw) html = `<figure class="diagram ${lang}">${await draw(d.code)}</figure>`;
-      } catch {
-        // the code, as without the option
+      const key = `${d.lang}\0${d.code}`;
+      let html = cache.get(key);
+      if (html === undefined) {
+        const draw = renderers[d.lang];
+        const drawDark = darkRenderers[d.lang];
+        const lang = escapeHtml(d.lang);
+        html = `<pre><code class="language-${lang}">${escapeHtml(d.code)}</code></pre>`;
+        try {
+          if (draw && drawDark) {
+            const [light, dark] = await Promise.all([draw(d.code), drawDark(d.code)]);
+            html = `<figure class="diagram ${lang} themed"><div class="light">${scrubDiagramHtml(light)}</div><div class="dark">${scrubDiagramHtml(dark)}</div></figure>`;
+          } else if (draw) html = `<figure class="diagram ${lang}">${scrubDiagramHtml(await draw(d.code))}</figure>`;
+        } catch {
+          // the code, as without the option
+        }
+        cache.set(key, html);
       }
-      r.html = r.html.replace(diagramMark(d.id), html);
+      const replacement = html;
+      r.html = r.html.replace(diagramMark(d.id), () => replacement);
     }
   }
 }
@@ -139,10 +154,12 @@ export async function buildSite(
     return path;
   };
   const files = new Map<string, string>();
+  const assetBySrc = new Map<string, string>();
+  const assetPaths = new PathSet();
 
-  // what links resolve to
+  // what links resolve to (only published notes)
   const byTitle = new Map<string, SiteNote>();
-  for (const note of input.notes) if (!byTitle.has(note.title)) byTitle.set(note.title, note);
+  for (const note of notes) if (!byTitle.has(note.title)) byTitle.set(note.title, note);
   const bookOf = (ref: string) => {
     const r = safeDecode(ref).trim();
     return BOOK_ID.test(r)
@@ -163,7 +180,7 @@ export async function buildSite(
   const resolverOf = (page: Page): Resolver => ({
     link: (href) => {
       const app = /^(issue|book):(.*)$/i.exec(href);
-      if (app?.[1].toLowerCase() === 'issue') return pageOfIssue.get(Number(app[2]))?.path;
+      if (app?.[1].toLowerCase() === 'issue') return pageOfIssue.get(Number(app[2].split('#')[0]))?.path;
       if (app) {
         const book = bookOf(app[2].split('#')[0]);
         return book ? pageOfBook.get(book.id)?.path : undefined;
@@ -176,8 +193,18 @@ export async function buildSite(
       if (!target || /^[a-z][\w+.-]*:/i.test(target) || target.startsWith('/')) return undefined;
       const path = normalizePath(page.dir ? `${page.dir}/${target}` : target);
       if (!path || PRIVATE_DIRS.test(path)) return undefined;
-      const file = `files/${path.split('/').map(slug).join('/')}`;
-      files.set(file, path);
+      let file = assetBySrc.get(path);
+      if (!file) {
+        const parts = path.split('/');
+        const last = parts.pop() ?? 'file';
+        const dot = last.lastIndexOf('.');
+        const baseName = dot > 0 ? last.slice(0, dot) : last;
+        const ext = dot > 0 ? last.slice(dot) : '';
+        const base = `files/${[...parts.map(slug), slug(baseName)].join('/')}`;
+        file = assetPaths.claim(base, ext);
+        assetBySrc.set(path, file);
+        files.set(file, path);
+      }
       return file;
     },
     tag: (name) => (options.tags ? tagPath(name) : undefined),
@@ -234,9 +261,15 @@ export async function buildSite(
   for (const page of pages) {
     for (const target of page.rendered?.links ?? []) {
       if (target === page.path) continue;
-      backlinks.set(target, [...(backlinks.get(target) ?? []), page]);
+      let list = backlinks.get(target);
+      if (!list) backlinks.set(target, (list = []));
+      list.push(page);
     }
-    for (const tag of page.rendered?.tags ?? []) tagged.set(tag, [...(tagged.get(tag) ?? []), page]);
+    for (const tag of page.rendered?.tags ?? []) {
+      let list = tagged.get(tag);
+      if (!list) tagged.set(tag, (list = []));
+      list.push(page);
+    }
   }
 
   const site: SiteContext = { options, hasBooks: pageOfBook.size > 0, hasIssues: pageOfIssue.size > 0, hasTags: options.tags && tagged.size > 0 };
@@ -317,7 +350,9 @@ export async function buildSite(
   const folders = new Map<string, Page[]>();
   for (const page of notePages) {
     const dir = dirOf(page.note?.path ?? '').replace(/^writing\/?/, '');
-    folders.set(dir, [...(folders.get(dir) ?? []), page]);
+    let list = folders.get(dir);
+    if (!list) folders.set(dir, (list = []));
+    list.push(page);
   }
   const byFolder = [...folders.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
@@ -362,7 +397,7 @@ const dateOf = (iso: string) => iso.slice(0, 10);
 
 /** The title on top, the note's own if it starts with one, then the meta. */
 function withTitle(title: string, meta: string, html: string) {
-  const own = /^<h1>.*?<\/h1>/.exec(html);
+  const own = /^<h1>[\s\S]*?<\/h1>/.exec(html);
   return own ? `${own[0]}${meta}${html.slice(own[0].length)}` : `<h1>${escapeHtml(title)}</h1>${meta}${html}`;
 }
 
@@ -382,8 +417,6 @@ function layout(site: SiteContext, path: string, title: string, body: string, wi
     .join('');
   const name = escapeHtml(site.options.title);
   const pageTitle = path === 'index.html' ? name : `${escapeHtml(title)} · ${name}`;
-  // the scripts of a page are linked from the root: base them there
-  const fixed = body.replace(/src="assets\//g, `src="${href('assets/')}`);
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -396,7 +429,7 @@ function layout(site: SiteContext, path: string, title: string, body: string, wi
 <body data-root="${href('index.html').replace(/index\.html$/, '')}">
 <header><a class="site" href="${href('index.html')}">${name}</a><nav>${nav}</nav>
 <form class="search" action="${href('search.html')}"><input name="q" type="search" placeholder="Search" aria-label="Search"></form></header>
-<main${wide ? ' class="wide"' : ''}>${fixed}</main>
+<main${wide ? ' class="wide"' : ''}>${body}</main>
 <footer>Published with <a href="https://github.com/mdSilo/mdSilo-app">mdSilo</a></footer>
 </body>
 </html>

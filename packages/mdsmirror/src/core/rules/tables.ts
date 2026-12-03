@@ -26,18 +26,26 @@ export default function markdownTables(md: MarkdownIt) {
         tokens[i].children = [];
 
         existing.forEach((child) => {
-          let content = child.content;
+          if (
+            child.type === "html_inline" &&
+            BR_TAG_REGEX.test(child.content)
+          ) {
+            const brToken = new state.Token("br", "br", 1);
+            tokens[i].children?.push(brToken);
+            return;
+          }
+          if (child.type !== "text") {
+            tokens[i].children?.push(child);
+            return;
+          }
 
-          // First handle <br> tags
-          if (content.match(BR_TAG_REGEX) && child.type !== "code_inline") {
+          let content = child.content;
+          if (content.match(BR_TAG_REGEX)) {
             content = content.replace(BR_TAG_REGEX, "\\n");
           }
 
           const breakParts = content.split(BREAK_REGEX);
-
-          // a schema agnostic way to know if a node is inline code would be
-          // great, for now we are stuck checking the node type.
-          if (breakParts.length > 1 && child.type !== "code_inline") {
+          if (breakParts.length > 1) {
             breakParts.forEach((part, index) => {
               const token = new state.Token("text", "", 1);
               token.content = part.trim();
@@ -49,9 +57,7 @@ export default function markdownTables(md: MarkdownIt) {
               }
             });
           } else {
-            const token = new state.Token("text", "", 1);
-            token.content = content;
-            tokens[i].children?.push(token);
+            tokens[i].children?.push(child);
           }
         });
       }
@@ -157,7 +163,9 @@ export function setCellAttrs(node: Node): Attrs {
   if (node.attrs.colwidth) {
     // check if isBrowser
     if (typeof window !== "undefined") {
-      attrs["data-colwidth"] = node.attrs.colwidth.map(parseInt).join(",");
+      attrs["data-colwidth"] = node.attrs.colwidth
+        .map((w: string | number) => parseInt(String(w), 10))
+        .join(",");
     } else {
       attrs.style =
         (attrs.style ?? "") +

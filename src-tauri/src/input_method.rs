@@ -36,11 +36,15 @@ pub fn use_system_im_modules() {
 fn system_caches() -> Vec<PathBuf> {
   const CACHE: &str = "gtk-3.0/3.0.0/immodules.cache";
   let mut caches = vec![];
-  // Debian, Ubuntu: multiarch dirs, e.g. /usr/lib/x86_64-linux-gnu
+  // Prefer the matching architecture's multiarch dir first on multiarch hosts
+  let preferred = format!("{}-linux-gnu", std::env::consts::ARCH);
+  caches.push(Path::new("/usr/lib").join(&preferred).join(CACHE));
+  // Debian, Ubuntu: other multiarch dirs
   if let Ok(entries) = std::fs::read_dir("/usr/lib") {
     for entry in entries.flatten() {
       let name = entry.file_name();
-      if name.to_string_lossy().ends_with("-linux-gnu") {
+      let name = name.to_string_lossy();
+      if name.ends_with("-linux-gnu") && name != preferred {
         caches.push(entry.path().join(CACHE));
       }
     }

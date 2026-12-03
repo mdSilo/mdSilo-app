@@ -2,6 +2,7 @@ import { store } from "@/state/store";
 import { createHost, type PluginHost } from "./host";
 import {
   enabledPlugins,
+  grantedPermissions,
   loadOf,
   pluginUrl,
   type InstalledPlugin,
@@ -22,16 +23,21 @@ import { editorMethods } from "./editorApi";
  */
 type Background = {
   plugin: InstalledPlugin;
+  hasNet: boolean;
   frame: HTMLIFrameElement;
   host: PluginHost;
   ready: Promise<void>;
+  cancelReady: () => void;
 };
 
 const backgrounds = new Map<string, Background>();
 
+const READY_TIMEOUT_MS = 15_000;
+
 function backgroundOf(plugin: InstalledPlugin): Background {
+  const hasNet = grantedPermissions(plugin).includes("net");
   const old = backgrounds.get(plugin.id);
-  if (old?.plugin === plugin) return old;
+  if (old?.plugin === plugin && old.hasNet === hasNet) return old;
   if (old) closeBackground(plugin.id);
   const frame = document.createElement("iframe");
   frame.setAttribute("sandbox", "allow-scripts");
@@ -40,9 +46,32 @@ function backgroundOf(plugin: InstalledPlugin): Background {
   frame.style.cssText =
     "position:absolute;width:0;height:0;border:0;visibility:hidden";
   // the scripts of the page run before its load event: then it listens
-  const ready = new Promise<void>((resolve) =>
-    frame.addEventListener("load", () => resolve(), { once: true }),
-  );
+  let cancelReady = () => {};
+  const ready = new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(
+        new Error(`${plugin.manifest?.name ?? plugin.id} did not load in time`),
+      );
+    }, READY_TIMEOUT_MS);
+    const onLoad = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    frame.addEventListener("load", onLoad, { once: true });
+    cancelReady = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      frame.removeEventListener("load", onLoad);
+    };
+  });
+  // avoid unhandled rejection if timed out before anyone awaits ready
+  ready.catch(() => undefined);
   // its own load: installed again, the page is read anew
   frame.src = `${pluginUrl(plugin.id, plugin.manifest?.main ?? "index.html")}?v=${loadOf(plugin)}`;
   document.body.append(frame);
@@ -56,7 +85,7 @@ function backgroundOf(plugin: InstalledPlugin): Background {
     }),
     { hidden: true },
   );
-  const background = { plugin, frame, host, ready };
+  const background = { plugin, hasNet, frame, host, ready, cancelReady };
   backgrounds.set(plugin.id, background);
   return background;
 }
@@ -64,18 +93,22 @@ function backgroundOf(plugin: InstalledPlugin): Background {
 function closeBackground(id: string) {
   const background = backgrounds.get(id);
   if (!background) return;
+  background.cancelReady();
   background.host.dispose();
   background.frame.remove();
   backgrounds.delete(id);
 }
 
-/** Closes the frames of the plugins no longer enabled, or installed again. */
+/** Closes the frames of the plugins no longer enabled, changed, or with updated net permission. */
 export function syncBackgrounds() {
   const enabled = new Map(
     enabledPlugins().map((plugin) => [plugin.id, plugin]),
   );
   for (const [id, background] of backgrounds) {
-    if (enabled.get(id) !== background.plugin) closeBackground(id);
+    const current = enabled.get(id);
+    const hasNet = current ? grantedPermissions(current).includes("net") : false;
+    if (current !== background.plugin || hasNet !== background.hasNet)
+      closeBackground(id);
   }
 }
 

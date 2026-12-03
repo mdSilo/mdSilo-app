@@ -6,7 +6,11 @@ import { sanitizeHtml } from "@/lib/sanitize";
 import { themeVarsOf } from "@/custom/themes";
 import { allFonts, fontFamilyOf } from "@/custom/fonts";
 import type { Permission } from "./manifest";
-import { grantedPermissions, type InstalledPlugin } from "./registry";
+import {
+  grantedPermissions,
+  isEnabled,
+  type InstalledPlugin,
+} from "./registry";
 
 /**
  * The app side of a sandboxed plugin: its page, in an iframe without
@@ -170,12 +174,25 @@ export function createHost(
     frame.contentWindow?.postMessage({ mdsilo: PROTOCOL, ...message }, "*");
 
   let seq = 0;
+  let disposed = false;
   const waiting = new Map<
     number,
-    { resolve: (value: unknown) => void; reject: (e: Error) => void }
+    {
+      method: string;
+      resolve: (value: unknown) => void;
+      reject: (e: Error) => void;
+    }
   >();
 
+  const interactiveWaiting = () => {
+    for (const pending of waiting.values()) {
+      if (pending.method !== "code.render") return true;
+    }
+    return false;
+  };
+
   const onMessage = async (event: MessageEvent) => {
+    if (disposed) return;
     // only the page in this frame, not the app nor another plugin
     if (!frame.contentWindow || event.source !== frame.contentWindow) return;
     if (isReply(event.data)) {
@@ -188,10 +205,12 @@ export function createHost(
     }
     if (!isCall(event.data)) return;
     const { id, method, params } = event.data;
+    if (!isEnabled(plugin))
+      return post({ id, error: "The plugin is not enabled" });
     const all = { ...methods(), ...base };
     const found = Object.hasOwn(all, method) ? all[method] : undefined;
     if (!found) return post({ id, error: `Unknown method: ${method}` });
-    if (method === "app.openUrl" && options.hidden && waiting.size === 0)
+    if (method === "app.openUrl" && options.hidden && !interactiveWaiting())
       return post({
         id,
         error: "A page is opened only while answering the user",
@@ -203,14 +222,19 @@ export function createHost(
       return post({ id, error: `Not permitted: ${found.permission}` });
     }
     try {
-      post({ id, result: await found.handler(params) });
+      const result = await found.handler(params);
+      if (!disposed) post({ id, result });
     } catch (e) {
-      post({ id, error: errorText(e) });
+      if (!disposed) post({ id, error: errorText(e) });
     }
   };
 
   const call = (method: string, params?: unknown) =>
     new Promise<unknown>((resolve, reject) => {
+      if (disposed) {
+        reject(new Error("The plugin is closed"));
+        return;
+      }
       const request = ++seq;
       const timer = setTimeout(() => {
         waiting.delete(request);
@@ -226,15 +250,23 @@ export function createHost(
           clearTimeout(timer);
           fn(value);
         };
-      waiting.set(request, { resolve: done(resolve), reject: done(reject) });
+      waiting.set(request, {
+        method,
+        resolve: done(resolve),
+        reject: done(reject),
+      });
       post({ request, method, params });
     });
 
   window.addEventListener("message", onMessage);
   return {
-    emit: (event, data) => post({ event, data }),
+    emit: (event, data) => {
+      if (!disposed) post({ event, data });
+    },
     call,
     dispose: () => {
+      if (disposed) return;
+      disposed = true;
       window.removeEventListener("message", onMessage);
       for (const pending of waiting.values())
         pending.reject(new Error("The plugin is closed"));

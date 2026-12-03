@@ -11,6 +11,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, mpsc};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
@@ -121,9 +122,17 @@ fn list_in(base: &Path, place: &'static str) -> Vec<PluginFolder> {
         return None;
       }
       let dir = entry.path();
+      let manifest_path = dir.join(MANIFEST);
+      let manifest = if fs::symlink_metadata(&manifest_path)
+        .is_ok_and(|m| m.file_type().is_file())
+      {
+        fs::read_to_string(&manifest_path).unwrap_or_default()
+      } else {
+        String::new()
+      };
       Some(PluginFolder {
         id,
-        manifest: fs::read_to_string(dir.join(MANIFEST)).unwrap_or_default(),
+        manifest,
         hash: if place == "workspace" {
           hash_dir(&dir)
         } else {
@@ -160,7 +169,8 @@ fn install_in(base: &Path, src: &Path, id: &str) -> Result<String, String> {
   if !is_valid_id(id) {
     return Err(format!("Not a plugin id: {id}"));
   }
-  if !src.join(MANIFEST).is_file() {
+  let manifest_path = src.join(MANIFEST);
+  if !fs::symlink_metadata(&manifest_path).is_ok_and(|m| m.file_type().is_file()) {
     return Err(format!("No {MANIFEST} in {}", src.display()));
   }
   let target = base.join(id);
@@ -219,20 +229,24 @@ fn list_all(device: &Path, workspace: Option<&Path>) -> Vec<PluginFolder> {
 pub async fn list_plugins(
   workspace: Option<String>,
 ) -> Result<Vec<PluginFolder>, String> {
-  let device = plugins_dir()?;
-  let plugins = list_all(
-    &device,
-    workspace.as_deref().map(workspace_plugins_dir).as_deref(),
-  );
-  if let Ok(mut served) = SERVED.lock() {
-    *served = plugins
-      .iter()
-      .filter_map(|p| {
-        Some((p.id.clone(), Path::new(&p.dir).parent()?.to_path_buf()))
-      })
-      .collect();
-  }
-  Ok(plugins)
+  tauri::async_runtime::spawn_blocking(move || {
+    let device = plugins_dir()?;
+    let plugins = list_all(
+      &device,
+      workspace.as_deref().map(workspace_plugins_dir).as_deref(),
+    );
+    if let Ok(mut served) = SERVED.lock() {
+      *served = plugins
+        .iter()
+        .filter_map(|p| {
+          Some((p.id.clone(), Path::new(&p.dir).parent()?.to_path_buf()))
+        })
+        .collect();
+    }
+    Ok(plugins)
+  })
+  .await
+  .map_err(|e| e.to_string())?
 }
 
 /// Installs the plugin in the folder `src`, on this device or in the
@@ -243,9 +257,13 @@ pub async fn install_plugin(
   id: String,
   workspace: Option<String>,
 ) -> Result<String, String> {
-  let base = base_of(workspace.as_deref())?;
-  fs::create_dir_all(&base).map_err(|e| e.to_string())?;
-  install_in(&base, Path::new(&src), &id)
+  tauri::async_runtime::spawn_blocking(move || {
+    let base = base_of(workspace.as_deref())?;
+    fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+    install_in(&base, Path::new(&src), &id)
+  })
+  .await
+  .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -253,7 +271,11 @@ pub async fn remove_plugin(
   id: String,
   workspace: Option<String>,
 ) -> Result<(), String> {
-  remove_in(&base_of(workspace.as_deref())?, &id)
+  tauri::async_runtime::spawn_blocking(move || {
+    remove_in(&base_of(workspace.as_deref())?, &id)
+  })
+  .await
+  .map_err(|e| e.to_string())?
 }
 
 /// Plugins in development: the watcher of the folder each is installed from
@@ -421,24 +443,33 @@ fn unpacked_dir() -> Result<PathBuf, String> {
     .ok_or_else(|| "No data folder".to_string())
 }
 
+static UNPACK_SEQ: AtomicU64 = AtomicU64::new(1);
+
 /// Unpacks a plugin .zip, to install from the folder given; then
 /// `forget_unpacked` removes it.
 #[tauri::command]
 pub async fn unpack_plugin(zip: String) -> Result<String, String> {
-  let base = unpacked_dir()?;
-  let _ = fs::remove_dir_all(&base);
-  let dir = base.join("plugin");
-  fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-  let unpacked = unpack_zip(Path::new(&zip), &dir).and_then(|()| {
-    plugin_root(&dir).ok_or_else(|| format!("No {MANIFEST} in the .zip"))
-  });
-  match unpacked {
-    Ok(root) => Ok(root.display().to_string()),
-    Err(e) => {
-      let _ = fs::remove_dir_all(&base);
-      Err(e)
+  tauri::async_runtime::spawn_blocking(move || {
+    let base = unpacked_dir()?;
+    let dir = base.join(format!(
+      "plugin-{}-{}",
+      std::process::id(),
+      UNPACK_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let unpacked = unpack_zip(Path::new(&zip), &dir).and_then(|()| {
+      plugin_root(&dir).ok_or_else(|| format!("No {MANIFEST} in the .zip"))
+    });
+    match unpacked {
+      Ok(root) => Ok(root.display().to_string()),
+      Err(e) => {
+        let _ = fs::remove_dir_all(&dir);
+        Err(e)
+      }
     }
-  }
+  })
+  .await
+  .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

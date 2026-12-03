@@ -22,6 +22,8 @@ export type ClientOptions = {
   target?: Pick<Window, "postMessage">;
   /** where the messages of the app come in: `window` */
   source?: Pick<Window, "addEventListener" | "removeEventListener">;
+  /** expected origin of the app when posting messages (defaults to "*") */
+  targetOrigin?: string;
   /** ms to wait for an answer, none by default */
   timeout?: number;
 };
@@ -65,10 +67,13 @@ const isMessage = (data: unknown): data is { mdsilo: number } =>
 export function createClient(options: ClientOptions = {}): Client {
   const target = options.target ?? window.parent;
   const source = options.source ?? window;
+  const targetOrigin = options.targetOrigin ?? "*";
+  const requireSource = !options.source;
   const post = (message: object) =>
-    target.postMessage({ mdsilo: PROTOCOL, ...message }, "*");
+    target.postMessage({ mdsilo: PROTOCOL, ...message }, targetOrigin);
 
   let seq = 0;
+  let closed = false;
   const waiting = new Map<
     number,
     { resolve: (value: unknown) => void; reject: (e: Error) => void }
@@ -77,27 +82,52 @@ export function createClient(options: ClientOptions = {}): Client {
   const handlers = new Map<string, (params: unknown) => unknown>();
 
   const onMessage = async (e: Event) => {
+    if (closed) return;
     const event = e as MessageEvent;
-    // only the app, not a frame of the page itself
-    if (event.source && event.source !== (target as unknown)) return;
+    // only the app, not a frame of the page itself (fail closed on real window)
+    if (requireSource) {
+      if (event.source !== (target as unknown)) return;
+    } else if (event.source && event.source !== (target as unknown)) {
+      return;
+    }
     const data: unknown = event.data;
     if (!isMessage(data)) return;
     if ("request" in data) {
       const { request, method, params } = data as RequestMessage;
       const handler = handlers.get(method);
       if (!handler) {
-        post({ reply: request, error: `Unknown method: ${method}` });
+        try {
+          post({ reply: request, error: `Unknown method: ${method}` });
+        } catch {
+          // parent unreachable
+        }
         return;
       }
       try {
-        post({ reply: request, result: await handler(params) });
-      } catch (e) {
-        post({ reply: request, error: errorText(e) });
+        const result = await handler(params);
+        if (!closed) post({ reply: request, result });
+      } catch (err) {
+        if (!closed) {
+          try {
+            post({ reply: request, error: errorText(err) });
+          } catch {
+            // parent unreachable
+          }
+        }
       }
     } else if ("event" in data) {
       const { event: name, data: value } = data as EventMessage;
-      listeners.get(name)?.forEach((listener) => listener(value));
-    } else if ("id" in data) {
+      const set = listeners.get(name);
+      if (set) {
+        for (const listener of [...set]) {
+          try {
+            listener(value);
+          } catch (err) {
+            console.error(err);
+          }
+        }
+      }
+    } else if ("id" in data && !Object.hasOwn(data, "method")) {
       const { id, result, error } = data as AnswerMessage;
       const pending = waiting.get(id as number);
       if (!pending) return;
@@ -111,6 +141,10 @@ export function createClient(options: ClientOptions = {}): Client {
   return {
     call: (method, ...[params]) =>
       new Promise((resolve, reject) => {
+        if (closed) {
+          reject(new Error("The client is closed"));
+          return;
+        }
         const id = ++seq;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const done =
@@ -129,9 +163,16 @@ export function createClient(options: ClientOptions = {}): Client {
             reject(new Error(`No answer to ${method}`));
           }, options.timeout);
         }
-        post({ id, method, params });
+        try {
+          post({ id, method, params });
+        } catch (err) {
+          waiting.delete(id);
+          if (timer) clearTimeout(timer);
+          reject(err instanceof Error ? err : new Error(errorText(err)));
+        }
       }),
     on: (event, listener) => {
+      if (closed) return () => {};
       const set = listeners.get(event) ?? new Set();
       listeners.set(event, set);
       const fn = listener as (data: unknown) => void;
@@ -139,17 +180,24 @@ export function createClient(options: ClientOptions = {}): Client {
       return () => set.delete(fn);
     },
     handle: (request, handler) => {
+      if (closed) return () => {};
       handlers.set(request, handler as (params: unknown) => unknown);
       return () => handlers.delete(request);
     },
     close: () => {
+      if (closed) return;
+      closed = true;
       source.removeEventListener("message", onMessage);
       for (const pending of waiting.values())
         pending.reject(new Error("The client is closed"));
       waiting.clear();
+      listeners.clear();
+      handlers.clear();
     },
   };
 }
+
+const appliedVars = new WeakMap<HTMLElement, Set<string>>();
 
 /**
  * Put the variables of the theme of the app on an element (the page by
@@ -160,8 +208,16 @@ export function applyStyle(
   style: PluginStyle,
   element: HTMLElement = document.documentElement,
 ) {
+  const prev = appliedVars.get(element);
+  const next = new Set(Object.keys(style.vars));
+  if (prev) {
+    for (const oldKey of prev) {
+      if (!next.has(oldKey)) element.style.removeProperty(oldKey);
+    }
+  }
   for (const [key, value] of Object.entries(style.vars))
     element.style.setProperty(key, value);
+  appliedVars.set(element, next);
   element.style.colorScheme = style.dark ? "dark" : "light";
   element.style.fontFamily = style.font;
   element.dataset.theme = style.theme;
@@ -172,7 +228,17 @@ export async function followStyle(
   client: Client,
   element: HTMLElement = document.documentElement,
 ): Promise<() => void> {
-  const stop = client.on("style", (style) => applyStyle(style, element));
-  applyStyle(await client.call("app.style"), element);
-  return stop;
+  let receivedUpdate = false;
+  const stop = client.on("style", (style) => {
+    receivedUpdate = true;
+    applyStyle(style, element);
+  });
+  try {
+    const initial = await client.call("app.style");
+    if (!receivedUpdate) applyStyle(initial, element);
+    return stop;
+  } catch (err) {
+    stop();
+    throw err;
+  }
 }

@@ -33,9 +33,17 @@ export function clock(seconds: number): string {
   return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
 
+const safeDecode = (s: string) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+};
+
 /** A link to a time of a podcast, to put in notes. */
 export const podcastHref = (audio: string, seconds: number) =>
-  `podcast:${encodeURIComponent(audio)}#t=${Math.floor(seconds)}`;
+  `podcast:${encodeURIComponent(audio).replace(/[()]/g, (c) => (c === "(" ? "%28" : "%29"))}#t=${Math.floor(seconds)}`;
 
 export function parsePodcastHref(
   href: string,
@@ -178,12 +186,17 @@ export async function transcribeEpisode(
   onProgress?.("download");
   const data = await invoke<ArrayBuffer | Uint8Array | number[]>("fetch_url", {
     url: pod.url,
+    max_bytes: 256 * 1024 * 1024,
   });
   const bytes =
     data instanceof Uint8Array ? data : new Uint8Array(data as ArrayBuffer);
-  const name = decodeURIComponent(
-    new URL(pod.url).pathname.split("/").pop() || "audio.mp3",
-  );
+  let pathname: string;
+  try {
+    pathname = new URL(pod.url).pathname;
+  } catch {
+    pathname = pod.url;
+  }
+  const name = safeDecode(pathname.split("/").pop() || "audio.mp3");
   const segments = await transcribe(
     bytes,
     { name, type: mimeOf(pod.url) },
@@ -227,7 +240,7 @@ export async function playAt(audio: string, seconds: number) {
     return;
   }
   const pod = (await episodeOfTranscript(audio)) ?? {
-    title: decodeURIComponent(audio.split("/").pop() ?? audio),
+    title: safeDecode(audio.split("/").pop() ?? audio),
     url: audio,
     article_url: "",
     feed_link: "",

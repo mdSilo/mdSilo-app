@@ -218,6 +218,8 @@ function rangeReader(zip: { BlobReader: unknown }, file: RangeBook): object {
   return new RangeReader();
 }
 
+const MAX_ZIP_ENTRY_BYTES = 64 * 1024 * 1024;
+
 async function makeZipLoader(file: File | RangeBook) {
   const zip = await import("foliate-js/vendor/zip.js");
   zip.configure({ useWebWorkers: false });
@@ -241,15 +243,17 @@ async function makeZipLoader(file: File | RangeBook) {
     map.get(name) ?? lower.get(name.toLowerCase()) ?? null;
   const loadText = (name: string) => {
     const entry = getEntry(name);
-    return entry && !entry.directory && entry.getData
-      ? (entry.getData(new zip.TextWriter()) as Promise<string>)
-      : null;
+    if (!entry || entry.directory || !entry.getData) return null;
+    if (entry.uncompressedSize > MAX_ZIP_ENTRY_BYTES)
+      return Promise.reject(new Error(`Zip entry too large: ${name}`));
+    return entry.getData(new zip.TextWriter()) as Promise<string>;
   };
   const loadBlob = (name: string, type?: string) => {
     const entry = getEntry(name);
-    return entry && !entry.directory && entry.getData
-      ? (entry.getData(new zip.BlobWriter(type)) as Promise<Blob>)
-      : null;
+    if (!entry || entry.directory || !entry.getData) return null;
+    if (entry.uncompressedSize > MAX_ZIP_ENTRY_BYTES)
+      return Promise.reject(new Error(`Zip entry too large: ${name}`));
+    return entry.getData(new zip.BlobWriter(type)) as Promise<Blob>;
   };
   const getSize = (name: string) => getEntry(name)?.uncompressedSize ?? 0;
   // the comment of the archive, comic books keep metadata there
@@ -294,15 +298,52 @@ export function quietMedia(markup: string): string {
   );
 }
 
-/** The pages of the book, as they load, with their media quiet (quietMedia). */
+const BOOK_CSP_META =
+  '<meta http-equiv="Content-Security-Policy" content="script-src \'none\'; object-src \'none\'; base-uri \'none\';" />';
+
+/**
+ * Strip active content (scripts, nested frames/objects, inline event handlers,
+ * javascript: URLs, meta refresh/CSP overrides) from untrusted book markup and
+ * enforce a strict CSP meta tag so book iframes cannot execute script even
+ * when sandbox requires `allow-scripts` for WebKit compatibility.
+ */
+export function sanitizeBookMarkup(markup: string): string {
+  let out = markup
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "")
+    .replace(/<script\b[^>]*\/\s*>/gi, "")
+    .replace(/<(iframe|object|embed|applet)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
+    .replace(/<(iframe|object|embed|applet|base)\b[^>]*\/?\s*>/gi, "")
+    .replace(
+      /<meta\b[^>]*http-equiv\s*=\s*(?:"(?:refresh|content-security-policy)"|'(?:refresh|content-security-policy)'|(?:refresh|content-security-policy))\b[^>]*\/?\s*>/gi,
+      "",
+    )
+    .replace(
+      /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)/gi,
+      "",
+    )
+    .replace(
+      /\b(href|xlink:href|src|action|formaction)\s*=\s*(?:"\s*(?:javascript|vbscript):[^"]*"|'\s*(?:javascript|vbscript):[^']*')/gi,
+      '$1="#"',
+    );
+  if (/<head\b[^>]*>/i.test(out)) {
+    out = out.replace(/<head\b[^>]*>/i, (m) => `${m}${BOOK_CSP_META}`);
+  } else if (/<html\b[^>]*>/i.test(out)) {
+    out = out.replace(/<html\b[^>]*>/i, (m) => `${m}<head>${BOOK_CSP_META}</head>`);
+  }
+  return out;
+}
+
+/** The pages of the book, as they load, sanitized and with their media quiet. */
 function quietMediaOf(book: BookDoc) {
   const target = (book as { transformTarget?: EventTarget }).transformTarget;
   target?.addEventListener("data", (e) => {
     const detail = (e as CustomEvent<{ data: unknown; type: string }>).detail;
-    if (!/html/i.test(String(detail.type ?? ""))) return;
-    detail.data = Promise.resolve(detail.data).then((data) =>
-      typeof data === "string" ? quietMedia(data) : data,
-    );
+    if (!/html|svg/i.test(String(detail.type ?? ""))) return;
+    detail.data = Promise.resolve(detail.data).then((data) => {
+      if (typeof data !== "string") return data;
+      const clean = sanitizeBookMarkup(data);
+      return /html/i.test(String(detail.type ?? "")) ? quietMedia(clean) : clean;
+    });
   });
 }
 

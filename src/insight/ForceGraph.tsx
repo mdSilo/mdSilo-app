@@ -233,6 +233,7 @@ export default function ForceGraph(props: Props) {
         return;
       }
 
+      if (isTag) return;
       context.save();
 
       context.beginPath();
@@ -240,9 +241,7 @@ export default function ForceGraph(props: Props) {
       context.lineWidth = link.ty === "annotation" ? 0.6 : 0.3;
       context.lineCap = "round";
       context.lineTo(to.x, to.y);
-      if (isTag) {
-        context.strokeStyle = "transparent";
-      } else if (isLinkHighlighted) {
+      if (isLinkHighlighted) {
         context.strokeStyle = colors.neighbor;
       } else if (link.ty === "annotation") {
         context.strokeStyle = colors.book;
@@ -393,6 +392,16 @@ export default function ForceGraph(props: Props) {
     context.restore();
   }, [data, drawLink, drawNode]);
 
+  const renderCanvasRef = useRef(renderCanvas);
+  renderCanvasRef.current = renderCanvas;
+  const storeNotesRef = useRef(storeNotes);
+  storeNotesRef.current = storeNotes;
+
+  // Redraw colors on theme change without restarting the force simulation
+  useEffect(() => {
+    renderCanvas();
+  }, [renderCanvas]);
+
   useEffect(() => {
     if (!canvasRef.current) {
       return;
@@ -422,9 +431,9 @@ export default function ForceGraph(props: Props) {
         .force("x", forceX(width / 2))
         .force("y", forceY(height / 2));
 
-    simulation.on("tick", () => renderCanvas());
+    simulation.on("tick", () => renderCanvasRef.current());
 
-    select<HTMLCanvasElement, NodeDatum>(context.canvas)
+    const canvasSel = select<HTMLCanvasElement, NodeDatum>(context.canvas)
       .call(getDrag(simulation, context.canvas, hoveredNode))
       .call(
         zoom<HTMLCanvasElement, NodeDatum>()
@@ -435,22 +444,24 @@ export default function ForceGraph(props: Props) {
           ])
           .on("zoom", ({ transform: t }: { transform: ZoomTransform }) => {
             transform.current = t;
-            renderCanvas();
+            renderCanvasRef.current();
           }),
       )
       .on("mousemove", (event) => {
         const { x, y } = getMousePos(context.canvas, event);
         const node = getNode(simulation, context.canvas, x, y);
 
-        // Update mouse cursor and hovered node
+        // Update mouse cursor and hovered node only when hover target changes
         if (node) {
-          context.canvas.style.cursor = "pointer";
-          hoveredNode.current = node;
-          renderCanvas();
+          if (hoveredNode.current?.id !== node.id) {
+            context.canvas.style.cursor = "pointer";
+            hoveredNode.current = node;
+            renderCanvasRef.current();
+          }
         } else if (hoveredNode.current) {
           context.canvas.style.cursor = "default";
           hoveredNode.current = null;
-          renderCanvas();
+          renderCanvasRef.current();
         }
       })
       .on("click", async (event) => {
@@ -460,12 +471,12 @@ export default function ForceGraph(props: Props) {
         if (clickedNode?.ty === "tag" || !clickedNode) {
           const id = clickedNode?.id ?? null;
           selectedTag.current = selectedTag.current === id ? null : id;
-          renderCanvas();
+          renderCanvasRef.current();
           return;
         }
         // Redirect to note when a node is clicked
         if (clickedNode.ty === "link") {
-          const note = storeNotes.get(clickedNode.id);
+          const note = storeNotesRef.current.get(clickedNode.id);
           if (!note) return;
           await openFilePath(note.id, true);
           dispatch({ view: "md", params: { noteId: note.id } });
@@ -481,7 +492,12 @@ export default function ForceGraph(props: Props) {
           });
         }
       });
-  }, [data, dispatch, renderCanvas, storeNotes]);
+
+    return () => {
+      simulation.stop();
+      canvasSel.on("mousemove", null).on("click", null);
+    };
+  }, [data, dispatch]);
 
   /**
    * Set canvas width and height when its container changes size
@@ -489,46 +505,43 @@ export default function ForceGraph(props: Props) {
   const resizeObserverRef = useRef<ResizeObserver | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  const containerRefCallback = useCallback(
-    (node: HTMLDivElement | null) => {
-      // Initialize resize observer
-      if (!resizeObserverRef.current) {
-        resizeObserverRef.current = new ResizeObserver((entries) => {
-          if (!canvasRef.current) {
-            return;
-          }
-          for (const entry of entries) {
-            // Update canvas dimensions and re-render
-            const cr = entry.contentRect;
-            const scale = window.devicePixelRatio;
-            canvasRef.current.width = Math.floor(cr.width * scale);
-            canvasRef.current.height = Math.floor(cr.height * scale);
-            renderCanvas();
-          }
-        });
-      }
-
-      if (containerRef.current) {
-        // Unobserve and reset containerRef if it already exists
-        resizeObserverRef.current?.unobserve(containerRef.current);
-        containerRef.current = null;
-      }
-
-      if (node) {
-        // Observe the new node and set containerRef
-        resizeObserverRef.current?.observe(node);
-        containerRef.current = node;
-
-        // Set initial canvas width and height
-        if (canvasRef.current) {
-          const scale = window.devicePixelRatio;
-          canvasRef.current.width = Math.floor(node.offsetWidth * scale);
-          canvasRef.current.height = Math.floor(node.offsetHeight * scale);
+  const containerRefCallback = useCallback((node: HTMLDivElement | null) => {
+    // Initialize resize observer
+    if (!resizeObserverRef.current) {
+      resizeObserverRef.current = new ResizeObserver((entries) => {
+        if (!canvasRef.current) {
+          return;
         }
+        for (const entry of entries) {
+          // Update canvas dimensions and re-render
+          const cr = entry.contentRect;
+          const scale = window.devicePixelRatio;
+          canvasRef.current.width = Math.floor(cr.width * scale);
+          canvasRef.current.height = Math.floor(cr.height * scale);
+          renderCanvasRef.current();
+        }
+      });
+    }
+
+    if (containerRef.current) {
+      // Unobserve and reset containerRef if it already exists
+      resizeObserverRef.current?.unobserve(containerRef.current);
+      containerRef.current = null;
+    }
+
+    if (node) {
+      // Observe the new node and set containerRef
+      resizeObserverRef.current?.observe(node);
+      containerRef.current = node;
+
+      // Set initial canvas width and height
+      if (canvasRef.current) {
+        const scale = window.devicePixelRatio;
+        canvasRef.current.width = Math.floor(node.offsetWidth * scale);
+        canvasRef.current.height = Math.floor(node.offsetHeight * scale);
       }
-    },
-    [renderCanvas],
-  );
+    }
+  }, []);
 
   useEffect(() => {
     // Make sure that the resize observer is cleaned up when component is unmounted

@@ -126,8 +126,11 @@ const subscribe = (fn: () => void) => {
   };
 };
 
+let langSeq = 0;
+
 /** set the language of the UI, a language of LANGUAGES or "system" */
 export async function setLanguage(setting: string) {
+  const seq = ++langSeq;
   const next = resolveLanguage(setting);
   try {
     localStorage.setItem(CACHE_KEY, setting);
@@ -144,6 +147,7 @@ export async function setLanguage(setting: string) {
       console.error(`could not load the language ${next}`, e);
     }
   }
+  if (seq !== langSeq) return;
   locale = next;
   dict = nextDict;
   version += 1;

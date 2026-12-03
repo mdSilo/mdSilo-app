@@ -69,8 +69,9 @@ export function encodeHref(title: string) {
   );
 }
 
-/** Links of the app, not to notes: `issue:12`, `book:<id>#<cfi>` */
-const APP_LINK_REGEX = /^(issue|book):/i;
+/** Links of the app or non-note URI schemes / anchors, not to notes. */
+const APP_LINK_REGEX =
+  /^(issue|book|podcast|mailto|tel|file|data|javascript|vbscript):|^#/i;
 
 /** A link to a note: not an URL, nor a link of the app. */
 export const isNoteHref = (href: string) =>
@@ -126,12 +127,18 @@ type RawNoteLink = {
   rewrite: (newTitle?: string) => string;
 };
 
+export function isEscapedAt(text: string, index: number): boolean {
+  let slashes = 0;
+  for (let i = index - 1; i >= 0 && text[i] === "\\"; i--) slashes++;
+  return slashes % 2 === 1;
+}
+
 /** Find the links to notes in raw markdown content */
-export function findNoteLinks(content: string): RawNoteLink[] {
+export function findNoteLinks(content: string, preMasked?: string): RawNoteLink[] {
   if (!content.includes("[")) return [];
-  const masked = maskCode(content);
+  const masked = preMasked ?? maskCode(content);
   const links: RawNoteLink[] = [];
-  const isEscaped = (index: number) => index > 0 && masked[index - 1] === "\\";
+  const isEscaped = (index: number) => isEscapedAt(masked, index);
 
   for (const m of masked.matchAll(WIKI_LINK_REGEX)) {
     const index = m.index ?? 0;

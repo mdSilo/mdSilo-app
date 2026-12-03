@@ -68,7 +68,7 @@ export default function Dropdown(props: Props) {
             <Portal>
               <MenuItems
                 ref={setPopperElement}
-                className={`z-20 w-52 overflow-hidden text-sm bg-base-200 rounded-sm shadow-popover focus:outline-hidden ${itemsClassName}`}
+                className={`z-50 w-52 overflow-hidden text-sm bg-base-200 rounded-sm shadow-popover focus:outline-hidden ${itemsClassName}`}
                 static
                 style={styles.popper}
                 {...attributes.popper}

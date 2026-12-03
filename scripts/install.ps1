@@ -26,7 +26,7 @@ $Repo = "mdSilo/mdSilo-app"
 $App = "mdsilo"
 $Api = "https://api.github.com/repos/$Repo/releases"
 
-function Fail($msg) { Write-Host "error: $msg" -ForegroundColor Red; exit 1 }
+function Fail($msg) { throw "error: $msg" }
 
 # installs of the setup (per user) and the msi (per machine) both register here
 function Get-Installed {
@@ -46,88 +46,111 @@ function Test-Running {
   }
 }
 
-function Invoke-Quiet($exe, $argList, [switch]$Admin) {
+function Invoke-Quiet($exe, [string[]]$argList, [switch]$Admin, [int[]]$OkCodes = @(0)) {
   $p = @{ FilePath = $exe; ArgumentList = $argList; Wait = $true; PassThru = $true }
   if ($Admin) { $p.Verb = "RunAs" }
   $proc = Start-Process @p
-  if ($proc.ExitCode -ne 0) { Fail "$exe exited with code $($proc.ExitCode)" }
+  if ($OkCodes -notcontains $proc.ExitCode) { Fail "$exe exited with code $($proc.ExitCode)" }
 }
 
-# --- uninstall ---------------------------------------------------------------
+function Main {
+  # --- uninstall -------------------------------------------------------------
 
-if ($Uninstall) {
-  $entry = Get-Installed
-  if (-not $entry) { Write-Host "mdSilo is not installed."; exit 0 }
-  Test-Running
-  if ($entry.UninstallString -match "msiexec") {
-    Invoke-Quiet "msiexec.exe" "/x `"$($entry.PSChildName)`" /qn" -Admin
-  } else {
-    Invoke-Quiet ($entry.UninstallString -replace '"', '') "/S"
+  if ($Uninstall) {
+    $entry = Get-Installed
+    if (-not $entry) { Write-Host "mdSilo is not installed."; return }
+    Test-Running
+    if ($entry.UninstallString -match "msiexec") {
+      if ($entry.PSChildName -notmatch '^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}$') {
+        Fail "unexpected MSI product code: $($entry.PSChildName)"
+      }
+      Invoke-Quiet "msiexec.exe" @("/x", $entry.PSChildName, "/qn") -Admin -OkCodes @(0, 3010)
+    } else {
+      $u = $entry.UninstallString.Trim()
+      if ($u -match '^"([^"]+)"(?:\s+(.*))?$') {
+        $uExe = $Matches[1]
+      } else {
+        $uExe = ($u -split '\s+', 2)[0]
+      }
+      if (-not (Test-Path -LiteralPath $uExe)) { Fail "uninstaller not found: $uExe" }
+      Invoke-Quiet $uExe @("/S")
+    }
+    Write-Host "mdSilo is uninstalled. Your notes and workspace folders are kept."
+    return
   }
-  Write-Host "mdSilo is uninstalled. Your notes and workspace folders are kept."
-  exit 0
-}
 
-# --- pick release and asset --------------------------------------------------
+  # --- pick release and asset ------------------------------------------------
 
-$headers = @{ "User-Agent" = "mdsilo-install" }
-try {
-  if ($Version) {
-    $Version = $Version.TrimStart("v")
-    $release = Invoke-RestMethod -Headers $headers "$Api/tags/$App-v$Version"
-  } else {
-    $release = Invoke-RestMethod -Headers $headers "$Api/latest"
+  $headers = @{ "User-Agent" = "mdsilo-install" }
+  try {
+    if ($Version) {
+      $ver = $Version.TrimStart("v")
+      if ($ver -notmatch '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$') {
+        Fail "invalid version: $Version"
+      }
+      $release = Invoke-RestMethod -Headers $headers "$Api/tags/$App-v$ver"
+    } else {
+      $release = Invoke-RestMethod -Headers $headers "$Api/latest"
+    }
+  } catch {
+    if ($Version) { Fail "release $Version is not found" }
+    Fail "cannot get the latest release from GitHub (offline or rate limited?)"
   }
-} catch {
-  if ($Version) { Fail "release $Version is not found" }
-  Fail "cannot get the latest release from GitHub (offline or rate limited?)"
-}
 
-$latest = $release.tag_name -replace "^$App-v", ""
+  $latest = $release.tag_name -replace "^$App-v", ""
 
-# arm64 gets its own setup; the msi, and releases without an arm64 build, use x64 (Windows on ARM emulates it)
-# PROCESSOR_ARCHITEW6432 is set when this PowerShell itself runs emulated
-$cpu = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-$patterns = @()
-if ($Format -eq "msi") {
-  $patterns += "_x64_en-US\.msi$"
-} else {
-  if ($cpu -eq "ARM64") { $patterns += "_arm64-setup\.exe$" }
-  $patterns += "_x64-setup\.exe$"
-}
-$asset = $null
-foreach ($pat in $patterns) {
-  $asset = $release.assets | Where-Object { $_.name -match $pat } | Select-Object -First 1
-  if ($asset) { break }
-}
-if (-not $asset) { Fail "release $latest has no $Format installer" }
-
-$entry = Get-Installed
-$current = if ($entry) { $entry.DisplayVersion } else { "" }
-if ($current -and $current -eq $latest -and -not $Force) {
-  Write-Host "mdSilo $current is installed and up to date."
-  exit 0
-}
-if ($current) { Write-Host "Updating mdSilo $current -> $latest ($Format)" }
-else { Write-Host "Installing mdSilo $latest ($Format)" }
-
-Test-Running
-
-$tmp = Join-Path ([IO.Path]::GetTempPath()) ("mdsilo-" + [guid]::NewGuid())
-New-Item -ItemType Directory -Path $tmp | Out-Null
-try {
-  $file = Join-Path $tmp $asset.name
-  Write-Host "Downloading $($asset.name) ..."
-  Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri $asset.browser_download_url -OutFile $file
-
-  # --- install ---------------------------------------------------------------
+  # arm64 gets its own setup; the msi, and releases without an arm64 build, use x64 (Windows on ARM emulates it)
+  # PROCESSOR_ARCHITEW6432 is set when this PowerShell itself runs emulated
+  $cpu = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+  $patterns = @()
   if ($Format -eq "msi") {
-    Invoke-Quiet "msiexec.exe" "/i `"$file`" /qn /norestart" -Admin
+    $patterns += "_x64_en-US\.msi$"
   } else {
-    Invoke-Quiet $file "/S"
+    if ($cpu -eq "ARM64") { $patterns += "_arm64-setup\.exe$" }
+    $patterns += "_x64-setup\.exe$"
   }
-} finally {
-  Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+  $asset = $null
+  foreach ($pat in $patterns) {
+    $asset = $release.assets | Where-Object { $_.name -match $pat } | Select-Object -First 1
+    if ($asset) { break }
+  }
+  if (-not $asset) { Fail "release $latest has no $Format installer" }
+  $expectedPrefix = "https://github.com/$Repo/releases/download/"
+  if (-not $asset.browser_download_url.StartsWith($expectedPrefix)) {
+    Fail "unexpected download URL: $($asset.browser_download_url)"
+  }
+
+  $entry = Get-Installed
+  $current = if ($entry) { $entry.DisplayVersion } else { "" }
+  if ($current -and $current -eq $latest -and -not $Force) {
+    Write-Host "mdSilo $current is installed and up to date."
+    return
+  }
+  if ($current) { Write-Host "Updating mdSilo $current -> $latest ($Format)" }
+  else { Write-Host "Installing mdSilo $latest ($Format)" }
+
+  Test-Running
+
+  $tmp = Join-Path ([IO.Path]::GetTempPath()) ("mdsilo-" + [guid]::NewGuid())
+  New-Item -ItemType Directory -Path $tmp | Out-Null
+  try {
+    $fileName = [IO.Path]::GetFileName($asset.name)
+    if (-not $fileName) { Fail "invalid asset name" }
+    $file = Join-Path $tmp $fileName
+    Write-Host "Downloading $fileName ..."
+    Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri $asset.browser_download_url -OutFile $file
+
+    # --- install -------------------------------------------------------------
+    if ($Format -eq "msi") {
+      Invoke-Quiet "msiexec.exe" @("/i", $file, "/qn", "/norestart") -Admin -OkCodes @(0, 3010)
+    } else {
+      Invoke-Quiet $file @("/S")
+    }
+  } finally {
+    Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+  }
+
+  Write-Host "mdSilo $latest is installed. Run this script again to update."
 }
 
-Write-Host "mdSilo $latest is installed. Run this script again to update."
+Main

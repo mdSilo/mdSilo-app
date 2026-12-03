@@ -1,10 +1,10 @@
 import lzo from './lzo1x';
 
-function decompress(buf: Uint8Array, _initSize: number, _blockSize: number) {
+function decompress(buf: Uint8Array, initSize: number, blockSize: number): Uint8Array {
   const result = lzo.decompress({
     inputBuffer: buf,
-    initSize: 16000,
-    blockSize: 8192,
+    initSize: initSize > 0 ? initSize : 16000,
+    blockSize: blockSize > 0 ? blockSize : 8192,
   });
   return result;
 }

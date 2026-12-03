@@ -129,13 +129,13 @@ function ArticleList(props: ListProps) {
 
   const sortedArticles =
     articles.length >= 2
-      ? articles
-          .sort((n1, n2) => {
-            return n2.published && n1.published
-              ? dateCompare(n2.published, n1.published)
-              : 0;
-          })
-          .sort((n1, n2) => n1.read_status - n2.read_status)
+      ? [...articles].sort((n1, n2) => {
+          if (n1.read_status !== n2.read_status)
+            return n1.read_status - n2.read_status;
+          return n2.published && n1.published
+            ? dateCompare(n2.published, n1.published)
+            : 0;
+        })
       : articles;
 
   // console.log("sorted: ", sortedArticles)

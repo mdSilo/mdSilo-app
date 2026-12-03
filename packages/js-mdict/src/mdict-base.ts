@@ -26,6 +26,15 @@ const BIG5 = 'BIG5';
 const GB18030_DECODER = new TextDecoder('gb18030');
 const GB18030 = 'GB18030';
 
+const COLLATOR = new Intl.Collator();
+
+function checkedSlice(buf: Uint8Array, offset: number, length: number, label: string): Uint8Array {
+  if (offset < 0 || length < 0 || offset + length > buf.length) {
+    throw new Error(`MDict buffer out of bounds (${label}): offset=${offset}, length=${length}, size=${buf.length}`);
+  }
+  return buf.subarray(offset, offset + length);
+}
+
 
 export interface MDictOptions {
   passcode?: string;
@@ -404,7 +413,7 @@ class MDictBase {
 
 
   comp(word1: string, word2: string): number {
-    return word1.localeCompare(word2);
+    return COLLATOR.compare(word1, word2);
   }
 
   // comp2(word1: string, word2: string): number {
@@ -484,7 +493,7 @@ class MDictBase {
   // }
 
   private _isKeyCaseSensitive(): boolean {
-    return this.options.isCaseSensitive || common.isTrue(this.header['isCaseSensitive'] as string);
+    return Boolean(this.options.isCaseSensitive) || common.isTrue(this.header['KeyCaseSensitive'] as string);
   }
 
   private _isStripKey(): boolean {
@@ -503,7 +512,7 @@ class MDictBase {
     this._readKeyBlocksSync();
     this._readRecordHeaderSync();
     this._readRecordInfosSync();
-    this.keywordList.sort((ki1, ki2) => ki1.keyText.localeCompare(ki2.keyText));
+    this.keywordList.sort((ki1, ki2) => COLLATOR.compare(ki1.keyText, ki2.keyText));
   }
 
   public async readDictAsync(): Promise<void> {
@@ -544,7 +553,7 @@ class MDictBase {
     // demand inside the lazy lookup path.
     if (!this.options.lazy) {
       this.keywordList.sort((ki1: KeyWordItem, ki2: KeyWordItem): number => {
-        return ki1.keyText.localeCompare(ki2.keyText);
+        return COLLATOR.compare(ki1.keyText, ki2.keyText);
       });
     }
 
@@ -627,17 +636,35 @@ class MDictBase {
   private async _readHeader() {
     // [0:4], 4 bytes header length (header_byte_size), big-endian, 4 bytes, 16 bits
     const headerByteSizeBuff = await this.scanner.readBuffer(0, 4);
+    if (headerByteSizeBuff.length < 4) {
+      throw new Error(`MDict header size truncated: got ${headerByteSizeBuff.length} bytes`);
+    }
     const headerByteSize = common.b2n(headerByteSizeBuff);
+    if (headerByteSize <= 0 || headerByteSize > 16 * 1024 * 1024) {
+      throw new Error(`Invalid MDict header size: ${headerByteSize}`);
+    }
 
     // [4:header_byte_size + 4] header_bytes
     const headerBuffer = await this.scanner.readBuffer(4, headerByteSize);
+    if (headerBuffer.length < headerByteSize) {
+      throw new Error(`MDict header truncated: need ${headerByteSize} bytes, got ${headerBuffer.length}`);
+    }
     this._processHeader(headerByteSize, headerBuffer);
   }
 
   private _readHeaderSync() {
     const headerByteSizeBuff = this._readBufferSync(0, 4);
+    if (headerByteSizeBuff.length < 4) {
+      throw new Error(`MDict header size truncated: got ${headerByteSizeBuff.length} bytes`);
+    }
     const headerByteSize = common.b2n(headerByteSizeBuff);
+    if (headerByteSize <= 0 || headerByteSize > 16 * 1024 * 1024) {
+      throw new Error(`Invalid MDict header size: ${headerByteSize}`);
+    }
     const headerBuffer = this._readBufferSync(4, headerByteSize);
+    if (headerBuffer.length < headerByteSize) {
+      throw new Error(`MDict header truncated: need ${headerByteSize} bytes, got ${headerBuffer.length}`);
+    }
     this._processHeader(headerByteSize, headerBuffer);
   }
 
@@ -757,6 +784,9 @@ class MDictBase {
    * note: if version <2.0, the key info buffer size is 4 * 4, otherwise 5 * 8.
    */
   private _processKeyHeader(keyHeaderBuff: Uint8Array, headerMetaSize: number): void {
+    if (keyHeaderBuff.length < headerMetaSize) {
+      throw new Error(`MDict key header truncated: need ${headerMetaSize} bytes, got ${keyHeaderBuff.length}`);
+    }
     // decrypt
     if (this.meta.encrypt & 1) {
       if (!this.meta.passcode || this.meta.passcode == '') {
@@ -858,7 +888,10 @@ class MDictBase {
    */
   private _decodeKeyInfo(keyInfoBuff: Uint8Array): KeyInfoItem[] {
     const keyBlockNum = this.keyHeader.keywordBlocksNum;
-    if (this.meta.version == 2.0) {
+    if (this.meta.version >= 2.0) {
+      if (keyInfoBuff.length < 8) {
+        throw new Error(`key_block_info buffer too short: ${keyInfoBuff.length}`);
+      }
       const packType = keyInfoBuff.subarray(0, 4).join('');
       // const _alder32Buff = keyInfoBuff.slice(4, 8)
 
@@ -900,10 +933,9 @@ class MDictBase {
 
     let kbPackSizeAccu = 0;
     let kbUnpackSizeAccu = 0;
-
+    const textLenWidth = this.meta.numWidth / 4;
 
     while (kbCount < keyBlockNum) {
-
       let blockWordCount = 0;
       let packSize = 0;
       let unpackSize = 0;
@@ -912,12 +944,11 @@ class MDictBase {
       let firstKey = '';
       let lastKey = '';
 
-
-      blockWordCount = common.b2n(keyInfoBuff.slice(indexOffset, indexOffset + this.meta.numWidth));
+      blockWordCount = common.b2n(checkedSlice(keyInfoBuff, indexOffset, this.meta.numWidth, 'keyInfo.blockWordCount'));
       indexOffset += this.meta.numWidth;
 
-      firstWordSize = common.b2n(keyInfoBuff.slice(indexOffset, indexOffset + this.meta.numWidth / 4));
-      indexOffset += this.meta.numWidth / 4;
+      firstWordSize = common.b2n(checkedSlice(keyInfoBuff, indexOffset, textLenWidth, 'keyInfo.firstWordSize'));
+      indexOffset += textLenWidth;
       if (this.meta.version >= 2.0) {
         if (this.meta.encoding === UTF16) {
           firstWordSize = (firstWordSize + 1) * 2;
@@ -930,11 +961,11 @@ class MDictBase {
         }
       }
 
-      const firstWordBuffer = keyInfoBuff.slice(indexOffset, indexOffset + firstWordSize);
+      const firstWordBuffer = checkedSlice(keyInfoBuff, indexOffset, firstWordSize, 'keyInfo.firstWord');
       indexOffset += firstWordSize;
 
-      lastWordSize = common.b2n(keyInfoBuff.slice(indexOffset, indexOffset + this.meta.numWidth / 4));
-      indexOffset += this.meta.numWidth / 4;
+      lastWordSize = common.b2n(checkedSlice(keyInfoBuff, indexOffset, textLenWidth, 'keyInfo.lastWordSize'));
+      indexOffset += textLenWidth;
       if (this.meta.version >= 2.0) {
         if (this.meta.encoding === UTF16) {
           lastWordSize = (lastWordSize + 1) * 2;
@@ -947,23 +978,17 @@ class MDictBase {
         }
       }
 
-      const lastWordBuffer = keyInfoBuff.slice(indexOffset, indexOffset + lastWordSize);
+      const lastWordBuffer = checkedSlice(keyInfoBuff, indexOffset, lastWordSize, 'keyInfo.lastWord');
       indexOffset += lastWordSize;
 
-      packSize = common.b2n(keyInfoBuff.slice(indexOffset, indexOffset + this.meta.numWidth));
+      packSize = common.b2n(checkedSlice(keyInfoBuff, indexOffset, this.meta.numWidth, 'keyInfo.packSize'));
       indexOffset += this.meta.numWidth;
 
-      unpackSize = common.b2n(keyInfoBuff.slice(indexOffset, indexOffset + this.meta.numWidth));
+      unpackSize = common.b2n(checkedSlice(keyInfoBuff, indexOffset, this.meta.numWidth, 'keyInfo.unpackSize'));
       indexOffset += this.meta.numWidth;
 
-
-      if (this.meta.encoding === UTF16) {
-        firstKey = this.meta.decoder.decode(firstWordBuffer);
-        lastKey = this.meta.decoder.decode(lastWordBuffer);
-      } else {
-        firstKey = this.meta.decoder.decode(firstWordBuffer);
-        lastKey = this.meta.decoder.decode(lastWordBuffer);
-      }
+      firstKey = this.meta.decoder.decode(firstWordBuffer);
+      lastKey = this.meta.decoder.decode(lastWordBuffer);
       keyBlockInfoList.push({
         firstKey,
         lastKey,
@@ -1050,17 +1075,20 @@ class MDictBase {
   }
 
   private _processKeyBlocks(blocks: Uint8Array[]): void {
-    let keyBlockList: KeyWordItem[] = [];
+    const keyBlockList: KeyWordItem[] = [];
     for (let idx = 0; idx < this.keyInfoList.length; idx++) {
       const unpackSize = this.keyInfoList[idx]!.keyBlockUnpackSize;
       const keyBlock = this.unpackKeyBlock(blocks[idx]!, unpackSize);
       const splitKeyBlock = this.splitKeyBlock(keyBlock, idx);
+      if (splitKeyBlock.length === 0) continue;
       if (keyBlockList.length > 0 && keyBlockList[keyBlockList.length - 1]!.recordEndOffset == -1) {
         keyBlockList[keyBlockList.length - 1]!.recordEndOffset = splitKeyBlock[0]!.recordStartOffset;
       }
-      keyBlockList = keyBlockList.concat(splitKeyBlock);
+      for (let j = 0; j < splitKeyBlock.length; j++) {
+        keyBlockList.push(splitKeyBlock[j]!);
+      }
     }
-    if (keyBlockList[keyBlockList.length - 1]!.recordEndOffset === -1) {
+    if (keyBlockList.length > 0 && keyBlockList[keyBlockList.length - 1]!.recordEndOffset === -1) {
       keyBlockList[keyBlockList.length - 1]!.recordEndOffset = -1;
     }
     assert(
@@ -1097,6 +1125,10 @@ class MDictBase {
   }
 
   private _processRecordHeader(recordHeaderBuffer: Uint8Array): void {
+    const needed = 4 * this.meta.numWidth;
+    if (recordHeaderBuffer.length < needed) {
+      throw new Error(`MDict record header truncated: need ${needed} bytes, got ${recordHeaderBuffer.length}`);
+    }
     let ofset = 0;
     const recordBlocksNum = common.b2n(recordHeaderBuffer.slice(ofset, ofset + this.meta.numWidth));
 
@@ -1141,14 +1173,18 @@ class MDictBase {
    * Every record block will contain many key entries.
    */
   private _processRecordInfos(recordInfoBuff: Uint8Array): void {
+    const needed = this.recordHeader.recordBlocksNum * this.meta.numWidth * 2;
+    if (needed > recordInfoBuff.length) {
+      throw new Error(`recordInfoBuff truncated: need ${needed} bytes, got ${recordInfoBuff.length}`);
+    }
     const recordInfoList: RecordInfo[] = [];
     let offset = 0;
     let compressedAdder = 0;
     let decompressionAdder = 0;
     for (let i = 0; i < this.recordHeader.recordBlocksNum; i++) {
-      const packSize = common.b2n(recordInfoBuff.slice(offset, offset + this.meta.numWidth));
+      const packSize = common.b2n(checkedSlice(recordInfoBuff, offset, this.meta.numWidth, 'recordInfo.packSize'));
       offset += this.meta.numWidth;
-      const unpackSize = common.b2n(recordInfoBuff.slice(offset, offset + this.meta.numWidth));
+      const unpackSize = common.b2n(checkedSlice(recordInfoBuff, offset, this.meta.numWidth, 'recordInfo.unpackSize'));
       offset += this.meta.numWidth;
 
       recordInfoList.push({
@@ -1167,7 +1203,7 @@ class MDictBase {
 
     this.recordInfoList = recordInfoList;
     // assign latest keyword's endoffset
-    if (this.keywordList.length > 0) {
+    if (this.keywordList.length > 0 && this.recordInfoList.length > 0) {
       const lastRec = this.recordInfoList[this.recordInfoList.length - 1]!;
       this.keywordList[this.keywordList.length - 1]!.recordEndOffset =
         lastRec.unpackAccumulatorOffset + lastRec.unpackSize;
@@ -1202,11 +1238,15 @@ class MDictBase {
       const rbPackBuff = await this.scanner.readBuffer(recordOffset, packSize);
       recordOffset += packSize;
 
+      if (rbPackBuff.length < 8) {
+        throw new Error(`Record block buffer too short: ${rbPackBuff.length}`);
+      }
+
       // 4 bytes: compression type
       const rbCompTypeHex = bytesToHex(rbPackBuff, 4);
 
       // record_block stores the final record data
-      let recordBlock: Uint8Array = new Uint8Array(rbPackBuff.length);
+      let recordBlock: Uint8Array;
 
       // TODO: ignore adler32 offset
       // Note: here ignore the checksum part
@@ -1216,12 +1256,12 @@ class MDictBase {
         recordBlock = rbPackBuff.slice(8, rbPackBuff.length);
       } else {
         // decrypt
-        let blockBufDecrypted: Uint8Array | null = null;
+        let blockBufDecrypted: Uint8Array;
         // if encrypt type == 1, the record block was encrypted
         if (this.meta.encrypt === 1 /* || (this.meta.ext == "mdd" && this.meta.encrypt === 2 ) */) {
-          blockBufDecrypted = common.mdxDecrypt(rbPackBuff);
+          blockBufDecrypted = common.mdxDecrypt(rbPackBuff).subarray(8);
         } else {
-          blockBufDecrypted = rbPackBuff.slice(8, rbPackBuff.length);
+          blockBufDecrypted = rbPackBuff.subarray(8, rbPackBuff.length);
         }
         // --------------
         // decompress
@@ -1233,6 +1273,8 @@ class MDictBase {
           compressType = 'zlib';
           // zlib decompress
           recordBlock = inflate(blockBufDecrypted);
+        } else {
+          throw new Error(`Unknown record block compression type: ${rbCompTypeHex}`);
         }
       }
 

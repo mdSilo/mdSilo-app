@@ -10,6 +10,7 @@ import {
   basename,
   extname,
   isTextFile,
+  isWithin,
   join,
   normalize,
   parent,
@@ -38,6 +39,7 @@ export async function importFiles(
         ? file.webkitRelativePath
         : file.name;
     const path = join(dir, rel);
+    if (!isWithin(path, normalize(dir))) continue;
     const data = isTextFile(path)
       ? await file.text()
       : new Blob([file], { type: file.type });
@@ -271,7 +273,8 @@ export function pick(options: PickOptions): Promise<string[] | null> {
         close([cwd]);
       } else if (mode === "save") {
         const name = nameInput.value.trim();
-        if (name) close([join(cwd, name)]);
+        const target = name ? join(cwd, name) : "";
+        if (name && isWithin(target, cwd) && target !== cwd) close([target]);
       } else if (selected.length) {
         close(selected);
       }
@@ -287,6 +290,7 @@ export function pick(options: PickOptions): Promise<string[] | null> {
       const name = newDirInput.value.trim();
       if (!name) return;
       const dir = join(cwd, name);
+      if (!isWithin(dir, cwd) || dir === cwd) return;
       if (await fs.mkdirp(dir)) {
         cwd = dir;
         selected = [];

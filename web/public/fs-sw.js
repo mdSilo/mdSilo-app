@@ -179,7 +179,18 @@ function normalize(path) {
   return '/' + parts.join('/');
 }
 
-async function serve(pathname) {
+const UNSAFE_BLOB_TYPES = new Set([
+  'text/html',
+  'application/xhtml+xml',
+  'text/xml',
+  'application/xml',
+  'text/javascript',
+  'application/javascript',
+  'application/ecmascript',
+  'image/svg+xml',
+]);
+
+async function serve(pathname, request) {
   let path;
   try {
     path = normalize(decodeURIComponent(pathname));
@@ -192,10 +203,52 @@ async function serve(pathname) {
   }
   const ext = path.includes('.') ? path.slice(path.lastIndexOf('.') + 1).toLowerCase() : '';
   const data = entry.data === undefined ? '' : entry.data;
-  const type = (typeof data !== 'string' && data.type) || MIME[ext] || 'application/octet-stream';
+  const blobType =
+    typeof data !== 'string' && data.type
+      ? String(data.type).split(';')[0].trim().toLowerCase()
+      : '';
+  const safeBlobType = blobType && !UNSAFE_BLOB_TYPES.has(blobType) ? data.type : '';
+  const type = safeBlobType || MIME[ext] || 'application/octet-stream';
+  const baseHeaders = {
+    'Content-Type': type,
+    'Cache-Control': 'no-cache',
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+    'X-Content-Type-Options': 'nosniff',
+    'Accept-Ranges': 'bytes',
+  };
+  const range = request && request.headers && request.headers.get('range');
+  if (range && typeof data !== 'string' && typeof data.size === 'number') {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+    if (match) {
+      const size = data.size;
+      let start = match[1] ? Number(match[1]) : 0;
+      let end = match[2] ? Number(match[2]) : size - 1;
+      if (!match[1] && match[2]) {
+        const suffix = Number(match[2]);
+        start = Math.max(0, size - suffix);
+        end = size - 1;
+      }
+      if (size === 0 || start >= size || end < start) {
+        return new Response(null, {
+          status: 416,
+          headers: { ...baseHeaders, 'Content-Range': `bytes */${size}` },
+        });
+      }
+      end = Math.min(end, size - 1);
+      const slice = data.slice(start, end + 1);
+      return new Response(slice, {
+        status: 206,
+        headers: {
+          ...baseHeaders,
+          'Content-Range': `bytes ${start}-${end}/${size}`,
+          'Content-Length': String(end - start + 1),
+        },
+      });
+    }
+  }
   return new Response(data, {
     status: 200,
-    headers: { 'Content-Type': type, 'Cache-Control': 'no-cache' },
+    headers: baseHeaders,
   });
 }
 
@@ -204,7 +257,7 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   const idx = url.pathname.indexOf(PREFIX + '/');
   if (idx >= 0) {
-    event.respondWith(serve(url.pathname.slice(idx + PREFIX.length)));
+    event.respondWith(serve(url.pathname.slice(idx + PREFIX.length), event.request));
     return;
   }
   if (!BUILD || event.request.method !== 'GET') return;

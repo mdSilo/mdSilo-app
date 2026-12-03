@@ -1,9 +1,11 @@
 import type { MarkdownIt, Token } from "markdown-it";
 
-const CHECKBOX_REGEX = /\[(X|\s|_|-)\]\s(.*)?/i;
+const CHECKBOX_REGEX = /^\[(X|\s|_|-)\]\s(.*)?/i;
 
 function matches(token: Token | void) {
-  return token && token.content.match(CHECKBOX_REGEX);
+  const first = token?.children?.[0];
+  if (!first || first.type !== "text") return null;
+  return first.content.match(CHECKBOX_REGEX);
 }
 
 function isInline(token: Token | void): boolean {
@@ -60,19 +62,55 @@ export default function markdownItCheckbox(md: MarkdownIt) {
         const value = matches[1];
         const checked = value.toLowerCase() === "x";
 
-        // convert surrounding list tokens
-        if (tokens[i - 3].type === "bullet_list_open") {
-          tokens[i - 3].type = "checkbox_list_open";
+        // Find the matching close token of this list item respecting nesting depth
+        let depth = 0;
+        let closeIdx = i - 2;
+        for (let j = i - 2; j < tokens.length; j++) {
+          if (
+            tokens[j].type === "list_item_open" ||
+            tokens[j].type === "checkbox_item_open"
+          ) {
+            depth++;
+          } else if (
+            tokens[j].type === "list_item_close" ||
+            tokens[j].type === "checkbox_item_close"
+          ) {
+            depth--;
+            if (depth === 0) {
+              closeIdx = j;
+              break;
+            }
+          }
         }
 
-        if (tokens[i + 3].type === "bullet_list_close") {
-          tokens[i + 3].type = "checkbox_list_close";
+        // Convert the enclosing bullet_list_open / bullet_list_close pair together
+        // only when finding their balanced pair at the list level.
+        if (tokens[i - 3]?.type === "bullet_list_open") {
+          tokens[i - 3].type = "checkbox_list_open";
+          let listDepth = 0;
+          for (let j = i - 3; j < tokens.length; j++) {
+            if (
+              tokens[j].type === "bullet_list_open" ||
+              tokens[j].type === "checkbox_list_open"
+            ) {
+              listDepth++;
+            } else if (
+              tokens[j].type === "bullet_list_close" ||
+              tokens[j].type === "checkbox_list_close"
+            ) {
+              listDepth--;
+              if (listDepth === 0) {
+                tokens[j].type = "checkbox_list_close";
+                break;
+              }
+            }
+          }
         }
 
         // remove [ ] [x] from list item label – must use the content from the
         // child for escaped characters to be unescaped correctly.
         const tokenChildren = tokens[i].children;
-        if (tokenChildren) {
+        if (tokenChildren && tokenChildren[0]?.type === "text") {
           const contentMatches = tokenChildren[0].content.match(CHECKBOX_REGEX);
 
           if (contentMatches) {
@@ -92,11 +130,12 @@ export default function markdownItCheckbox(md: MarkdownIt) {
         }
 
         // close the list item
-        let j = i;
-        while (tokens[j].type !== "list_item_close") {
-          j++;
+        if (
+          tokens[closeIdx]?.type === "list_item_close" ||
+          tokens[closeIdx]?.type === "checkbox_item_close"
+        ) {
+          tokens[closeIdx].type = "checkbox_item_close";
         }
-        tokens[j].type = "checkbox_item_close";
       }
     }
 

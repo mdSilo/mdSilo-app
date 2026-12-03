@@ -10,18 +10,32 @@ export type ActivityData = {
 /** activities by day, yyyy-m-d */
 export type ActivityRecord = Record<string, ActivityData>;
 
+function validDay(dateStr: string | undefined): string | undefined {
+  if (!dateStr) return undefined;
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return undefined;
+  return getStrDate(dateStr);
+}
+
 /** Notes created and updated per day, in one pass. */
 export function countNoteActivities(notes: readonly Note[]): ActivityRecord {
   const record: ActivityRecord = {};
   const dayOf = (day: string) =>
     (record[day] ??= { activityNum: 0, createNum: 0, updateNum: 0 });
   for (const note of notes) {
-    const created = dayOf(getStrDate(note.created_at));
-    created.createNum += 1;
-    created.activityNum += 1;
-    const updated = dayOf(getStrDate(note.updated_at));
-    updated.updateNum += 1;
-    updated.activityNum += 1;
+    if (note.is_dir) continue;
+    const createdDay = validDay(note.created_at);
+    if (createdDay) {
+      const created = dayOf(createdDay);
+      created.createNum += 1;
+      created.activityNum += 1;
+    }
+    const updatedDay = validDay(note.updated_at);
+    if (updatedDay) {
+      const updated = dayOf(updatedDay);
+      updated.updateNum += 1;
+      updated.activityNum += 1;
+    }
   }
   return record;
 }

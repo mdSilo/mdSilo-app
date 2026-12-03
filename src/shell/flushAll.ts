@@ -8,11 +8,15 @@ import { flushDrawings } from "@/draw/save";
  * issues, the drawings), e.g. before the window closes or the app reloads.
  */
 export async function flushAll(): Promise<void> {
-  await Promise.all([
+  const results = await Promise.allSettled([
     useReaderStore.getState().flush(),
     useSideStore.getState().flush(),
     issueStore.getState().flush(),
     // the drawings first: their changes go to the pending saves
-    flushDrawings().then(() => flushSave()),
+    flushDrawings().finally(() => flushSave()),
   ]);
+  for (const r of results) {
+    if (r.status === "rejected")
+      console.error("Failed to flush pending changes:", r.reason);
+  }
 }

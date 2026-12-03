@@ -235,12 +235,13 @@ pub fn book_links(content: &str) -> Vec<String> {
 }
 
 pub fn parse(content: &str) -> Parsed {
+  let masked = mask_code(content);
   Parsed {
-    links: note_links(content),
-    tags: tags(content),
-    issues: issue_links(content),
-    books: book_links(content),
-    has_tasks: MAYBE_TASKS.is_match(content),
+    links: note_links(&masked),
+    tags: tags(&masked),
+    issues: issue_links(&masked),
+    books: book_links(&masked),
+    has_tasks: MAYBE_TASKS.is_match(&masked),
   }
 }
 

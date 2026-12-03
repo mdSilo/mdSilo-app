@@ -51,6 +51,7 @@ type IssueStore = {
 // (initDir/issues.json, or .mdsilo/issues/), never in LOCAL_DATA_DIR.
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 let pending: { dir: string; layout: Layout; data: IssueData } | undefined;
+let flushing: Promise<void> = Promise.resolve();
 let loadSeq = 0;
 // the data as last read or written per workspace, to write the changes only
 const saved = new Map<string, IssueData>();
@@ -236,11 +237,22 @@ export const useIssueStore = create<IssueStore>((set, get) => ({
       clearTimeout(saveTimer);
       saveTimer = undefined;
     }
-    const toSave = pending;
-    pending = undefined;
-    if (toSave) {
-      await writeIssues(toSave.dir, toSave.data, toSave.layout);
-    }
+    const run = async () => {
+      while (pending) {
+        const toSave = pending;
+        pending = undefined;
+        try {
+          await writeIssues(toSave.dir, toSave.data, toSave.layout);
+        } catch (e) {
+          // Restore unsaved snapshot if no newer change replaced it
+          if (!pending) pending = toSave;
+          throw e;
+        }
+      }
+    };
+    const next = flushing.catch(() => undefined).then(run);
+    flushing = next;
+    await next;
   },
 }));
 

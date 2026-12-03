@@ -56,21 +56,34 @@ export async function readPublishOptions(ws: string): Promise<PublishOptions> {
     const text = await invoke<string>("read_file", {
       filePath: settingsPath(ws),
     });
+    const parsed: unknown = text?.trim() ? JSON.parse(text) : undefined;
+    const obj =
+      parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Partial<PublishOptions>)
+        : {};
     return {
       ...DEFAULT_OPTIONS,
-      ...(text?.trim() ? (JSON.parse(text) as Partial<PublishOptions>) : {}),
+      ...obj,
     };
   } catch {
     return { ...DEFAULT_OPTIONS };
   }
 }
 
-export async function writePublishOptions(ws: string, options: PublishOptions) {
-  await invoke("create_dir_recursive", { dirPath: joinPath(ws, DATA_DIR) });
-  await invoke("write_file", {
-    filePath: settingsPath(ws),
-    text: `${JSON.stringify(options, null, 2)}\n`,
-  });
+let writeOptionsQueue: Promise<void> = Promise.resolve();
+
+export function writePublishOptions(ws: string, options: PublishOptions) {
+  const next = writeOptionsQueue
+    .catch(() => undefined)
+    .then(async () => {
+      await invoke("create_dir_recursive", { dirPath: joinPath(ws, DATA_DIR) });
+      await invoke("write_file", {
+        filePath: settingsPath(ws),
+        text: `${JSON.stringify(options, null, 2)}\n`,
+      });
+    });
+  writeOptionsQueue = next;
+  return next;
 }
 
 /** `/ws/writing/a.md` -> `writing/a.md`; undefined if out of the workspace. */

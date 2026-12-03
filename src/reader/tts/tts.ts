@@ -14,6 +14,10 @@ export type Segment = { mark?: string; text: string };
 /** The sentences of a block of SSML, with their marks. */
 export function parseSSML(ssml: string): Segment[] {
   const doc = new DOMParser().parseFromString(ssml, "application/xml");
+  if (doc.getElementsByTagName("parsererror").length > 0) {
+    const plain = ssml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    return plain ? [{ text: plain }] : [];
+  }
   const segments: Segment[] = [];
   let current: Segment = { text: "" };
   const push = () => {
@@ -231,13 +235,21 @@ export class TTSController {
           this.segments = parseSSML(ssml);
           continue;
         }
-        // the end of the section: on to the next one
-        if (!(await this.nextSection())) break;
-        if (run !== this.run) return;
-        const next = await this.tts();
-        const first = next?.start();
-        this.segments = first ? parseSSML(first) : [];
-        if (this.segments.length === 0 && !first) break;
+        // the end of the section: on to the next non-empty one
+        let advanced = false;
+        for (let hops = 0; hops < 10; hops++) {
+          if (!(await this.nextSection())) break;
+          if (run !== this.run) return;
+          const next = await this.tts();
+          if (run !== this.run) return;
+          const first = next?.start();
+          this.segments = first ? parseSSML(first) : [];
+          if (this.segments.length > 0 || first) {
+            advanced = true;
+            break;
+          }
+        }
+        if (!advanced) break;
         continue;
       }
       const segment = this.segments.shift()!;

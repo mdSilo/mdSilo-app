@@ -113,7 +113,13 @@ function setup({ withInitDir = true } = {}) {
     ],
     get_parent_dir: ({ path }: Record<string, unknown>) =>
       dirOf(path as string),
-    file_exist: true,
+    file_exist: ({ filePath }: Record<string, unknown>) =>
+      !(filePath as string).endsWith(".md") ||
+      filePath === note.id ||
+      filePath === other.id ||
+      vi
+        .mocked(writeFile)
+        .mock.calls.some(([writtenPath]) => writtenPath === filePath),
     get_file_meta: ({ filePath }: Record<string, unknown>) =>
       makeFileMeta({
         file_path: filePath as string,
@@ -417,8 +423,14 @@ describe("Note", () => {
     await expect(callEditor("attachFile", "*")).resolves.toEqual([]);
   });
 
-  test("onSaveDiagram writes the decoded svg", async () => {
+  test("onSaveDiagram writes the decoded svg when path chosen and skips on cancel", async () => {
     setup();
+    vi.mocked(dialog.save).mockResolvedValueOnce(null);
+    await callEditor("onSaveDiagram", "<svg>&copy;</svg>", "mermaid");
+    expect(writeFile).not.toHaveBeenCalled();
+    vi.mocked(dialog.save).mockResolvedValueOnce(
+      "/root/mindmap/My-Note-mermaid.svg",
+    );
     await callEditor("onSaveDiagram", "<svg>&copy;</svg>", "mermaid");
     expect(writeFile).toHaveBeenCalledWith(
       "/root/mindmap/My-Note-mermaid.svg",

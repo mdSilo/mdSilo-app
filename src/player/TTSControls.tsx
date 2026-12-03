@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { TbSettings } from "react-icons/tb";
 import { useStore } from "@/state/store";
 import { speechOf, useEngines, voicesOf, type Voice } from "@/speech/speech";
@@ -58,6 +58,7 @@ function TTSControls() {
     };
   }, [engine?.id, engine]);
 
+  const seekSeq = useRef(0);
   const tts = () => readerAloud(view);
   const usable = engines.filter((e) => e.available);
   const shown = voicesOf(voices, lang);
@@ -90,17 +91,21 @@ function TTSControls() {
                 label: `${Math.round(fraction * 100)}%`,
                 title: t("Where in the book"),
                 onSeek: (value) => {
+                  const seq = ++seekSeq.current;
                   const playing = status === "playing";
                   if (playing) tts()?.pause();
                   void view.goToFraction(value).then(() => {
-                    if (playing) void tts()?.start();
+                    if (playing && seq === seekSeq.current) void tts()?.start();
                   });
                 },
               }
             : undefined
         }
         rate={settings.ttsRate}
-        onRate={(rate) => setReaderSettings({ ...settings, ttsRate: rate })}
+        onRate={(rate) => {
+          setReaderSettings({ ...settings, ttsRate: rate });
+          if (engine) speechOf(engine)?.setRate?.(rate);
+        }}
         onClose={() => stopTTS()}
       >
         {usable.length > 1 ? (

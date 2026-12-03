@@ -133,7 +133,18 @@ export async function tx<T>(
     t.onerror = () => reject(t.error);
     t.onabort = () => reject(t.error ?? new Error("Transaction aborted"));
   });
-  const result = await fn(t);
+  let result: T;
+  try {
+    result = await fn(t);
+  } catch (e) {
+    done.catch(() => undefined);
+    try {
+      t.abort();
+    } catch {
+      // transaction may have already finished or aborted
+    }
+    throw e;
+  }
   await done;
   return result;
 }

@@ -1,4 +1,4 @@
-import { useCallback, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useRef, type RefObject } from "react";
 import { create } from "zustand";
 import { store, useStore } from "@/state/store";
 import { useT } from "@/i18n";
@@ -54,6 +54,19 @@ export default function SplitHandle({ containerRef }: Props) {
   const onLeft = useStore((s) => s.besideOnLeft);
   const dragging = useRef(false);
   const frame = useRef(0);
+
+  useEffect(
+    () => () => {
+      cancelAnimationFrame(frame.current);
+      if (dragging.current) {
+        dragging.current = false;
+        document.body.style.cursor = "";
+        document.body.style.userSelect = "";
+        useDragged.setState({ percent: null });
+      }
+    },
+    [],
+  );
 
   // the width of the pane beside at a point of the window
   const percentAt = useCallback(

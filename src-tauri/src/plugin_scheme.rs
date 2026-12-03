@@ -29,9 +29,25 @@ fn has_net(id: &str) -> bool {
   NET.lock().is_ok_and(|net| net.contains(id))
 }
 
-/// The CSP of the files of a plugin. The iframe is sandboxed, its origin is
-/// opaque, so the scheme is named in place of 'self'. `connect-src` names it
-/// too, for `fetch('app.wasm')` and the like.
+/// The CSP of the files of a plugin, scoped to its own folder prefix.
+/// The iframe is sandboxed (opaque origin), so the plugin's URL prefix is
+/// named in place of 'self'.
+pub fn plugin_csp_for(id: &str, net: bool) -> String {
+  let own = format!("mdsplugin://localhost/{id}/ http://mdsplugin.localhost/{id}/");
+  let connect = if net {
+    format!("{own} https: wss:")
+  } else {
+    own.clone()
+  };
+  format!(
+    "default-src 'none'; script-src {own} 'unsafe-inline' 'wasm-unsafe-eval'; \
+     style-src {own} 'unsafe-inline'; img-src {own} data: blob:; font-src {own} data:; \
+     media-src {own} data: blob:; worker-src {own} blob:; connect-src {connect}; \
+     frame-src 'none'; form-action 'none'; base-uri 'none'"
+  )
+}
+
+#[allow(dead_code)]
 pub fn plugin_csp(net: bool) -> String {
   let own = "mdsplugin: http://mdsplugin.localhost";
   let connect = if net {
@@ -136,9 +152,19 @@ pub fn serve(base: &Path, uri_path: &str, net: bool) -> Response<Vec<u8>> {
     Some(_) => return status(StatusCode::NOT_FOUND),
     None => (path, false),
   };
+  // Never serve Obsidian plugin private settings (data.json) over the scheme
+  if path.eq_ignore_ascii_case("data.json") {
+    return status(StatusCode::NOT_FOUND);
+  }
+  let Ok(base_real) = base.canonicalize() else {
+    return status(StatusCode::NOT_FOUND);
+  };
   let Ok(root) = base.join(&id).canonicalize() else {
     return status(StatusCode::NOT_FOUND);
   };
+  if !root.starts_with(&base_real) {
+    return status(StatusCode::NOT_FOUND);
+  }
   let file = match root.join(&path).canonicalize() {
     Ok(file) if file.starts_with(&root) && file.is_file() => file,
     _ => return status(StatusCode::NOT_FOUND),
@@ -152,7 +178,7 @@ pub fn serve(base: &Path, uri_path: &str, net: bool) -> Response<Vec<u8>> {
   Response::builder()
     .header(header::CONTENT_TYPE, content_type(&path))
     .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-    .header(header::CONTENT_SECURITY_POLICY, plugin_csp(net))
+    .header(header::CONTENT_SECURITY_POLICY, plugin_csp_for(&id, net))
     .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
     // not kept: a plugin installed again is read anew, not from a cache
     // (no-cache leaves the webview a copy, which a custom scheme can't
@@ -237,7 +263,12 @@ mod tests {
       page.headers()[header::CONTENT_SECURITY_POLICY]
         .to_str()
         .unwrap()
-        .contains("connect-src mdsplugin:")
+        .contains("connect-src mdsplugin://localhost/csv/")
+    );
+    fs::write(base.join("csv/data.json"), "{\"apiKey\":\"secret\"}").unwrap();
+    assert_eq!(
+      serve(&base, "/csv/data.json", false).status(),
+      StatusCode::NOT_FOUND
     );
     assert_eq!(page.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
     assert_eq!(page.headers()[header::CACHE_CONTROL], "no-store");

@@ -108,13 +108,21 @@ impl Engine for WinRt {
     let reader =
       DataReader::CreateDataReader(&stream.GetInputStreamAt(0).map_err(error)?)
         .map_err(error)?;
-    reader
-      .LoadAsync(size)
-      .map_err(error)?
-      .join()
-      .map_err(error)?;
-    let mut bytes = vec![0u8; size as usize];
-    reader.ReadBytes(&mut bytes).map_err(error)?;
+    let mut bytes = Vec::with_capacity(size as usize);
+    while (bytes.len() as u32) < size {
+      let remaining = size - bytes.len() as u32;
+      let loaded = reader
+        .LoadAsync(remaining)
+        .map_err(error)?
+        .join()
+        .map_err(error)?;
+      if loaded == 0 {
+        break;
+      }
+      let start = bytes.len();
+      bytes.resize(start + loaded as usize, 0);
+      reader.ReadBytes(&mut bytes[start..]).map_err(error)?;
+    }
     Ok(Audio { bytes, ext: "wav" })
   }
 }

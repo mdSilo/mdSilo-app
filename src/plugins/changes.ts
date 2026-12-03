@@ -73,20 +73,23 @@ const isHidden = (path: string) =>
  */
 export function useWorkspaceChanged(host: { current: PluginHost | null }) {
   useEffect(() => {
-    let changed = new Set<string>();
+    let baseline: NoteMap | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const flush = () => {
       timer = undefined;
-      const dir = store.getState().initDir;
-      if (!dir || !changed.size) return;
-      const paths = [...changed].map((id) => toWorkspacePath(dir, id));
-      changed = new Set();
+      const before = baseline;
+      baseline = undefined;
+      const { initDir: dir, notes } = store.getState();
+      if (!dir || !before) return;
+      const ids = changedNotes(before, notes);
+      if (!ids.length) return;
+      const paths = ids.map((id) => toWorkspacePath(dir, id));
       host.current?.emit("notes.changed", { paths });
     };
     const unsubscribe = store.subscribe((state, prev) => {
       if (state.notes === prev.notes) return;
-      for (const id of changedNotes(prev.notes, state.notes)) changed.add(id);
-      if (changed.size && !timer) timer = setTimeout(flush, NOTES_DEBOUNCE_MS);
+      if (!baseline) baseline = prev.notes;
+      if (!timer) timer = setTimeout(flush, NOTES_DEBOUNCE_MS);
     });
     const unlisten = listenChanges(({ paths, event }) => {
       const dir = store.getState().initDir;

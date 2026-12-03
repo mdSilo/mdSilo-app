@@ -5,6 +5,7 @@ import { t } from "@/i18n";
 type Props = {
   children: ReactNode;
   fallback?: ReactNode;
+  resetKey?: string | number;
 };
 
 type State = {
@@ -21,12 +22,18 @@ export default class ErrorBoundary extends Component<Props, State> {
     return { hasError: true };
   }
 
+  componentDidUpdate(prevProps: Props) {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false });
+    }
+  }
+
   componentDidCatch(error: Error) {
     // sentry? TODO
-    setLog(
+    void setLog(
       t("Error"),
       `${error.name}: ${error.message}, ${error.cause}, ${error.stack}`,
-    );
+    ).catch(() => undefined);
   }
 
   render() {
@@ -35,8 +42,15 @@ export default class ErrorBoundary extends Component<Props, State> {
     if (this.state.hasError) {
       return (
         fallback ?? (
-          <div className="flex items-center justify-center flex-1 shrink-0 w-full h-full">
+          <div className="flex flex-col items-center justify-center flex-1 gap-3 shrink-0 w-full h-full p-4">
             <p>{t("An unexpected error occurred.")}</p>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={() => this.setState({ hasError: false })}
+            >
+              {t("Retry")}
+            </button>
           </div>
         )
       );

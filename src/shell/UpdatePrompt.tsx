@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { TbDownload, TbX } from "react-icons/tb";
-import { useStore } from "@/state/store";
+import { onStoreHydrated, store } from "@/state/store";
 import { openUrl } from "@/workspace/open";
 import { useT } from "@/i18n";
 import {
@@ -19,15 +19,18 @@ const CHECK_DELAY = 5000;
  */
 export default function UpdatePrompt() {
   const t = useT();
-  const checkOnStartup = useStore((state) => state.checkForUpdates);
   const { status, update, percent, error, dismissed } = useUpdater();
 
   useEffect(() => {
-    if (!checkOnStartup) return;
-    const timer = setTimeout(() => void checkForUpdate(), CHECK_DELAY);
-    return () => clearTimeout(timer);
-    // once per run: not again when the setting is turned on
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = onStoreHydrated(() => {
+      if (!store.getState().checkForUpdates) return;
+      timer = setTimeout(() => void checkForUpdate(), CHECK_DELAY);
+    });
+    return () => {
+      stop();
+      if (timer) clearTimeout(timer);
+    };
   }, []);
 
   // a failed check says nothing here (offline...); About shows it

@@ -138,7 +138,13 @@ export function chaptersOfHtml(
     );
     for (const el of elements) {
       for (const a of Array.from(el.querySelectorAll('a[href^="#"]'))) {
-        const id = decodeURIComponent(a.getAttribute("href")!.slice(1));
+        const raw = a.getAttribute("href")!.slice(1);
+        let id = raw;
+        try {
+          id = decodeURIComponent(raw);
+        } catch {
+          // keep malformed percent sequences as-is
+        }
         const at = idPath.get(id);
         if (at && at !== path) {
           a.setAttribute(
@@ -196,7 +202,7 @@ export function frontMatterOf(text: string): {
 } {
   const m = text.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/);
   if (!m) return { fields: {}, body: text };
-  const fields: Record<string, string> = {};
+  const fields: Record<string, string> = Object.create(null);
   for (const line of m[1].split(/\r?\n/)) {
     const kv = line.match(/^([\w-]+)\s*:\s*(.*)$/);
     if (kv)

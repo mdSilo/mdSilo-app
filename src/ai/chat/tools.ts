@@ -15,7 +15,12 @@ import { bookHref } from "@/reader/annotations/annotations";
 import type { TOCItem } from "@/reader/document";
 import type { ToolCall, ToolSpec } from "../protocol";
 import { markdownParagraphs, type Chunk } from "./context";
-import { isExcludedNote, isExcludedPath } from "./privacy";
+import {
+  excludedFolders,
+  isExcludedNote,
+  isExcludedPath,
+  saysNoAi,
+} from "./privacy";
 
 /**
  * The tools of the chat (docs/ai.md, "How context is used"): to look up more
@@ -285,6 +290,7 @@ export const plainSnippet = (html: string) =>
 /** Passages of the books with the words: the snippets of the index, by section. */
 async function searchBooks(query: string): Promise<Chunk[]> {
   const ws = store.getState().initDir;
+  const hasExcluded = excludedFolders().length > 0;
   const hits = (await indexSearch(query, "book")) ?? [];
   const paths = new Map<string, string | undefined>();
   const out: Chunk[] = [];
@@ -293,13 +299,13 @@ async function searchBooks(query: string): Promise<Chunk[]> {
     const m = /^book:([0-9a-f]{32})#(.+)$/i.exec(hit.id);
     if (!m || !hit.snippet) continue;
     const [, hash, cfi] = m;
-    // a book in a folder excluded: never read
+    // a book in a folder excluded: never read (fail closed if path cannot be resolved)
     if (ws && !paths.has(hash)) {
       const { findBookPath } = await import("@/reader/library/library");
       paths.set(hash, await findBookPath(ws, hash).catch(() => undefined));
     }
     const path = paths.get(hash);
-    if (path && isExcludedPath(path)) continue;
+    if (path ? isExcludedPath(path) : Boolean(ws && hasExcluded)) continue;
     const where = [hit.title, hit.label].filter(Boolean).join(" · ");
     out.push({
       text: `${where ? `${where}: ` : ""}${plainSnippet(hit.snippet)}`,
@@ -315,9 +321,9 @@ async function searchNotesAndBooks(
   scope: Extract<ToolScope, { kind: "notes" }>,
 ): Promise<Chunk[]> {
   const notes = await searchNotes(query, scope.dir);
-  return scope.books
-    ? [...notes.slice(0, HITS - BOOK_HITS), ...(await searchBooks(query))]
-    : notes;
+  if (!scope.books) return notes;
+  const books = await searchBooks(query);
+  return [...notes.slice(0, Math.max(0, HITS - books.length)), ...books];
 }
 
 // # the notes
@@ -362,8 +368,11 @@ async function searchNotesByWords(
   const inScope = notesIn(dir);
   const ids = new Set(inScope.map((n) => n.id));
   const hits = await indexSearch(query, "note");
-  // the notes found by the index; else the notes, read one by one
-  const candidates = hits
+  // the notes found by the index; else (or if empty on CJK/punctuation queries) scan notes in scope
+  const useIndex =
+    hits !== undefined &&
+    (hits.length > 0 || !/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af-]/.test(query));
+  const candidates = useIndex
     ? [...new Set(hits.map((h) => h.path))]
         .filter((p) => ids.has(p))
         .slice(0, 20)
@@ -429,9 +438,11 @@ export function usedTags(max = 50): string[] {
   const { notes } = store.getState();
   const index = indexOf(notes);
   const count = new Map<string, number>();
-  for (const note of notesIn())
+  for (const note of notesIn()) {
+    if (note.content && saysNoAi(note.content)) continue;
     for (const tag of index.tags(note.id))
       count.set(tag, (count.get(tag) ?? 0) + 1);
+  }
   return [...count.entries()]
     .sort((a, b) => b[1] - a[1])
     .slice(0, max)

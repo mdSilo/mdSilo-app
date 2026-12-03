@@ -97,16 +97,22 @@ const UNSUPPORTED_PAGE = `<div style="display: flex; align-items: center; justif
 
 export const makeComicBook = async ({ entries, loadBlob, getSize, getComment }, file) => {
     const cache = new Map()
+    const pending = new Map()
     const urls = new Map()
-    const load = async name => {
-        if (cache.has(name)) return cache.get(name)
-        const src = URL.createObjectURL(await loadBlob(name))
-        const body = await canShow(name, src) ? `<img src="${src}">` : UNSUPPORTED_PAGE
-        const page = URL.createObjectURL(
-            new Blob([`<!DOCTYPE html><html><head><meta charset="utf-8"></head><body style="margin: 0">${body}</body></html>`], { type: 'text/html' }))
-        urls.set(name, [src, page])
-        cache.set(name, page)
-        return page
+    const load = name => {
+        if (cache.has(name)) return Promise.resolve(cache.get(name))
+        if (pending.has(name)) return pending.get(name)
+        const task = (async () => {
+            const src = URL.createObjectURL(await loadBlob(name))
+            const body = await canShow(name, src) ? `<img src="${src}">` : UNSUPPORTED_PAGE
+            const page = URL.createObjectURL(
+                new Blob([`<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; base-uri 'none';"></head><body style="margin: 0">${body}</body></html>`], { type: 'text/html' }))
+            urls.set(name, [src, page])
+            cache.set(name, page)
+            return page
+        })().finally(() => pending.delete(name))
+        pending.set(name, task)
+        return task
     }
     const unload = name => {
         urls.get(name)?.forEach?.(url => URL.revokeObjectURL(url))
@@ -131,7 +137,10 @@ export const makeComicBook = async ({ entries, loadBlob, getSize, getComment }, 
     }
     const files = entries
         .map(entry => entry.filename)
-        .filter(name => exts.some(ext => name.endsWith(ext)))
+        .filter(name => {
+            const lower = name.toLowerCase()
+            return exts.some(ext => lower.endsWith(ext))
+        })
         .sort(comparePaths)
     if (!files.length) throw new Error('No supported image files in archive')
 
@@ -172,6 +181,9 @@ export const makeComicBook = async ({ entries, loadBlob, getSize, getComment }, 
     book.destroy = () => {
         for (const arr of urls.values())
             for (const url of arr) URL.revokeObjectURL(url)
+        urls.clear()
+        cache.clear()
+        pending.clear()
     }
     return book
 }

@@ -79,13 +79,19 @@ export function ciStringEqual(str1: string, str2: string) {
 // shorten a string but must include centre text
 export function shortenString(txt: string, centre: string, len = 128) {
   const txtLen = txt.length;
+  if (!centre) {
+    return txtLen <= len ? txt : txt.substring(0, len);
+  }
   if (txtLen <= len) {
     return txt.replaceAll(centre, `==${centre}==`);
   }
 
   const idx = txt.indexOf(centre);
+  if (idx < 0) {
+    return txt.substring(0, len);
+  }
   const cenLen = centre.length;
-  const step = Math.floor((len - cenLen) / 2);
+  const step = Math.floor(Math.max(0, len - cenLen) / 2);
   const span1 = idx - step;
   const span2 = idx + cenLen + step;
   const start = Math.max(span1 + Math.min(txtLen - span2, 0), 0);
@@ -126,11 +132,29 @@ export const isUrl = (str: string) => {
   return url.protocol === "http:" || url.protocol === "https:";
 };
 
-export const isSVG = (s: string) => /<\s*svg[^>]*>(.*?)<\/\s*svg>/g.test(s);
+export const isSVG = (s: string) =>
+  /<\s*svg[^>]*>[\s\S]*?<\/\s*svg>/i.test(s);
 
 export const getFavicon = (url: string) => {
-  const hostname = url ? new URL(url).hostname : "";
-  return "https://icons.duckduckgo.com/ip3/" + hostname + ".ico";
+  if (!url) return "https://icons.duckduckgo.com/ip3/.ico";
+  try {
+    const u = new URL(url);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return "";
+    const host = u.hostname.toLowerCase();
+    if (
+      !host ||
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host.endsWith(".local") ||
+      /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]$)/.test(
+        host,
+      )
+    )
+      return "";
+    return "https://icons.duckduckgo.com/ip3/" + encodeURIComponent(host) + ".ico";
+  } catch {
+    return "";
+  }
 };
 
 // generate id

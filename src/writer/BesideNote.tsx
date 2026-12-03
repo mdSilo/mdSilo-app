@@ -18,7 +18,7 @@ export default function BesideNote() {
   const noteId = useStore((s) => s.besideNoteId);
   const width = useBesideWidth();
   // mounted again when the note changed on disk, e.g. by a sync
-  const reloads = useNoteReloads((s) => s.seq);
+  const reloads = useNoteReloads((s) => s.allSeq + (s.byNote[noteId] ?? 0));
   const { state, dispatch } = useCurrentViewContext();
   // beside a book: it can be closed from here too, the reader's bar is hidden
   const inBook = state.view === "book";

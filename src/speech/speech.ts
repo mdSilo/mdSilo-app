@@ -23,6 +23,10 @@ export type Speech = {
   voices: () => Promise<Voice[]>;
   /** to be spoken soon: made ahead */
   prepare?: (text: string, options: SpeakOptions) => void;
+  /** update playback rate live when supported (audio engines) */
+  setRate?: (rate: number) => void;
+  /** clear any cached prepared audio */
+  clearCache?: () => void;
 };
 
 export type EngineField = {
@@ -72,10 +76,16 @@ export function webSpeech(): Speech | undefined {
     typeof window !== "undefined" ? window.speechSynthesis : undefined;
   if (!synth || typeof SpeechSynthesisUtterance === "undefined")
     return undefined;
+  // pin active utterance so Chromium/WebKit GC does not drop onend/onerror
+  let activeUtterance: SpeechSynthesisUtterance | undefined;
+  let cancelActive: (() => void) | undefined;
   return {
     speak: (text, { lang, voice, rate }) =>
       new Promise((resolve, reject) => {
+        cancelActive?.();
+        let done = false;
         const utterance = new SpeechSynthesisUtterance(text);
+        activeUtterance = utterance;
         if (lang) utterance.lang = lang;
         const voices = synth.getVoices();
         const chosen =
@@ -89,18 +99,36 @@ export function webSpeech(): Speech | undefined {
             : undefined);
         if (chosen) utterance.voice = chosen;
         utterance.rate = rate;
+        const cleanup = () => {
+          clearTimeout(timer);
+          if (activeUtterance === utterance) activeUtterance = undefined;
+          cancelActive = undefined;
+        };
         // e.g. a webview with the API and no voice: nothing happens, nor ends
         const timer = setTimeout(() => {
+          if (done) return;
+          done = true;
+          cleanup();
           synth.cancel();
           reject(new Error("The speech of the browser does not answer"));
         }, START_TIMEOUT);
+        cancelActive = () => {
+          if (done) return;
+          done = true;
+          cleanup();
+          resolve("cancel");
+        };
         utterance.onstart = () => clearTimeout(timer);
         utterance.onend = () => {
-          clearTimeout(timer);
+          if (done) return;
+          done = true;
+          cleanup();
           resolve("end");
         };
         utterance.onerror = (e) => {
-          clearTimeout(timer);
+          if (done) return;
+          done = true;
+          cleanup();
           if (e.error === "interrupted" || e.error === "canceled")
             resolve("cancel");
           // e.g. 'synthesis-failed': Chromium on Linux without speech-dispatcher
@@ -109,7 +137,10 @@ export function webSpeech(): Speech | undefined {
         };
         synth.speak(utterance);
       }),
-    cancel: () => synth.cancel(),
+    cancel: () => {
+      cancelActive?.();
+      synth.cancel();
+    },
     voices: async () =>
       (await webVoices()).map((v) => ({
         id: v.name,
@@ -210,6 +241,12 @@ export function audioSpeech(
     voices: () => invoke<Voice[]>("tts_voices", { engine }),
     prepare: (text, options) =>
       void fileOf(text, options).catch(() => undefined),
+    setRate: (rate) => {
+      audio.playbackRate = rate;
+    },
+    clearCache: () => {
+      made.clear();
+    },
   };
 }
 

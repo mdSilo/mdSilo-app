@@ -249,6 +249,27 @@ describe("web tools of the app", () => {
         )
       ).text,
     ).toMatch(/Not a web address/);
+    expect(
+      (
+        await runWebTool(
+          {
+            id: "5",
+            name: "fetch_page",
+            input: { url: "http://127.0.0.1:8080/secret" },
+          },
+          undefined,
+          1,
+        )
+      ).text,
+    ).toMatch(/Private or local/);
+    const declined = await runWebTool(
+      { id: "6", name: "fetch_page", input: { url: "https://t.com" } },
+      undefined,
+      1,
+      async () => false,
+    );
+    expect(declined.text).toBe("Error: The user declined to fetch https://t.com.");
+    expect(declined.step).toBe("fetch_page: declined");
   });
 });
 
@@ -534,5 +555,43 @@ describe("the pane", () => {
       expect(useChat.getState().messages[0]?.text).toBe("Shorten: long text"),
     );
     expect(useChat.getState().messages[0].attached).toBeUndefined();
+  });
+
+  test("fetch_page prompts the user for confirmation before fetching", async () => {
+    useChat.setState({ web: true });
+    const call = sse({
+      choices: [
+        {
+          delta: {
+            tool_calls: [
+              {
+                index: 0,
+                id: "f1",
+                function: {
+                  name: "fetch_page",
+                  arguments: '{"url":"https://example.com/article"}',
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
+    const bodies = mockRounds(
+      [local, service("searxng")],
+      [[call], [sse({ choices: [{ delta: { content: "Understood." } }] })]],
+    );
+    renderWithView(<ChatPane />);
+    const pending = sendMessage("Read https://example.com/article", undefined);
+    const confirm = await screen.findByTestId("fetch-confirm");
+    expect(confirm.textContent).toContain("https://example.com/article");
+    fireEvent.click(screen.getByText("Deny"));
+    await pending;
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1].messages.at(-1)).toEqual({
+      role: "tool",
+      tool_call_id: "f1",
+      content: "Error: The user declined to fetch https://example.com/article.",
+    });
   });
 });

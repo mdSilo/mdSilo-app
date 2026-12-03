@@ -1,6 +1,9 @@
 use crate::models::{Article, Channel, NewArticle, NewChannel};
 use crate::schema;
-use crate::storage::{create_mdsilo_dir, log_error};
+#[cfg(not(test))]
+use crate::storage::create_mdsilo_dir;
+use crate::storage::log_error;
+use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 use diesel::sqlite::SqliteConnection;
 use serde::{Deserialize, Serialize};
@@ -17,17 +20,40 @@ pub fn connection() -> MutexGuard<'static, SqliteConnection> {
 }
 
 pub fn establish_connection() -> SqliteConnection {
-  let data_path = create_mdsilo_dir().expect("Error on creating data dir");
-
-  let db_path = data_path.join("mdsilo.db");
+  #[cfg(test)]
+  let db_path = {
+    let dir =
+      std::env::temp_dir().join(format!("mdsilo-test-db-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("mdsilo.db")
+  };
+  #[cfg(not(test))]
+  let db_path = {
+    let data_path = create_mdsilo_dir().expect("Error on creating data dir");
+    data_path.join("mdsilo.db")
+  };
 
   let database_url = db_path
     .to_str()
     .expect("Error on converting db path to url");
 
-  SqliteConnection::establish(database_url)
+  let mut conn = SqliteConnection::establish(database_url)
     .map_err(|e| log_error(format!("Error on connecting to db: {:?}", e)))
-    .expect("Error on connecting to database")
+    .expect("Error on connecting to database");
+
+  #[cfg(test)]
+  {
+    use diesel_migrations::MigrationHarness;
+    let _ = conn.run_pending_migrations(crate::MIGRATIONS);
+  }
+
+  let _ = conn.batch_execute(
+    "PRAGMA journal_mode = WAL;
+     PRAGMA busy_timeout = 5000;
+     CREATE INDEX IF NOT EXISTS idx_articles_feed_read ON articles(feed_link, read_status);
+     CREATE INDEX IF NOT EXISTS idx_articles_star ON articles(star_status);",
+  );
+  conn
 }
 
 pub fn get_channels() -> Vec<Channel> {
@@ -43,82 +69,49 @@ pub fn get_channels() -> Vec<Channel> {
 pub fn add_channel(channel: NewChannel, articles: Vec<NewArticle>) -> usize {
   let mut guard = connection();
   let connection = &mut *guard;
-  // insert channel
-  let result = diesel::insert_or_ignore_into(schema::channels::dsl::channels)
-    .values(channel)
-    .execute(connection)
-    .map_err(|e| {
-      log_error(format!(
-        "db Error on [add_channels: insert channel]: {:?}",
-        e
-      ))
+  connection
+    .transaction::<usize, diesel::result::Error, _>(|conn| {
+      let result = diesel::insert_or_ignore_into(schema::channels::dsl::channels)
+        .values(channel)
+        .execute(conn)?;
+      if !articles.is_empty() {
+        diesel::insert_or_ignore_into(schema::articles::dsl::articles)
+          .values(articles)
+          .execute(conn)?;
+      }
+      Ok(result)
     })
-    .unwrap_or(0);
-
-  // println!("new channel result {:?}", result);
-
-  // TODO: check if add channel failed
-  // insert articles
-  diesel::insert_or_ignore_into(schema::articles::dsl::articles)
-    .values(articles)
-    .execute(connection)
-    .map_err(|e| {
-      log_error(format!(
-        "db Error on [add_channels: insert articles]: {:?}",
-        e
-      ))
-    })
-    .unwrap_or(0);
-
-  result
+    .map_err(|e| log_error(format!("db Error on [add_channel]: {:?}", e)))
+    .unwrap_or(0)
 }
 
 // per link
 pub fn delete_channel(link: String) -> usize {
   let mut guard = connection();
   let connection = &mut *guard;
-  // query channel if existing
-  let channel = schema::channels::dsl::channels
-    .filter(schema::channels::link.eq(&link))
-    .load::<Channel>(connection)
-    .map_err(|e| {
-      log_error(format!(
-        "db Error on [delete_channel: query channel, {}]: {:?}",
-        link, e
-      ))
+  connection
+    .transaction::<usize, diesel::result::Error, _>(|conn| {
+      let channel = schema::channels::dsl::channels
+        .filter(schema::channels::link.eq(&link))
+        .load::<Channel>(conn)?;
+      if channel.len() == 1 {
+        let result = diesel::delete(
+          schema::channels::dsl::channels
+            .filter(schema::channels::link.eq(&link)),
+        )
+        .execute(conn)?;
+        diesel::delete(
+          schema::articles::dsl::articles
+            .filter(schema::articles::feed_link.eq(&link)),
+        )
+        .execute(conn)?;
+        Ok(result)
+      } else {
+        Ok(0)
+      }
     })
-    .unwrap_or_else(|_| vec![]);
-
-  // del channel and it's articles
-  if channel.len() == 1 {
-    let result = diesel::delete(
-      schema::channels::dsl::channels.filter(schema::channels::link.eq(&link)),
-    )
-    .execute(connection)
-    .map_err(|e| {
-      log_error(format!(
-        "db Error on [delete_channel: del channel]: {:?}",
-        e
-      ))
-    })
-    .unwrap_or(0);
-
-    diesel::delete(
-      schema::articles::dsl::articles.filter(schema::articles::feed_link.eq(&link)),
-    )
-    .execute(connection)
-    .map_err(|e| {
-      log_error(format!(
-        "db Error on [delete_channel: del articles]: {:?}",
-        e
-      ))
-    })
-    .unwrap_or(0);
-
-    result
-  } else {
-    0
-  }
+    .map_err(|e| log_error(format!("db Error on [delete_channel, {}]: {:?}", link, e)))
+    .unwrap_or(0)
 }
 
 pub fn get_channel_by_link(link: String) -> Option<Channel> {
@@ -254,28 +247,32 @@ pub fn update_article_star_status(url: String, status: i32) -> usize {
 /// Insert the articles (kept if there) and star them all, whatever channel:
 /// starred elsewhere, synced. The number of articles starred.
 pub fn add_starred_articles(articles: Vec<NewArticle>) -> usize {
+  if articles.is_empty() {
+    return 0;
+  }
   let mut guard = connection();
   let connection = &mut *guard;
   let urls: Vec<String> = articles.iter().map(|a| a.url.clone()).collect();
-  diesel::insert_or_ignore_into(schema::articles::dsl::articles)
-    .values(articles)
-    .execute(connection)
-    .map_err(|e| {
-      log_error(format!(
-        "db Error on [add_starred_articles: insert]: {:?}",
-        e
-      ))
+  connection
+    .transaction::<usize, diesel::result::Error, _>(|conn| {
+      for chunk in articles.chunks(400) {
+        diesel::insert_or_ignore_into(schema::articles::dsl::articles)
+          .values(chunk)
+          .execute(conn)?;
+      }
+      let mut updated = 0usize;
+      for chunk in urls.chunks(400) {
+        updated += diesel::update(
+          schema::articles::dsl::articles
+            .filter(schema::articles::url.eq_any(chunk)),
+        )
+        .set(schema::articles::star_status.eq(1))
+        .execute(conn)?;
+      }
+      Ok(updated)
     })
-    .unwrap_or(0);
-  diesel::update(
-    schema::articles::dsl::articles.filter(schema::articles::url.eq_any(&urls)),
-  )
-  .set(schema::articles::star_status.eq(1))
-  .execute(connection)
-  .map_err(|e| {
-    log_error(format!("db Error on [add_starred_articles: star]: {:?}", e))
-  })
-  .unwrap_or(0)
+    .map_err(|e| log_error(format!("db Error on [add_starred_articles]: {:?}", e)))
+    .unwrap_or(0)
 }
 
 #[derive(Debug, Serialize, Deserialize)]

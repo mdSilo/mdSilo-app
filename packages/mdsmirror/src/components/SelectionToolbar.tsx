@@ -145,6 +145,7 @@ export default class SelectionToolbar extends React.Component<
   { openMenu: OpenMenu; running: boolean }
 > {
   isActive = false;
+  mounted = true;
   menuRef = React.createRef<HTMLDivElement>();
   // running: an action on the text, maybe with its answer in a dialog of the
   // app, which the toolbar (above all) would cover
@@ -168,6 +169,7 @@ export default class SelectionToolbar extends React.Component<
   }
 
   componentWillUnmount(): void {
+    this.mounted = false;
     window.removeEventListener("mouseup", this.handleClickOutside);
   }
 
@@ -258,7 +260,7 @@ export default class SelectionToolbar extends React.Component<
   handleCreateIssue = async (text: string) => {
     const { view, onCreateIssue } = this.props;
     const issue = await onCreateIssue?.(text);
-    if (!issue) return;
+    if (!issue || !this.mounted || view.isDestroyed) return;
     // the link right after the text, where it is now
     const { state, dispatch } = view;
     const at = Math.min(state.selection.to, state.doc.content.size);
@@ -294,9 +296,9 @@ export default class SelectionToolbar extends React.Component<
       );
       return;
     } finally {
-      this.setState({ running: false });
+      if (this.mounted) this.setState({ running: false });
     }
-    if (!result) return;
+    if (!result || !this.mounted || view.isDestroyed) return;
     const { state, dispatch } = view;
     const { from, to } = state.selection;
     // the text selected changed meanwhile: nothing to replace
@@ -363,6 +365,8 @@ export default class SelectionToolbar extends React.Component<
 
     const isCodeSelection =
       isNodeActive(state.schema.nodes.code_block)(state) ||
+      (!!state.schema.nodes.code_fence &&
+        isNodeActive(state.schema.nodes.code_fence)(state)) ||
       (!!state.schema.nodes.comment &&
         isNodeActive(state.schema.nodes.comment)(state));
     // toolbar is disabled in code blocks and comments, no bold / italic etc

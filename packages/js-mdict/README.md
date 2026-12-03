@@ -1,4 +1,19 @@
-# js-mdict
+# js-mdict (mdSilo browser fork)
+
+> **Note:** This workspace package is a browser/Blob fork of upstream `js-mdict` tailored for mdSilo (no Node.js `fs` or CLI dependency).
+>
+> Use the async `Blob`-based constructors:
+> ```ts
+> import { MDX, MDD } from "js-mdict";
+>
+> const mdx = await MDX.create(mdxBlob); // supports { lazy: true }
+> const entry = await mdx.lookup("ask");
+>
+> const mdd = await MDD.create(mddBlob);
+> const resource = await mdd.locate("Logo.jpg");
+> ```
+
+---
 
 [![npm version](https://badge.fury.io/js/js-mdict.svg)](https://badge.fury.io/js/js-mdict)
 [![GitHub issues](https://img.shields.io/github/issues/terasum/js-mdict.svg)](https://github.com/terasum/js-mdict/issues)

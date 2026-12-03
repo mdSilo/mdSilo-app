@@ -30,11 +30,14 @@ export async function syncBeforeExit(
     (resolve) => (timer = setTimeout(resolve, timeout)),
   );
   const sync = (async () => {
-    await runningSync();
+    await runningSync(ws);
     await syncIfSetUp(ws);
   })();
-  await Promise.race([sync, late]);
-  clearTimeout(timer);
+  try {
+    await Promise.race([sync, late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

@@ -89,7 +89,7 @@ const App = () => {
       {
         hotkey: "mod+s",
         callback: () => {
-          /* TODO: for saving */
+          void flushAll().catch((e) => console.error("Failed to save:", e));
         },
       },
       {

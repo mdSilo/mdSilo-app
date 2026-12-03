@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import type { PublishOptions } from "mdsilo-publish";
-import { useStore } from "@/state/store";
+import { NoteMap, useStore } from "@/state/store";
 import { BaseModal } from "@/ui/BaseModal";
 import { Spinner, Toggle } from "@/ui/ui";
 import { checkFileIsMd } from "@/workspace/process";
@@ -63,7 +63,7 @@ export default function PublishModal() {
   const t = useT();
   const isOpen = usePublishUi((s) => s.isOpen);
   const ws = useStore((state) => state.initDir);
-  const notes = useStore((state) => state.notes);
+  const notes = useStore((state) => (isOpen ? state.notes : NoteMap.EMPTY));
   const [options, setOptions] = useState<PublishOptions>();
   const [canPush, setCanPush] = useState(false);
   const [busy, setBusy] = useState<"export" | "publish">();
@@ -76,13 +76,23 @@ export default function PublishModal() {
 
   useEffect(() => {
     if (!isOpen || !ws) return;
+    let live = true;
     setResult(undefined);
     setError(undefined);
-    void readPublishOptions(ws).then(setOptions);
+    void readPublishOptions(ws).then((o) => {
+      if (live) setOptions(o);
+    });
     void useIssueStore.getState().load(ws);
     void syncInfo(ws)
-      .then((info) => setCanPush(Boolean(info.isRepo && info.remoteUrl)))
-      .catch(() => setCanPush(false));
+      .then((info) => {
+        if (live) setCanPush(Boolean(info.isRepo && info.remoteUrl));
+      })
+      .catch(() => {
+        if (live) setCanPush(false);
+      });
+    return () => {
+      live = false;
+    };
   }, [isOpen, ws]);
 
   const folders = useMemo(
@@ -118,7 +128,8 @@ export default function PublishModal() {
     options?.folders.some((f) => folder === f || folder.startsWith(`${f}/`)) ??
     false;
   const run = async (kind: "export" | "publish") => {
-    if (!options) return;
+    if (!options || busy) return;
+    setBusy(kind);
     setError(undefined);
     setResult(undefined);
     try {
@@ -128,10 +139,8 @@ export default function PublishModal() {
           title: t("Export the site to"),
         });
         if (typeof target !== "string") return;
-        setBusy(kind);
         setResult({ ...(await buildSiteTo(ws, options, target)), target });
       } else {
-        setBusy(kind);
         setResult(await publishSite(ws, options));
       }
     } catch (e) {

@@ -57,8 +57,15 @@ export function platformsOf(signed, urlOf) {
   const universal = [];
   for (const { name, signature } of signed) {
     const found = ASSETS.find(([pattern]) => pattern.test(name));
-    if (!found) continue;
+    if (!found) {
+      console.error(`warning: ignoring unmatched signed asset: ${name}`);
+      continue;
+    }
     const [, os, arch, installer] = found;
+    const key = `${os}-${arch}-${installer}`;
+    if (platforms[key]) {
+      throw new Error(`duplicate platform asset for ${key}: ${name}`);
+    }
     const entry = { signature, url: urlOf(name) };
     put(os, arch, installer, entry);
     if (arch === "universal") universal.push(entry);
@@ -81,13 +88,28 @@ function main([dir, repo, tag, version, notes = ""]) {
     );
     process.exit(2);
   }
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) {
+    console.error(`invalid repo: ${repo}`);
+    process.exit(2);
+  }
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
+    console.error(`not a directory: ${dir}`);
+    process.exit(2);
+  }
   const signed = fs
     .readdirSync(dir)
     .filter((file) => file.endsWith(".sig"))
-    .map((file) => ({
-      name: file.slice(0, -".sig".length),
-      signature: fs.readFileSync(path.join(dir, file), "utf8").trim(),
-    }));
+    .sort((a, b) => a.localeCompare(b))
+    .map((file) => {
+      const signature = fs.readFileSync(path.join(dir, file), "utf8").trim();
+      if (!signature || !/^[A-Za-z0-9+/=\r\n]+$/.test(signature)) {
+        throw new Error(`invalid signature in ${file}`);
+      }
+      return {
+        name: file.slice(0, -".sig".length),
+        signature,
+      };
+    });
   const platforms = platformsOf(
     signed,
     (name) =>

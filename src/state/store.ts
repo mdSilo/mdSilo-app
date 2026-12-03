@@ -44,6 +44,8 @@ const immer =
 const lastSaved: Record<string, string> = {};
 // storage keys being read (hydration): no write meanwhile, see setItem
 const reading: Record<string, number> = {};
+// serialize writes per key so rapid updates never commit out of order
+const writeQueues: Record<string, Promise<void>> = {};
 
 // storage in LOCAL_DATA_DIR, saved as a JSON string (same format as before)
 const storage: PersistStorage<PersistedState> = {
@@ -82,12 +84,22 @@ const storage: PersistStorage<PersistedState> = {
     const serialized = serializePersisted(value);
     if (lastSaved[name] === serialized) return;
     lastSaved[name] = serialized;
-    try {
-      await Storage.set(name, serialized);
-    } catch (e) {
-      delete lastSaved[name];
-      throw e;
-    }
+    const write = async () => {
+      if (lastSaved[name] !== serialized) return;
+      try {
+        await Storage.set(name, serialized);
+      } catch (e) {
+        if (lastSaved[name] === serialized) delete lastSaved[name];
+        throw e;
+      }
+    };
+    const prev = writeQueues[name];
+    const next = prev ? prev.catch(() => undefined).then(write) : write();
+    const settled = next.finally(() => {
+      if (writeQueues[name] === settled) delete writeQueues[name];
+    });
+    writeQueues[name] = settled;
+    await next;
   },
   removeItem: async (name: string): Promise<void> => {
     delete lastSaved[name];
@@ -326,6 +338,18 @@ export const store = createStore<Store>()(
           for (const dir of Object.keys(state.noteTree)) {
             if (dir === noteId || dir.startsWith(prefix))
               delete state.noteTree[dir];
+          }
+          for (const id of Object.keys(state.currentNote)) {
+            if (id === noteId || id.startsWith(prefix))
+              delete state.currentNote[id];
+          }
+          if (
+            state.besideNoteId &&
+            (state.besideNoteId === noteId ||
+              state.besideNoteId.startsWith(prefix))
+          ) {
+            state.besideNoteId = "";
+            state.notePane = "main";
           }
         });
       },

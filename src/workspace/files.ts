@@ -21,19 +21,15 @@ class FileAPI {
    * @returns {Promise<any>}
    */
   readFile(): Promise<string> {
-    return new Promise((resolve, reject) => {
-      if (typeof this.fileName === "string") {
-        if (hasFs) {
-          invoke<string>("read_file", { filePath: this.fileName }).then(
-            (fileContent: string) => resolve(fileContent),
-          );
-        } else {
-          reject("Read file is not supported without a file system backend");
-        }
-      } else {
-        reject("File name is not a string");
-      }
-    });
+    if (typeof this.fileName !== "string") {
+      return Promise.reject("File name is not a string");
+    }
+    if (!hasFs) {
+      return Promise.reject(
+        "Read file is not supported without a file system backend",
+      );
+    }
+    return invoke<string>("read_file", { filePath: this.fileName });
   }
 
   /**
@@ -78,11 +74,7 @@ class FileAPI {
    * @returns {Promise<boolean>}
    */
   async isFile(): Promise<boolean> {
-    return new Promise((resolve) => {
-      invoke<boolean>("is_file", { path: this.fileName }).then(
-        (result: boolean) => resolve(result),
-      );
-    });
+    return await invoke<boolean>("is_file", { path: this.fileName });
   }
 
   /**

@@ -156,9 +156,11 @@ export function parseAnnotations(markdown: string): AnnotationsDoc {
     let start = 0;
     while (start < lines.length && !lines[start].trim()) start++;
     const quoted: string[] = [];
-    while (start < lines.length && lines[start].startsWith(">")) {
-      quoted.push(lines[start]);
-      start++;
+    if (current.data.type !== "bookmark") {
+      while (start < lines.length && lines[start].startsWith(">")) {
+        quoted.push(lines[start]);
+        start++;
+      }
     }
     const text = unquote(quoted);
     const note = lines.slice(start).join("\n").trim();

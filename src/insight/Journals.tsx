@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import MsEditor from "mdsmirror";
 import { EDITOR_THEME } from "@/lib/themes";
 import { useCurrentViewContext } from "@/state/useCurrentView";
@@ -8,25 +9,31 @@ import FindOrCreateInput from "@/writer/NoteNewInput";
 import { dateCompare, regDateStr, strToDate } from "@/lib/helper";
 import { openFilePath } from "@/workspace/open";
 import { useNoteContent } from "@/lib/contentCache";
+import useLoadNotes from "@/lib/hooks/useLoadNotes";
 
 export default function Journals() {
+  useLoadNotes();
   const initDir = useStore((state) => state.initDir);
   const notes = useStore((state) => state.notes);
-  const notesArr = notes.values();
-  const dailyNotes = notesArr.filter((n) => regDateStr.test(n.title));
-  dailyNotes.sort((n1, n2) =>
-    dateCompare(strToDate(n2.title), strToDate(n1.title)),
-  );
+  const dailyNotes = useMemo(() => {
+    const list = notes
+      .values()
+      .filter((n) => !n.is_dir && regDateStr.test(n.title));
+    list.sort((n1, n2) =>
+      dateCompare(strToDate(n2.title), strToDate(n1.title)),
+    );
+    return list;
+  }, [notes]);
 
   return (
     <ErrorBoundary>
-      <div className="flex flex-1 flex-col shrink-0 md:shrink p-6 w-full mx-auto md:w-128 lg:w-160 xl:w-192 bg-base-100 overlfow-y-auto">
+      <div className="flex flex-1 flex-col shrink-0 md:shrink p-6 w-full mx-auto md:w-128 lg:w-160 xl:w-192 bg-base-100 overflow-y-auto">
         <div className="flex justify-center my-6">
           {initDir ? (
             <FindOrCreateInput className="w-full bg-base-200 rounded-sm shadow-popover" />
           ) : null}
         </div>
-        <div className="overlfow-y-auto">
+        <div className="overflow-y-auto">
           {dailyNotes.map((n) => (
             <NoteItem key={n.id} note={n} />
           ))}
@@ -50,7 +57,7 @@ function NoteItem(props: NoteItemProps) {
   const content = useNoteContent(note);
 
   return (
-    <div className="flex flex-col w-full mx-auto overlfow-y-auto">
+    <div className="flex flex-col w-full mx-auto overflow-y-auto">
       <button
         onClick={async () => {
           await openFilePath(note.id, true);
@@ -66,6 +73,7 @@ function NoteItem(props: NoteItemProps) {
         <MsEditor
           key={note.id}
           value={content}
+          readOnly={true}
           dark={darkMode}
           theme={EDITOR_THEME}
           dir={isRTL ? "rtl" : "ltr"}

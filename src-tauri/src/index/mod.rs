@@ -97,15 +97,14 @@ impl WorkspaceIndex {
   ) -> Result<Self, String> {
     let db = IndexDb::open(&local.join("index.db"))?;
     let search_dir = local.join("search");
-    let fresh = !search_dir.join("VERSION").is_file();
-    let search = match SearchIndex::open(&search_dir) {
-      Ok(search) => Some(search),
+    let (search, rebuilt) = match SearchIndex::open_with_status(&search_dir) {
+      Ok((search, rebuilt)) => (Some(search), rebuilt),
       Err(e) => {
         log_error(format!(
           "Error on [index: open search {}]: {e}",
           search_dir.display()
         ));
-        None
+        (None, false)
       }
     };
     let mut index = Self {
@@ -115,8 +114,8 @@ impl WorkspaceIndex {
       search,
       renames: Vec::new(),
     };
-    if fresh {
-      // a new search index: the notes and books in it again
+    if rebuilt {
+      // a newly created or rebuilt search index: re-index all notes and books
       index.db.clear_books()?;
       let all: Vec<String> = index.db.all().into_iter().map(|r| r.path).collect();
       index.db.delete(&all)?;
@@ -168,10 +167,16 @@ impl WorkspaceIndex {
   }
 
   /// The row of an entry, its note parsed (and searchable) if it is one.
-  fn row_of(&mut self, entry: &FsEntry, rel: String) -> Row {
+  /// Returns `None` on transient I/O errors reading a text note so empty content
+  /// is never permanently cached alongside the file's real `(size, modified)`.
+  fn row_of(&mut self, entry: &FsEntry, rel: String) -> Option<Row> {
     let mut parsed = String::new();
     if !entry.is_dir && is_text_note(&entry.path) {
-      let content = self.fs.read_to_string(&entry.path).unwrap_or_default();
+      let content = match self.fs.read_to_string(&entry.path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => String::new(),
+        Err(_) => return None,
+      };
       parsed = serde_json::to_string(&parse::parse(&content)).unwrap_or_default();
       if let Some(search) = self.search.as_mut() {
         let title = entry
@@ -191,14 +196,14 @@ impl WorkspaceIndex {
         }
       }
     }
-    Row {
+    Some(Row {
       path: rel,
       is_dir: entry.is_dir as i32,
       size: entry.size as i64,
       modified: entry.modified as i64,
       created: entry.created as i64,
       parsed,
-    }
+    })
   }
 
   fn commit(&mut self) {
@@ -230,8 +235,10 @@ impl WorkspaceIndex {
           && r.size == entry.size as i64
           && r.modified == entry.modified as i64
       });
-      if !same {
-        changed.push(self.row_of(&entry, rel));
+      if !same
+        && let Some(row) = self.row_of(&entry, rel)
+      {
+        changed.push(row);
       }
     }
     let gone: Vec<String> = rows
@@ -266,23 +273,43 @@ impl WorkspaceIndex {
   }
 
   /// Update the index for the paths changed: added, changed or removed; a dir
-  /// added with what it has.
+  /// added with its new/changed children.
   pub fn update(&mut self, paths: &[PathBuf]) -> Result<IndexDelta, String> {
     let mut delta = IndexDelta::default();
     let mut rows = Vec::new();
     let mut gone = Vec::new();
+    let mut existing: Option<HashMap<String, Row>> = None;
     for path in paths {
       let Some(rel) = self.rel(path) else { continue };
       match self.fs.stat(path) {
         Some(entry) => {
           if entry.is_dir {
+            let known = existing.get_or_insert_with(|| {
+              self
+                .db
+                .all()
+                .into_iter()
+                .map(|r| (r.path.clone(), r))
+                .collect()
+            });
             for child in self.fs.walk(path) {
               if let Some(child_rel) = self.rel(&child.path) {
-                rows.push(self.row_of(&child, child_rel));
+                let same = known.get(&child_rel).is_some_and(|r| {
+                  (r.is_dir != 0) == child.is_dir
+                    && r.size == child.size as i64
+                    && r.modified == child.modified as i64
+                });
+                if !same
+                  && let Some(row) = self.row_of(&child, child_rel)
+                {
+                  rows.push(row);
+                }
               }
             }
           }
-          rows.push(self.row_of(&entry, rel));
+          if let Some(row) = self.row_of(&entry, rel) {
+            rows.push(row);
+          }
         }
         None => {
           // the dir removed: its notes too
@@ -441,21 +468,59 @@ fn with_index<T>(
 }
 
 /// The paths as the index has them (its root canonical): e.g. /private/var
-/// for /var on macOS. A path removed has no canonical form: its dir has.
-fn canonical(paths: &[PathBuf]) -> Vec<PathBuf> {
-  paths
-    .iter()
-    .map(|p| {
-      match (
-        p.parent().and_then(|d| std::fs::canonicalize(d).ok()),
-        p.file_name(),
-      ) {
-        (Some(dir), Some(name)) => dir.join(name),
-        _ => p.clone(),
+/// for /var on macOS. Walk up ancestors when a file or parent dir was removed.
+fn canonical_one(p: &Path) -> PathBuf {
+  if let Ok(real) = std::fs::canonicalize(p) {
+    return real;
+  }
+  let mut cur = p;
+  let mut tail = Vec::new();
+  while let (Some(parent), Some(name)) = (cur.parent(), cur.file_name()) {
+    tail.push(name.to_os_string());
+    if let Ok(real_parent) = std::fs::canonicalize(parent) {
+      let mut out = real_parent;
+      for part in tail.into_iter().rev() {
+        out.push(part);
       }
-    })
-    .collect()
+      return out;
+    }
+    cur = parent;
+  }
+  p.to_path_buf()
 }
+
+fn canonical(paths: &[PathBuf]) -> Vec<PathBuf> {
+  paths.iter().map(|p| canonical_one(p)).collect()
+}
+
+/// Background debouncer for watcher events so the notify thread never blocks
+/// on Tantivy commit/reload and bursts collapse into a single commit.
+static CHANGE_TX: std::sync::LazyLock<std::sync::mpsc::Sender<Vec<PathBuf>>> =
+  std::sync::LazyLock::new(|| {
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<PathBuf>>();
+    std::thread::spawn(move || {
+      let quiet = std::time::Duration::from_millis(150);
+      while let Ok(first) = rx.recv() {
+        let mut batch: Vec<PathBuf> = first;
+        let mut seen: HashSet<PathBuf> = batch.iter().cloned().collect();
+        while let Ok(more) = rx.recv_timeout(quiet) {
+          for p in more {
+            if seen.insert(p.clone()) {
+              batch.push(p);
+            }
+          }
+        }
+        let paths = canonical(&batch);
+        let mut guard = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(index) = guard.as_mut()
+          && let Err(e) = index.update(&paths)
+        {
+          log_error(format!("Error on [index: update on changes]: {e}"));
+        }
+      }
+    });
+    tx
+  });
 
 /// Changes seen by the watcher (files.rs): the index follows them, the
 /// changes the app made too. The paths out of the workspace are ignored.
@@ -463,13 +528,7 @@ pub fn on_changes(paths: &[PathBuf]) {
   if paths.is_empty() {
     return;
   }
-  let paths = canonical(paths);
-  let mut guard = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
-  if let Some(index) = guard.as_mut()
-    && let Err(e) = index.update(&paths)
-  {
-    log_error(format!("Error on [index: update on changes]: {e}"));
-  }
+  let _ = CHANGE_TX.send(paths.to_vec());
 }
 
 fn open_index(dir: &str) -> Result<Vec<IndexedNote>, String> {
@@ -486,7 +545,14 @@ fn open_index(dir: &str) -> Result<Vec<IndexedNote>, String> {
 
 /// Open the index of a workspace, up to date: all its notes without content.
 #[tauri::command]
-pub async fn index_open(dir: String) -> Result<Vec<IndexedNote>, String> {
+pub async fn index_open(
+  app: tauri::AppHandle,
+  dir: String,
+) -> Result<Vec<IndexedNote>, String> {
+  use tauri::Manager;
+  let _ = app
+    .asset_protocol_scope()
+    .allow_directory(Path::new(&dir), true);
   tauri::async_runtime::spawn_blocking(move || open_index(&dir))
     .await
     .map_err(|e| e.to_string())?

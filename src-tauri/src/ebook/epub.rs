@@ -75,13 +75,17 @@ impl<R: Read + Seek> Zip<R> {
   }
 
   pub fn bytes(&mut self, name: &str) -> Option<Vec<u8>> {
+    const MAX_ENTRY_BYTES: u64 = 64 << 20;
     let i = self.index_of(name)?;
-    let mut file = self.archive.by_index(i).ok()?;
+    let file = self.archive.by_index(i).ok()?;
     if file.is_dir() {
       return None;
     }
     let mut out = Vec::new();
-    file.read_to_end(&mut out).ok()?;
+    file.take(MAX_ENTRY_BYTES + 1).read_to_end(&mut out).ok()?;
+    if out.len() as u64 > MAX_ENTRY_BYTES {
+      return None;
+    }
     Some(out)
   }
 

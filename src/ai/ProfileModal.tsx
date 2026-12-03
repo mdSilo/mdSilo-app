@@ -26,12 +26,18 @@ export default function ProfileModal() {
 
   useEffect(() => {
     if (!open) return;
+    let live = true;
     setProposed(null);
     setMessage("");
     void readProfile().then((p) => {
+      if (!live) return;
       setText(p);
       setSaved(p);
     });
+    return () => {
+      live = false;
+      controller.current?.abort();
+    };
   }, [open]);
 
   const close = () => {

@@ -3,7 +3,7 @@
 
 use std::path::Path;
 use tantivy::collector::TopDocs;
-use tantivy::query::QueryParser;
+use tantivy::query::{BooleanQuery, Occur, Query, QueryParser, TermQuery};
 use tantivy::schema::{
   Field, IndexRecordOption, STORED, STRING, Schema, TextFieldIndexing, TextOptions,
   Value,
@@ -88,7 +88,13 @@ fn analyzer() -> TextAnalyzer {
 
 impl SearchIndex {
   /// Open the index in the dir, made anew if of another version or broken.
+  #[allow(dead_code)]
   pub fn open(dir: &Path) -> Result<Self, String> {
+    Self::open_with_status(dir).map(|(index, _)| index)
+  }
+
+  /// Same as `open`, also returning whether the search index was created/rebuilt.
+  pub fn open_with_status(dir: &Path) -> Result<(Self, bool), String> {
     let version_file = dir.join("VERSION");
     let same = std::fs::read_to_string(&version_file)
       .is_ok_and(|v| v.trim() == SCHEMA_VERSION);
@@ -100,13 +106,13 @@ impl SearchIndex {
         schema.clone(),
       )
     };
-    let index = match (same, open()) {
-      (true, Ok(index)) => index,
+    let (index, rebuilt) = match (same, open()) {
+      (true, Ok(index)) => (index, false),
       _ => {
         let _ = std::fs::remove_dir_all(dir);
         let index = open().map_err(|e| e.to_string())?;
         std::fs::write(&version_file, SCHEMA_VERSION).map_err(|e| e.to_string())?;
-        index
+        (index, true)
       }
     };
     index.tokenizers().register(TOKENIZER, analyzer());
@@ -116,13 +122,16 @@ impl SearchIndex {
       .try_into()
       .map_err(|e: tantivy::TantivyError| e.to_string())?;
     let writer = index.writer(WRITER_HEAP).map_err(|e| e.to_string())?;
-    Ok(Self {
-      index,
-      reader,
-      writer,
-      fields,
-      dirty: false,
-    })
+    Ok((
+      Self {
+        index,
+        reader,
+        writer,
+        fields,
+        dirty: false,
+      },
+      rebuilt,
+    ))
   }
 
   /// Index the document, replacing the one of its id.
@@ -145,8 +154,33 @@ impl SearchIndex {
   }
 
   /// Delete the documents whose id starts with the prefix, e.g. of a book.
+  /// Scans the STRING inverted index term dictionary directly (O(matches), no
+  /// doc-store decompression).
   pub fn delete_prefix(&mut self, prefix: &str) -> Result<(), String> {
-    for id in self.ids()?.into_iter().filter(|id| id.starts_with(prefix)) {
+    let searcher = self.reader.searcher();
+    let mut matched = Vec::new();
+    let prefix_bytes = prefix.as_bytes();
+    for segment in searcher.segment_readers() {
+      let inv = segment
+        .inverted_index(self.fields.id)
+        .map_err(|e| e.to_string())?;
+      let mut stream = inv
+        .terms()
+        .range()
+        .ge(prefix_bytes)
+        .into_stream()
+        .map_err(|e| e.to_string())?;
+      while stream.advance() {
+        let term = stream.key();
+        if !term.starts_with(prefix_bytes) {
+          break;
+        }
+        if let Ok(id) = std::str::from_utf8(term) {
+          matched.push(id.to_string());
+        }
+      }
+    }
+    for id in matched {
       self.delete(&id);
     }
     Ok(())
@@ -164,6 +198,7 @@ impl SearchIndex {
   }
 
   /// The ids of all the documents.
+  #[allow(dead_code)]
   pub fn ids(&self) -> Result<Vec<String>, String> {
     let searcher = self.reader.searcher();
     let mut ids = Vec::new();
@@ -187,6 +222,10 @@ impl SearchIndex {
     kind: Option<&str>,
     limit: usize,
   ) -> Result<Vec<Hit>, String> {
+    if limit == 0 {
+      return Ok(Vec::new());
+    }
+    let limit = limit.min(1000);
     let f = self.fields;
     let mut parser = QueryParser::for_index(&self.index, vec![f.title, f.body]);
     parser.set_conjunction_by_default();
@@ -196,15 +235,26 @@ impl SearchIndex {
     let mut snippets = SnippetGenerator::create(&searcher, &*text_query, f.body)
       .map_err(|e| e.to_string())?;
     snippets.set_max_num_chars(160);
-    // more than the limit: the documents of another kind are skipped
-    let wanted = if kind.is_some() { limit * 4 } else { limit };
+    let combined: Box<dyn Query> = match kind {
+      Some(k) => Box::new(BooleanQuery::new(vec![
+        (Occur::Must, text_query),
+        (
+          Occur::Must,
+          Box::new(TermQuery::new(
+            Term::from_field_text(f.kind, k),
+            IndexRecordOption::Basic,
+          )),
+        ),
+      ])),
+      None => text_query,
+    };
     let top = searcher
       .search(
-        &*text_query,
-        &TopDocs::with_limit(wanted.max(1)).order_by_score(),
+        &*combined,
+        &TopDocs::with_limit(limit).order_by_score(),
       )
       .map_err(|e| e.to_string())?;
-    let mut hits = Vec::new();
+    let mut hits = Vec::with_capacity(top.len());
     for (score, address) in top {
       let doc: TantivyDocument = searcher.doc(address).map_err(|e| e.to_string())?;
       let text = |field: Field| {
@@ -214,22 +264,15 @@ impl SearchIndex {
           .unwrap_or_default()
           .to_string()
       };
-      let doc_kind = text(f.kind);
-      if kind.is_some_and(|k| k != doc_kind) {
-        continue;
-      }
       let snippet = snippets.snippet_from_doc(&doc);
       hits.push(Hit {
         id: text(f.id),
-        kind: doc_kind,
+        kind: text(f.kind),
         title: text(f.title),
         label: text(f.label),
         snippet: snippet.to_html(),
         score,
       });
-      if hits.len() >= limit {
-        break;
-      }
     }
     Ok(hits)
   }

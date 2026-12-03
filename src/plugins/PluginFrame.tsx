@@ -7,7 +7,13 @@ import {
   type PluginHost,
   type PluginMethods,
 } from "./host";
-import { isEnabled, loadOf, pluginUrl, type InstalledPlugin } from "./registry";
+import {
+  grantedPermissions,
+  isEnabled,
+  loadOf,
+  pluginUrl,
+  type InstalledPlugin,
+} from "./registry";
 import {
   mountTrustedPage,
   trustedError,
@@ -45,6 +51,7 @@ export default function PluginFrame({
   const pluginStates = useStore((state) => state.pluginStates);
   const font = useStore((state) => state.font);
   const enabled = isEnabled(plugin, pluginStates);
+  const hasNet = grantedPermissions(plugin, pluginStates).includes("net");
   const trusted = plugin.manifest?.mode === "trusted";
   // the latest, without a new host on each render
   const methodsRef = useRef(methods);
@@ -71,7 +78,7 @@ export default function PluginFrame({
       hostRef.current = null;
       onHostRef.current?.(null);
     };
-  }, [plugin, enabled, trusted]);
+  }, [plugin, enabled, trusted, hasNet]);
 
   useEffect(() => {
     hostRef.current?.emit("style", appStyle());
@@ -101,7 +108,7 @@ export default function PluginFrame({
   const load = loadOf(plugin);
   return (
     <iframe
-      key={load}
+      key={`${load}:${hasNet ? 1 : 0}`}
       ref={frameRef}
       title={plugin.manifest?.name ?? plugin.id}
       src={`${pluginUrl(plugin.id, main)}?v=${load}`}

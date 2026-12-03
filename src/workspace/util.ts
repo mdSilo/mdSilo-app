@@ -6,7 +6,8 @@ import { store, NotesData } from "@/state/store";
 export const isTauri = Boolean(
   typeof window !== "undefined" &&
   window !== undefined &&
-  (window as any).__TAURI__ !== undefined &&
+  ((window as any).__TAURI_INTERNALS__ !== undefined ||
+    (window as any).__TAURI__ !== undefined) &&
   (window as any).promisified !== null,
 );
 

@@ -1,4 +1,4 @@
-import { memo, useCallback, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useT } from "@/i18n";
 
 export type WidthBounds = {
@@ -67,6 +67,17 @@ function ResizeHandle(props: Props) {
     startWidth: number;
     width: number;
   } | null>(null);
+
+  useEffect(
+    () => () => {
+      if (dragRef.current) {
+        dragRef.current = null;
+        document.body.style.cursor = "";
+        document.body.style.userSelect = "";
+      }
+    },
+    [],
+  );
 
   const onPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {

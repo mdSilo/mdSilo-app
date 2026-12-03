@@ -166,7 +166,6 @@ class DirectoryAPI {
           // A file may already be there again, e.g. vim saves by renaming
           // the original away and then writing a new file at the path, so
           // deleting it on disk would silently delete the saved file.
-          const currentNoteId = store.getState().currentNoteId;
           const backPaths: string[] = [];
           for (const filePath of filePaths) {
             if (await invoke<boolean>("file_exist", { filePath })) {
@@ -174,10 +173,11 @@ class DirectoryAPI {
               continue;
             }
             store.getState().deleteNote(filePath);
-            const beside = store.getState().besideNoteId;
+            const { currentNoteId, besideNoteId } = store.getState();
             if (
-              beside &&
-              (filePath === beside || beside.startsWith(`${filePath}/`))
+              besideNoteId &&
+              (filePath === besideNoteId ||
+                besideNoteId.startsWith(`${filePath}/`))
             )
               store.setState({ besideNoteId: "", notePane: "main" });
             if (

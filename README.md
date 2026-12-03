@@ -4,7 +4,7 @@
 
 mdSilo is a local-first workspace where what you *read*, what you *think* and what you *write* live together, linked, searchable and yours. It is a Markdown notebook, a book reader, a feed reader and an issue tracker in one small app (React + [Tauri](https://github.com/tauri-apps)), on top of plain files.
 
-[Try it in your browser](https://mdsilo.github.io/mdSilo-app/) · [User manual](docs/manual/0%20Start%20Here.md) · [Discord](https://discord.gg/EXYSEHRTFt) · [Bluesky](https://bsky.app/profile/mdsilo.com)
+[Try it in your browser](https://mdsilo.com) · [User manual](docs/manual/0%20Start%20Here.md) · [Discord](https://discord.gg/EXYSEHRTFt) · [Bluesky](https://bsky.app/profile/mdsilo.com)
 
 Install or Update Desktop App in one line command: 
 
@@ -14,7 +14,7 @@ On Linux it picks the .deb, .rpm or AppImage for your distro, on macOS it puts t
 curl -fsSL https://raw.githubusercontent.com/mdSilo/mdSilo-app/main/scripts/install.sh | sh
 ```
 
-On Windows, in PowerShell (no admin needed; options `-Version`, `-Format msi`, `-Uninstall`:
+On Windows, in PowerShell (no admin needed; options `-Version`, `-Format msi`, `-Uninstall`):
 
 ```powershell
 irm https://raw.githubusercontent.com/mdSilo/mdSilo-app/main/scripts/install.ps1 | iex
@@ -76,8 +76,6 @@ Everything is a plain file in a folder you choose: Markdown for notes and annota
 
 ### ✍️ Write: the output
 
-![Chemical structures from SMILES, math and music in a note](docs/images/editor.png)
-
 - **All-in-one editor**: WYSIWYG, raw Markdown and Mind Map views of the same file
 - **Markdown and more**: tables, task lists, `==highlight==`, sub- and superscript, math and chemistry (KaTeX), notices, diagrams (mermaid, echarts), music notation you can play (abc), chemical structures (SMILES), code highlighting, embeds, attachments; each drawing can be saved as SVG
 - **Slash commands**, a hovering toolbar and hotkeys: never leave the keyboard. The toolbar on the text selected also copies it, looks it up in your dictionaries and makes an issue of it
@@ -111,6 +109,15 @@ Make mdSilo your own:
 - **Fonts**: import font files or use the fonts installed on your device, for the editor, its code, the reader, and CJK text
 - **Plugins**: viewers for new file types, workspace views, actions on the text selected, commands, note modes, reader panels and code block renderers; sandboxed by default, with the permissions you grant. Try the [example plugins](examples/plugins)
 - **Language** of the interface: English, Español, 简体中文, 繁體中文
+
+### ✨ AI helpers (Alpha, opt-in)
+
+Off by default until you add a local model (Ollama, LM Studio…) or a cloud provider with your own key in **Settings → AI**:
+
+- **Chat with citations**: open beside any note, book chapter, or feed article (`Ctrl/Cmd + J`); answers cite passages by number and chats are saved as normal notes in `chats/`
+- **Selection actions & tools**: explain, summarize, polish, translate, or search across the whole book, folder, or workspace; optional web search and page reading (public URLs only, with per-fetch confirmation)
+- **Audio, digests & meaning**: podcast transcription (`reading/transcripts/`), voice dictation, daily feed digests, weekly reviews, and local semantic search
+- **Privacy first**: keys stay on the device only; exclude folders in Settings or mark any note `ai: false` in front matter
 
 ![The same workspace in four themes: a custom one, Nord, Retro and Dracula](docs/images/themes.png)
 
@@ -156,7 +163,7 @@ You can get the app on [release page](https://github.com/mdSilo/mdSilo-app/relea
 - `cd mdSilo-app`
 - `pnpm install && pnpm tauri build` 
 
-Then you can find the app in `./src-tauri/target/release` folder.
+Then you can find the app installers in `./src-tauri/target/release/bundle`.
 
 ### Web version
 

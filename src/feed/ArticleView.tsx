@@ -74,11 +74,13 @@ export function ArticleView(props: ViewProps) {
           <span className="mr-2 my-1 cursor-pointer" onClick={hideChannelCol}>
             <TbColumns size={18} className="" />
           </span>
-          <Tooltip content={feed_link} placement="top">
-            <span className="h-4 w-4 m-1">
-              <img src={ico} alt="#" />
-            </span>
-          </Tooltip>
+          {ico ? (
+            <Tooltip content={feed_link} placement="top">
+              <span className="h-4 w-4 m-1">
+                <img src={ico} alt="" />
+              </span>
+            </Tooltip>
+          ) : null}
           <span className="m-1 text-xs truncate">
             {fmtDatetime(published || "")}
           </span>
@@ -89,8 +91,9 @@ export function ArticleView(props: ViewProps) {
           <span
             className="m-1 cursor-pointer"
             onClick={async () => {
-              await starArticle(article.url, Math.abs(article.star_status - 1));
-              setIsStar(!isStar);
+              const next = isStar ? 0 : 1;
+              await starArticle(article.url, next);
+              setIsStar(next === 1);
             }}
           >
             <TbStar

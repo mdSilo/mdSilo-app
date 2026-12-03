@@ -21,7 +21,7 @@ import type {
 // eslint-disable-next-line import/no-unresolved
 import "@excalidraw/excalidraw/index.css";
 import { useStore } from "@/state/store";
-import { getLocale, useT } from "@/i18n";
+import { getLocale, t as tr, useT } from "@/i18n";
 import { Spinner } from "@/ui/ui";
 import { QUOTE_MIME } from "@/writer/beside";
 import useLinkHandlers from "@/writer/hooks/useLinkHandlers";
@@ -116,7 +116,7 @@ export default function DrawCanvas({ path, lead, actions }: Props) {
           type?: string;
         } & ExcalidrawInitialDataState;
         if (data.type && data.type !== "excalidraw")
-          throw new Error(t("Not a drawing"));
+          throw new Error(tr("Not a drawing"));
         setInitial({
           elements: data.elements ?? [],
           appState: data.appState ?? {},
@@ -130,7 +130,7 @@ export default function DrawCanvas({ path, lead, actions }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [path, t, reloads]);
+  }, [path, reloads]);
 
   // closed, or another drawing opened: the change waiting is saved
   useEffect(() => () => void saver.close(), [saver]);

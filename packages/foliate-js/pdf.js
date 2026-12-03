@@ -896,17 +896,25 @@ export const makePDF = async file => {
     const transport = new pdfjsLib.PDFDataRangeTransport(file.size, [])
     // Bound the concurrent range reads instead of dispatching them all at once.
     let active = 0
+    let destroyed = false
     const queue = []
     const pump = () => {
+        if (destroyed) return
         while (active < MAX_CONCURRENT_RANGES && queue.length) {
             const [begin, end] = queue.shift()
             active++
             file.slice(begin, end).arrayBuffer()
-                .then(chunk => transport.onDataRange(begin, chunk))
+                .then(chunk => {
+                    if (!destroyed) transport.onDataRange(begin, chunk)
+                })
+                .catch(err => {
+                    if (!destroyed) console.warn('PDF range read failed', begin, end, err)
+                })
                 .finally(() => { active--; pump() })
         }
     }
     transport.requestDataRange = (begin, end) => {
+        if (destroyed) return
         queue.push([begin, end])
         pump()
     }
@@ -1054,20 +1062,26 @@ export const makePDF = async file => {
     // TOC hrefs are JSON-encoded destinations (named or explicit); page-list
     // hrefs are JSON-encoded page indices.
     book.resolveHref = async href => {
-        const parsed = JSON.parse(href)
-        if (typeof parsed === 'number') return { index: parsed }
-        const dest = typeof parsed === 'string'
-            ? await pdf.getDestination(parsed) : parsed
-        const index = await pdf.getPageIndex(dest[0])
-        return { index }
+        try {
+            const parsed = JSON.parse(href)
+            if (typeof parsed === 'number') return { index: parsed }
+            const dest = typeof parsed === 'string'
+                ? await pdf.getDestination(parsed) : parsed
+            if (!Array.isArray(dest) || !dest[0]) return undefined
+            const index = await pdf.getPageIndex(dest[0])
+            return { index }
+        } catch {
+            return undefined
+        }
     }
     book.splitTOCHref = async href => {
         if (!href) return [null, null]
-        const parsed = JSON.parse(href)
-        if (typeof parsed === 'number') return [parsed, null]
-        const dest = typeof parsed === 'string'
-            ? await pdf.getDestination(parsed) : parsed
         try {
+            const parsed = JSON.parse(href)
+            if (typeof parsed === 'number') return [parsed, null]
+            const dest = typeof parsed === 'string'
+                ? await pdf.getDestination(parsed) : parsed
+            if (!Array.isArray(dest) || !dest[0]) return [null, null]
             const index = await pdf.getPageIndex(dest[0])
             return [index, null]
         } catch (e) {
@@ -1103,6 +1117,8 @@ export const makePDF = async file => {
         }, 'image/jpeg', 0.8))
     }
     book.destroy = () => {
+        destroyed = true
+        queue.length = 0
         // Clean up all cached canvases and revoke blob URLs
         for (const [, entry] of cache) {
             if (entry?.src) URL.revokeObjectURL(entry.src)

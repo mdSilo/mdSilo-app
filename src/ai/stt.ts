@@ -142,6 +142,7 @@ async function upload(
   provider: AiProvider,
   fields: Record<string, string>,
   file: { bytes: Uint8Array; name: string; type: string },
+  signal?: AbortSignal,
 ): Promise<unknown> {
   const path = "/audio/transcriptions";
   if (!isWeb) {
@@ -171,6 +172,7 @@ async function upload(
     method: "POST",
     headers: stored.key ? { authorization: `Bearer ${stored.key}` } : {},
     body: form,
+    signal,
   });
   return response.json();
 }
@@ -181,6 +183,7 @@ async function transcribePart(
   part: AudioPart,
   file: { name: string; type: string },
   language?: string,
+  signal?: AbortSignal,
 ): Promise<Segment[]> {
   const fields: Record<string, string> = {
     model: provider.settings.sttModel?.trim() ?? "",
@@ -189,7 +192,7 @@ async function transcribePart(
   };
   const sent = { ...file, bytes: part.bytes };
   try {
-    return segmentsOf(await upload(provider, fields, sent), part.offset);
+    return segmentsOf(await upload(provider, fields, sent, signal), part.offset);
   } catch (e) {
     if (
       !/\b400\b/.test(String(e)) ||
@@ -197,7 +200,12 @@ async function transcribePart(
     )
       throw e;
     return segmentsOf(
-      await upload(provider, { ...fields, response_format: "json" }, sent),
+      await upload(
+        provider,
+        { ...fields, response_format: "json" },
+        sent,
+        signal,
+      ),
       part.offset,
     );
   }
@@ -228,7 +236,13 @@ export async function transcribe(
     if (options.signal?.aborted) break;
     options.onPart?.(i, parts.length);
     segments.push(
-      ...(await transcribePart(provider, part, file, options.language)),
+      ...(await transcribePart(
+        provider,
+        part,
+        file,
+        options.language,
+        options.signal,
+      )),
     );
   }
   options.onPart?.(parts.length, parts.length);

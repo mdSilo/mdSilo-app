@@ -16,10 +16,18 @@ Before you start contributing, please take a moment to read and understand this 
 
 Before you can start contributing to mdSilo, make sure you have the following prerequisites:
 
-- [Node.js](https://nodejs.org/en/download) and [pnpm](https://pnpm.io/installation) installed (`corepack enable` sets up the version in `package.json`)
-- [Rust](https://www.rust-lang.org/tools/install) and Cargo Installed
+- [Node.js](https://nodejs.org/en/download) (24+) and [pnpm](https://pnpm.io/installation) (10+; `corepack enable` sets up the version in `package.json`)
+- [Rust](https://www.rust-lang.org/tools/install) (1.90+) and Cargo installed
+- On Linux: WebKitGTK / Tauri system packages (`libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`)
 - [Git](https://git-scm.com/downloads) installed
 - Familiarity with [Tauri](https://tauri.app/) and [React](https://react.dev/)
+
+Common commands:
+- `pnpm tauri dev` — start the desktop app in dev mode
+- `pnpm start:web` / `pnpm build:web` — run or build the browser-only web version
+- `pnpm test` — run Vitest frontend & package test suites
+- `pnpm tc` / `pnpm lint` — TypeScript typecheck and ESLint
+- `cd src-tauri && cargo test` — run Rust backend tests
 
 Now, follow these steps:
 
@@ -76,6 +84,14 @@ The UI text is in English in the code, wrapped in `t()` from `@/i18n`; the Engli
 | `src/sync` | git sync of the workspace (the git side is `src-tauri/src/sync`) |
 | `src/publish` | the static site: what to publish, export, push to GitHub Pages; the generator is `packages/publish` |
 | `src/insight` | views across features: graph, chronicle, heatmap, tags, journals |
+| `src/ai` | opt-in AI chat, tools, web search, translation, transcription, embeddings |
+| `src/draw` | Excalidraw canvas, beside drawing, separate drawing window |
+| `src/plugins` | sandboxed/trusted plugin host, manager, Obsidian compatibility layer |
+| `src/custom` | custom themes, custom fonts, device/workspace customization storage |
+| `src/player` | unified audio player for podcasts and read-aloud TTS |
+| `src/speech` | speech synthesis adapters (system TTS, Piper, Azure, OpenAI, Web Speech) |
+| `src/styles` | global CSS, Tailwind/daisyUI theme definitions |
+| `src/types` | shared TypeScript models and helper types |
 | `src/i18n` | translation of the UI: `t()` and the locale files |
 
 Inside `src/reader`, the reading engine (opening books, the view, store, settings, styles, page turning) and the reading view's components (`components/`) are at the top; each feature has its own folder with its logic, components and tests: `library`, `annotations` (notes, links, range handles), `lookup`, `vocabulary`, `translation`, `tts`, `media`, `ruler` (the reading ruler), `convert` (files and feed articles made EPUBs). A feature's main module is named after its folder (`tts/tts.ts`, imported as `@/reader/tts/tts`).

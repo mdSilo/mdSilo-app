@@ -8,6 +8,7 @@ import ErrorBoundary from "@/ui/ErrorBoundary";
 import { Spinner } from "@/ui/ui";
 import { useT } from "@/i18n";
 import { closeBesideDrawing, expandBesideDrawing } from "./open";
+import { flushDrawings } from "./save";
 import { canOpenDrawingWindow, openDrawingWindow } from "./window";
 import InsertDrawingButton from "./InsertDrawingButton";
 
@@ -47,8 +48,12 @@ export default function BesideDrawing() {
           title={t("Open in a window")}
           aria-label={t("Open in a window")}
           onClick={() => {
-            closeBesideDrawing(true);
-            openDrawingWindow(path);
+            void flushDrawings()
+              .catch(() => undefined)
+              .finally(() => {
+                closeBesideDrawing(true);
+                openDrawingWindow(path);
+              });
           }}
         >
           <TbAppWindow size={16} />

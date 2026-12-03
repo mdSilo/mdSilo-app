@@ -13,43 +13,53 @@ export default function markdownBreakToParagraphs(md: MarkdownIt) {
     const { Token } = state;
     const tokens = state.tokens;
 
-    // work backwards through the tokens and find text that looks like a br
-    for (let i = tokens.length - 1; i > 0; i--) {
-      const tokenChildren = tokens[i].children || [];
-      const matches = tokenChildren.filter(isHardbreak);
-
-      if (matches.length) {
-        let token;
-
-        const nodes: Token[] = [];
-        const children = tokenChildren.filter((child) => !isHardbreak(child));
-
-        let count = matches.length;
-        if (children.length) {
-          count++;
-        }
-
-        for (let i = 0; i < count; i++) {
-          const isLast = i === count - 1;
-
-          token = new Token("paragraph_open", "p", 1);
-          nodes.push(token);
-
-          const text = new Token("text", "", 0);
-          text.content = "";
-
-          token = new Token("inline", "", 0);
-          token.level = 1;
-          token.children = isLast ? [text, ...children] : [text];
-          token.content = "";
-          nodes.push(token);
-
-          token = new Token("paragraph_close", "p", -1);
-          nodes.push(token);
-        }
-
-        tokens.splice(i - 1, 3, ...nodes);
+    // work backwards through the tokens and split paragraphs on hardbreak tokens
+    for (let i = tokens.length - 2; i > 0; i--) {
+      if (
+        tokens[i].type !== "inline" ||
+        tokens[i - 1]?.type !== "paragraph_open" ||
+        tokens[i + 1]?.type !== "paragraph_close"
+      ) {
+        continue;
       }
+      const tokenChildren = tokens[i].children || [];
+      if (!tokenChildren.some(isHardbreak)) continue;
+
+      // Split children in order at each hardbreak so mid-paragraph hardbreaks
+      // never concatenate or drop surrounding text, while standalone `\` lines
+      // still produce empty paragraphs.
+      const groups: Token[][] = [[]];
+      for (const child of tokenChildren) {
+        if (isHardbreak(child)) {
+          groups.push([]);
+        } else {
+          groups[groups.length - 1].push(child);
+        }
+      }
+      // A single standalone `\` line produces [ [], [] ] -> keep one empty paragraph
+      if (
+        groups.length > 1 &&
+        groups[groups.length - 1].length === 0 &&
+        tokenChildren[tokenChildren.length - 1] &&
+        isHardbreak(tokenChildren[tokenChildren.length - 1])
+      ) {
+        groups.pop();
+      }
+
+      const nodes: Token[] = [];
+      for (const group of groups) {
+        nodes.push(new Token("paragraph_open", "p", 1));
+        const inline = new Token("inline", "", 0);
+        inline.level = tokens[i].level;
+        const text = new Token("text", "", 0);
+        text.content = "";
+        inline.children = group.length ? group : [text];
+        inline.content = "";
+        nodes.push(inline);
+        nodes.push(new Token("paragraph_close", "p", -1));
+      }
+
+      tokens.splice(i - 1, 3, ...nodes);
     }
 
     return false;

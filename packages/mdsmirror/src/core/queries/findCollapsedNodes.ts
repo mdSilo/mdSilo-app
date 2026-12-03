@@ -14,9 +14,7 @@ export default function findCollapsedNodes(doc: Node): NodeWithPos[] {
         block.node.attrs.level <= withinCollapsedHeading
       ) {
         if (block.node.attrs.collapsed) {
-          if (!withinCollapsedHeading) {
-            withinCollapsedHeading = block.node.attrs.level;
-          }
+          withinCollapsedHeading = block.node.attrs.level;
         } else {
           withinCollapsedHeading = undefined;
         }

@@ -8,10 +8,10 @@ use notify::{
   event::{EventKind, ModifyKind, RenameMode},
 };
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 #[cfg(windows)]
 use std::os::windows::fs::MetadataExt;
@@ -127,10 +127,22 @@ pub fn get_basename(file_path: &str) -> (String, bool) {
   (String::new(), is_file)
 }
 
+fn trim_trailing_sep(path: &str) -> &str {
+  let trimmed = path.trim_end_matches(['/', '\\']);
+  if trimmed.is_empty() && !path.is_empty() {
+    "/"
+  } else if trimmed.len() == 2 && trimmed.ends_with(':') {
+    // Preserve Windows drive root like "C:/" instead of drive-relative "C:"
+    &path[..3.min(path.len())]
+  } else {
+    trimmed
+  }
+}
+
 // get dir path of a dir or file and normalize
 #[tauri::command]
 pub fn get_dirpath(path: &str) -> String {
-  let file_path = path.trim_end_matches(['/', '\\']);
+  let file_path = trim_trailing_sep(path);
   let path = Path::new(file_path);
   let is_dir = path.is_dir();
   let is_file = path.is_file();
@@ -147,7 +159,7 @@ pub fn get_dirpath(path: &str) -> String {
 // get parent dir path
 #[tauri::command]
 pub fn get_parent_dir(path: &str) -> String {
-  let file_path = path.trim_end_matches(['/', '\\']);
+  let file_path = trim_trailing_sep(path);
   let path = Path::new(file_path);
   let dir_path = path.parent().unwrap_or(path);
   dir_path.normalize_slash().unwrap_or_default()
@@ -156,7 +168,7 @@ pub fn get_parent_dir(path: &str) -> String {
 // join path and normalize
 #[tauri::command]
 pub fn join_paths(root: &str, parts: Vec<&str>) -> String {
-  let mut root_path = Path::new(root.trim_end_matches(['/', '\\'])).to_path_buf();
+  let mut root_path = Path::new(trim_trailing_sep(root)).to_path_buf();
   if parts.is_empty() {
     return root_path.normalize_slash().unwrap_or_default();
   }
@@ -604,6 +616,10 @@ pub async fn listen_dir(
 ) -> Result<String, String> {
   // stop the previous watcher first
   unlisten_dir();
+  let _ = window
+    .app_handle()
+    .asset_protocol_scope()
+    .allow_directory(Path::new(&dir), true);
 
   // FSEvents (macOS) reports the resolved paths, e.g. /private/var/.. for
   // /var/.., map them back to the dir as opened, which the notes are keyed by.
@@ -613,7 +629,11 @@ pub async fn listen_dir(
     .flatten()
     .filter(|real| real.as_path() != Path::new(&dir));
   let dir_path = Path::new(&dir).to_path_buf();
-  let watched = dir_path.clone();
+  let watched = PathBuf::from(
+    dir_path
+      .normalize_slash()
+      .unwrap_or_else(|| dir.clone()),
+  );
   let to_dir_path = move |path: &Path| -> String {
     let path = match &real_dir {
       Some(real) => match path.strip_prefix(real) {
@@ -822,14 +842,74 @@ pub fn unlisten_dir() {
   }
 }
 
+const BLOCKED_OPEN_EXTS: &[&str] = &[
+  "exe", "bat", "cmd", "com", "msi", "msp", "scr", "pif", "ps1", "vbs", "vbe",
+  "js", "jse", "wsf", "wsh", "hta", "lnk", "reg", "inf", "cpl", "msc", "sh",
+  "bash", "zsh", "csh", "ksh", "command", "app", "pkg", "dmg", "desktop",
+  "appimage", "run",
+];
+
+fn is_safe_web_link(url: &str) -> bool {
+  let trimmed = url.trim();
+  let lower = trimmed.to_ascii_lowercase();
+  lower.starts_with("https://")
+    || lower.starts_with("http://")
+    || lower.starts_with("mailto:")
+}
+
+fn is_safe_open_target(target: &str) -> bool {
+  let trimmed = target.trim();
+  if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+    return false;
+  }
+  if is_safe_web_link(trimmed) {
+    return true;
+  }
+  // Reject arbitrary URI schemes (e.g. smb:, ms-msdt:, javascript:, data:)
+  // while permitting local filesystem paths (including Windows drive letters
+  // like C:\... or C:/...).
+  if let Some(colon) = trimmed.find(':') {
+    let prefix = &trimmed[..colon];
+    let is_windows_drive = prefix.len() == 1
+      && prefix.as_bytes()[0].is_ascii_alphabetic()
+      && matches!(trimmed.as_bytes().get(colon + 1), Some(b'\\' | b'/'));
+    let is_file_uri = prefix.eq_ignore_ascii_case("file")
+      && trimmed[colon + 1..].starts_with("//");
+    if !is_windows_drive && !is_file_uri {
+      return false;
+    }
+  }
+  let path_str = trimmed
+    .strip_prefix("file://")
+    .or_else(|| trimmed.strip_prefix("FILE://"))
+    .unwrap_or(trimmed);
+  if let Some(ext) = Path::new(path_str)
+    .extension()
+    .and_then(|e| e.to_str())
+    .map(|e| e.to_ascii_lowercase())
+    && BLOCKED_OPEN_EXTS.contains(&ext.as_str())
+  {
+    return false;
+  }
+  true
+}
+
 // opn url with default application(like: web browser)
 #[tauri::command]
 pub fn open_url(url: String) -> bool {
+  if !is_safe_open_target(&url) {
+    log_error(format!("Blocked unsafe open_url target: {url}"));
+    return false;
+  }
   open::that(url).is_ok()
 }
 
 #[tauri::command]
 pub fn open_link(_app: AppHandle, url: String) {
+  if !is_safe_web_link(&url) {
+    log_error(format!("Blocked unsafe open_link URL: {url}"));
+    return;
+  }
   open::that(url).unwrap_or(());
 }
 

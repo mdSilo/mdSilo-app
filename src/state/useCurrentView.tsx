@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import {
   useCallback,
   useContext,
+  useMemo,
   createContext,
   useReducer,
   Dispatch,
@@ -39,8 +40,9 @@ export function ProvideCurrentView({ children, route }: Props) {
     },
     [route],
   );
+  const value = useMemo(() => ({ state, dispatch }), [state, dispatch]);
   return (
-    <CurrentViewContext.Provider value={{ state, dispatch }}>
+    <CurrentViewContext.Provider value={value}>
       {children}
     </CurrentViewContext.Provider>
   );

@@ -56,7 +56,6 @@ main.wide { max-width: 1200px; }
 .num { color: var(--muted); font-weight: normal; }
 .state { font-size: 12px; padding: 1px 8px; border-radius: 10px; color: #fff; background: var(--muted); }
 .state.open { background: var(--issue); }
-.label { font-size: 12px; padding: 1px 8px; border: 1px solid var(--line); border-radius: 10px; }
 .label { display: inline-block; font-size: 12px; line-height: 18px; padding: 0 8px; border-radius: 10px; border: 0; text-decoration: none; }
 a.label:hover { text-decoration: none; filter: brightness(1.1); }
 .due.overdue { color: #cf222e; font-weight: 600; }
@@ -160,8 +159,8 @@ const GRAPH = `(function () {
       ctx.fillStyle = color[p.d.k] || color.note; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 6.3); ctx.fill();
     });
     ctx.fillStyle = fg; ctx.font = (12 / view.k) + 'px system-ui, sans-serif'; ctx.textAlign = 'center';
-    nodes.forEach(function (p) {
-      if (p === hover || view.k > 1.4 || degree[nodes.indexOf(p)] > 4) ctx.fillText(p.d.t, p.x, p.y - p.r - 4 / view.k);
+    nodes.forEach(function (p, i) {
+      if (p === hover || view.k > 1.4 || degree[i] > 4) ctx.fillText(p.d.t, p.x, p.y - p.r - 4 / view.k);
     });
     ctx.restore();
   }
@@ -173,7 +172,15 @@ const GRAPH = `(function () {
     view.k = Math.min(3, Math.max(0.1, 0.85 * Math.min(w / (x1 - x0 + 60), h / (y1 - y0 + 60))));
     view.x = -(x0 + x1) / 2 * view.k; view.y = -(y0 + y1) / 2 * view.k;
   }
-  function loop() { if (alpha > 0.005) { tick(); if (!touched) fit(); } draw(); requestAnimationFrame(loop); }
+  var raf = 0;
+  function schedule() { if (!raf) raf = requestAnimationFrame(loop); }
+  function loop() {
+    raf = 0;
+    var active = alpha > 0.005;
+    if (active) { tick(); if (!touched) fit(); }
+    draw();
+    if (active || drag || pan) schedule();
+  }
   function at(e) {
     var rect = canvas.getBoundingClientRect();
     var x = (e.clientX - rect.left - w / 2 - view.x) / view.k, y = (e.clientY - rect.top - h / 2 - view.y) / view.k;
@@ -183,27 +190,31 @@ const GRAPH = `(function () {
     }
     return { node: null, x: x, y: y };
   }
-  var drag = null, pan = null, moved = false;
+  var drag = null, pan = null, moved = false, downX = 0, downY = 0;
   canvas.addEventListener('pointerdown', function (e) {
-    var hit = at(e); moved = false; touched = true; canvas.setPointerCapture(e.pointerId);
+    var hit = at(e); moved = false; touched = true; downX = e.clientX; downY = e.clientY;
+    canvas.setPointerCapture(e.pointerId);
     if (hit.node) { drag = hit.node; alpha = Math.max(alpha, 0.3); } else pan = { x: e.clientX - view.x, y: e.clientY - view.y };
+    schedule();
   });
   canvas.addEventListener('pointermove', function (e) {
-    var hit = at(e); moved = true;
-    if (drag) { drag.x = hit.x; drag.y = hit.y; drag.vx = drag.vy = 0; }
-    else if (pan) { view.x = e.clientX - pan.x; view.y = e.clientY - pan.y; }
-    else { hover = hit.node; canvas.style.cursor = hover ? 'pointer' : 'grab'; }
+    var hit = at(e);
+    if ((drag || pan) && Math.hypot(e.clientX - downX, e.clientY - downY) > 3) moved = true;
+    if (drag) { drag.x = hit.x; drag.y = hit.y; drag.vx = drag.vy = 0; schedule(); }
+    else if (pan) { view.x = e.clientX - pan.x; view.y = e.clientY - pan.y; schedule(); }
+    else { if (hover !== hit.node) { hover = hit.node; canvas.style.cursor = hover ? 'pointer' : 'grab'; schedule(); } }
   });
   canvas.addEventListener('pointerup', function (e) {
     var hit = at(e);
     if (!moved && hit.node) location.href = root + encodeURI(hit.node.d.u);
-    drag = null; pan = null;
+    drag = null; pan = null; schedule();
   });
   canvas.addEventListener('wheel', function (e) {
     e.preventDefault(); touched = true; view.k = Math.min(8, Math.max(0.1, view.k * (e.deltaY < 0 ? 1.1 : 0.9)));
+    schedule();
   }, { passive: false });
-  window.addEventListener('resize', size);
-  size(); loop();
+  window.addEventListener('resize', function () { size(); schedule(); });
+  size(); schedule();
 })();
 `;
 
@@ -233,7 +244,8 @@ const SEARCH = `(function () {
 
 /** The issues: the filters of the list, the due dates past as of today. */
 const ISSUES = `(function () {
-  var today = new Date().toISOString().slice(0, 10);
+  var now = new Date();
+  var today = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
   document.querySelectorAll('.due[data-due]').forEach(function (el) {
     if (el.dataset.state === 'open' && el.dataset.due < today) el.classList.add('overdue');
   });

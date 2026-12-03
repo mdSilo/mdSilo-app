@@ -71,8 +71,24 @@ export function openDictionary(
 
 /** Forget a dictionary opened: removed, or imported again. */
 export function forgetOpened(id: string) {
-  for (const key of opened.keys())
-    if (key.endsWith(`\n${id}`)) opened.delete(key);
+  for (const [key, entry] of opened.entries()) {
+    if (key.endsWith(`\n${id}`)) {
+      opened.delete(key);
+      void entry
+        .then(({ mdx, mdds }) => {
+          mdx.close?.();
+          mdds.forEach((m) => m.close?.());
+        })
+        .catch(() => undefined);
+    }
+  }
+  const prefix = `mdict:${id}:`;
+  for (const [ref, url] of audioUrls.entries()) {
+    if (ref.startsWith(prefix)) {
+      URL.revokeObjectURL(url);
+      audioUrls.delete(ref);
+    }
+  }
 }
 
 /** The title a dictionary gives itself, if it is one (not the placeholder of MdxBuilder). */
@@ -125,7 +141,9 @@ export async function lookupMdict(
   const term = word.trim();
   const { mdx } = await openDictionary(ws, dict);
   let html: string | undefined;
-  for (const w of new Set([term, term.toLowerCase()])) {
+  const titled =
+    term.length > 0 ? term[0].toUpperCase() + term.slice(1).toLowerCase() : term;
+  for (const w of new Set([term, term.toLowerCase(), titled])) {
     html = await followLinks(mdx, w);
     if (html) break;
   }
@@ -312,12 +330,29 @@ const dictOf = (id: string) => {
   return ws && dict ? { ws, dict } : undefined;
 };
 
-// the recordings of the dictionaries, read when played; kept, they are small
+// the recordings of the dictionaries, read when played; LRU-bounded
+const MAX_AUDIO_URLS = 64;
 const audioUrls = new Map<string, string>();
+
+function rememberAudioUrl(ref: string, url: string) {
+  audioUrls.delete(ref);
+  audioUrls.set(ref, url);
+  while (audioUrls.size > MAX_AUDIO_URLS) {
+    const oldest = audioUrls.keys().next().value;
+    if (oldest === undefined) break;
+    const oldUrl = audioUrls.get(oldest);
+    audioUrls.delete(oldest);
+    if (oldUrl) URL.revokeObjectURL(oldUrl);
+  }
+}
 
 registerAudioResolver("mdict:", async (ref) => {
   const known = audioUrls.get(ref);
-  if (known) return known;
+  if (known) {
+    audioUrls.delete(ref);
+    audioUrls.set(ref, known);
+    return known;
+  }
   const [, id, ...rest] = ref.split(":");
   const path = rest.join(":");
   const found = dictOf(id);
@@ -330,7 +365,7 @@ registerAudioResolver("mdict:", async (ref) => {
   for (const p of paths) {
     const url = await resourceUrl(mdds, p);
     if (url) {
-      audioUrls.set(ref, url);
+      rememberAudioUrl(ref, url);
       return url;
     }
   }

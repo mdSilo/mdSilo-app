@@ -9,7 +9,11 @@ import type { PluginHost, PluginMethods } from "./host";
 import PluginFrame from "./PluginFrame";
 import { PluginIcon } from "./PluginIcon";
 import { onRelocated, readerInfo, readerMethods } from "./readerApi";
-import { pluginReaderPanels, type InstalledPlugin } from "./registry";
+import {
+  grantedPermissions,
+  pluginReaderPanels,
+  type InstalledPlugin,
+} from "./registry";
 import type { ReaderPanelContribution } from "./manifest";
 import { dispatchView, useTrustedVersion } from "./trusted";
 import { workspaceMethods } from "./workspaceApi";
@@ -148,16 +152,23 @@ function PanelFrame({
     [plugin, panel.id],
   );
 
-  // the page shown changed: told to the panel
-  useEffect(
-    () =>
-      onRelocated(() => {
-        void readerInfo().then((info) => {
-          if (info) host.current?.emit("reader.relocated", info);
-        });
-      }),
-    [],
-  );
+  // the page shown changed: told to the panel (only when allowed to read the reader)
+  useEffect(() => {
+    let active = true;
+    const stop = onRelocated(() => {
+      const allowed =
+        plugin.manifest?.mode === "trusted" ||
+        grantedPermissions(plugin).includes("reader:read");
+      if (!allowed) return;
+      void readerInfo().then((info) => {
+        if (active && info) host.current?.emit("reader.relocated", info);
+      });
+    });
+    return () => {
+      active = false;
+      stop();
+    };
+  }, [plugin]);
 
   const side = panel.placement === "side";
   return (

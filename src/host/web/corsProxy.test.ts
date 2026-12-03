@@ -19,6 +19,10 @@ describe("cors proxy", () => {
       "fd00::1",
       "fe80::1",
       "::ffff:127.0.0.1",
+      "::ffff:7f00:1",
+      "::ffff:a9fe:a9fe",
+      "64:ff9b::7f00:1",
+      "2002:7f00:1::1",
     ]) {
       expect(isPrivateIp(ip)).toBe(true);
     }
@@ -62,6 +66,9 @@ describe("cors proxy", () => {
     expect((await get("?url=ftp%3A%2F%2Fa.com")).status).toBe(400);
     expect((await get(`?url=${encodeURIComponent(base)}`)).status).toBe(403);
     expect((await get("?url=http%3A%2F%2F169.254.169.254%2F")).status).toBe(
+      403,
+    );
+    expect((await get("?url=http%3A%2F%2F%5B%3A%3Affff%3A127.0.0.1%5D%2F")).status).toBe(
       403,
     );
   });
@@ -140,6 +147,26 @@ describe("cors proxy worker", () => {
       expect(resp.status).toBe(200);
       expect(await resp.text()).toBe("<rss/>");
       expect(resp.headers.get("content-type")).toBe("application/xml");
+      expect(resp.headers.get("content-security-policy")).toContain("sandbox");
+      expect(resp.headers.get("x-content-type-options")).toBe("nosniff");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+
+    // Active HTML/SVG responses are downgraded to text/plain to prevent same-origin XSS
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response("<script>alert(1)</script>", {
+          headers: { "content-type": "text/html; charset=utf-8" },
+        }),
+    ) as unknown as typeof fetch;
+    try {
+      const htmlResp = await worker.fetch(
+        new Request("https://w.dev/?url=https%3A%2F%2Fa.com%2Fpage"),
+        env,
+      );
+      expect(htmlResp.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+      expect(htmlResp.headers.get("content-security-policy")).toContain("sandbox");
     } finally {
       globalThis.fetch = realFetch;
     }

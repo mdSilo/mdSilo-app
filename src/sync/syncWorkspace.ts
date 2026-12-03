@@ -6,6 +6,7 @@ import { flushSave } from "@/workspace/pendingSaves";
 import { openFilePaths } from "@/workspace/open";
 import { joinPath } from "@/workspace/util";
 import { DATA_DIR } from "@/workspace/layout";
+import { checkFileIsMd } from "@/workspace/process";
 import { reloadOpenNote } from "@/workspace/noteReloads";
 import { reloadPulled } from "@/custom/store";
 import { syncRun, type SyncReport } from "./api";
@@ -22,18 +23,24 @@ type SyncState = {
 
 export const useSyncState = create<SyncState>(() => ({ syncing: false }));
 
-let running: Promise<SyncReport | undefined> | undefined;
+const running = new Map<string, Promise<SyncReport | undefined>>();
 
 /** The sync running, if any. */
-export const runningSync = () => running;
+export const runningSync = (ws?: string) =>
+  ws ? running.get(ws) : running.values().next().value;
 
 /**
  * Sync the workspace: the edits saved first, what came in loaded after. A
  * sync already running is not started again: its result is returned.
  */
 export function syncWorkspace(ws: string): Promise<SyncReport | undefined> {
-  running ??= runSync(ws).finally(() => (running = undefined));
-  return running;
+  const active = running.get(ws);
+  if (active) return active;
+  const promise = runSync(ws).finally(() => {
+    if (running.get(ws) === promise) running.delete(ws);
+  });
+  running.set(ws, promise);
+  return promise;
 }
 
 async function runSync(ws: string): Promise<SyncReport | undefined> {
@@ -58,6 +65,7 @@ async function runSync(ws: string): Promise<SyncReport | undefined> {
  */
 export async function applyPulled(ws: string, pulled: string[]) {
   if (pulled.length === 0) return;
+  if (store.getState().initDir !== ws) return;
   const data = `${DATA_DIR}/`;
   if (
     pulled.some((p) => p.startsWith(`${data}issues/`) || p === "issues.json")
@@ -81,8 +89,9 @@ export async function applyPulled(ws: string, pulled: string[]) {
   // themes, fonts, plugins of the workspace
   await reloadPulled(pulled);
 
+  if (store.getState().initDir !== ws) return;
   const notes = pulled
-    .filter((p) => p.toLowerCase().endsWith(".md") && !p.startsWith("."))
+    .filter((p) => checkFileIsMd(p) && !p.startsWith("."))
     .map((p) => joinPath(ws, p));
   const present: string[] = [];
   for (const path of notes) {
@@ -92,9 +101,13 @@ export async function applyPulled(ws: string, pulled: string[]) {
       store.getState().deleteNote(path);
     }
   }
+  if (store.getState().initDir !== ws) return;
   if (present.length > 0) await openFilePaths(present);
   const { currentNoteId, besideNoteId } = store.getState();
-  if (notes.includes(currentNoteId) || notes.includes(besideNoteId)) {
-    reloadOpenNote();
+  const changedOpen = [currentNoteId, besideNoteId].filter(
+    (id) => id && notes.includes(id),
+  );
+  if (changedOpen.length > 0) {
+    reloadOpenNote(changedOpen);
   }
 }

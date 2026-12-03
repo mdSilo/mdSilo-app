@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useRef } from "react";
 import Fuse, { type FuseResult } from "fuse.js";
 import { invoke } from "@tauri-apps/api/core";
 import { getJSONContent, parser } from "mdsmirror";
@@ -41,24 +41,16 @@ export default function useNoteSearch({
   notesBase = EMPTY_NOTES,
 }: searchOptions = {}) {
   const notes = useStore((state) => state.notes);
-  const fuse = useMemo(() => {
-    const searchNotes =
-      notesBase.length > 0
-        ? notesBase
-        : notes
-            .values()
-            .filter((note) =>
-              searchDir ? note.is_dir : !note.is_dir && checkFileIsMd(note.id),
-            );
-    return initFuse(searchNotes, searchContent, searchHashTag, extendedSearch);
-  }, [
-    notes,
-    notesBase,
-    searchDir,
-    searchContent,
-    searchHashTag,
-    extendedSearch,
-  ]);
+  // Lazily build the Fuse index on first search so note edits never parse ASTs eagerly.
+  const cacheRef = useRef<{
+    notes: NoteMap;
+    notesBase: Note[];
+    searchDir: boolean;
+    searchContent: boolean;
+    searchHashTag: boolean;
+    extendedSearch: boolean;
+    fuse: Fuse<FuseDatum>;
+  } | null>(null);
 
   const search = useCallback(
     (searchText: string) => {
@@ -70,9 +62,54 @@ export default function useNoteSearch({
       }
 
       const query = searchText.trim();
-      return query ? fuse.search(query, { limit: numOfResults }) : [];
+      if (!query) return [];
+      let cached = cacheRef.current;
+      if (
+        !cached ||
+        cached.notes !== notes ||
+        cached.notesBase !== notesBase ||
+        cached.searchDir !== searchDir ||
+        cached.searchContent !== searchContent ||
+        cached.searchHashTag !== searchHashTag ||
+        cached.extendedSearch !== extendedSearch
+      ) {
+        const searchNotes =
+          notesBase.length > 0
+            ? notesBase
+            : notes
+                .values()
+                .filter((note) =>
+                  searchDir
+                    ? note.is_dir
+                    : !note.is_dir && checkFileIsMd(note.id),
+                );
+        cached = {
+          notes,
+          notesBase,
+          searchDir,
+          searchContent,
+          searchHashTag,
+          extendedSearch,
+          fuse: initFuse(
+            searchNotes,
+            searchContent,
+            searchHashTag,
+            extendedSearch,
+          ),
+        };
+        cacheRef.current = cached;
+      }
+      return cached.fuse.search(query, { limit: numOfResults });
     },
-    [fuse, numOfResults],
+    [
+      notes,
+      notesBase,
+      searchDir,
+      searchContent,
+      searchHashTag,
+      extendedSearch,
+      numOfResults,
+    ],
   );
   return search;
 }

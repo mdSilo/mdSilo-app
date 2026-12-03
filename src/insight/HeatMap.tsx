@@ -146,7 +146,13 @@ export default function HeatMap(props: HeatMapProps) {
  * A day: its color; or, both written and read that day (all), split by a
  * slash: written above it, read below.
  */
-type DayCell = { date: string; style: string; read?: string; tip: string };
+type DayCell = {
+  date: string;
+  style: string;
+  read?: string;
+  tip: string;
+  future?: boolean;
+};
 
 const CELL = 11;
 
@@ -166,7 +172,7 @@ function WeekHeatMap({ days, weekIdx, onClick }: WeekProps) {
           <g
             key={`day-${dayIdx}`}
             className="cursor-pointer"
-            onClick={() => onClick(day.date)}
+            onClick={day.future ? undefined : () => onClick(day.date)}
           >
             <title>{day.tip}</title>
             <rect
@@ -226,6 +232,7 @@ export function buildWeeks(
       const split = !isAfterToday && writing > 0 && reads > 0;
       return {
         date,
+        ...(isAfterToday ? { future: true } : {}),
         style: isAfterToday
           ? "fill-transparent"
           : writing > 0

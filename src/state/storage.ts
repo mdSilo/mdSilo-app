@@ -32,7 +32,12 @@ export const get = async (key: string): Promise<JSON | any> => {
     return storeData.status ? storeData.data : {};
   } else {
     const storeData = localStorage.getItem(key);
-    return storeData ? JSON.parse(storeData) : {};
+    if (!storeData) return {};
+    try {
+      return JSON.parse(storeData);
+    } catch {
+      return {};
+    }
   }
 };
 

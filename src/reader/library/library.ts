@@ -191,9 +191,21 @@ export const emptyLibrary = (): Library => ({
   books: {},
 });
 
+const isSafeHash = (hash: string) =>
+  !/[/\\]|\.\.|^\./.test(hash) && !hash.includes("\0");
+
+const isSafeWorkspaceRel = (file: string) => {
+  if (!file || file.includes("\0")) return false;
+  const norm = file.replace(/\\/g, "/");
+  if (norm.startsWith("/") || /^[a-z]:/i.test(norm)) return false;
+  return !norm.split("/").some((part) => part === "..");
+};
+
 const libraryPath = (ws: string) => joinPath(ws, DATA_DIR, LIBRARY_FILE);
-const statePath = (ws: string, hash: string) =>
-  joinPath(ws, DATA_DIR, BOOK_STATE_DIR, `${hash}.json`);
+const statePath = (ws: string, hash: string) => {
+  if (!hash || !isSafeHash(hash)) throw new Error(`Invalid book hash: ${hash}`);
+  return joinPath(ws, DATA_DIR, BOOK_STATE_DIR, `${hash}.json`);
+};
 
 async function readJson<T>(path: string): Promise<T | undefined> {
   try {
@@ -224,7 +236,8 @@ export async function readLibrary(ws: string): Promise<Library> {
   const lib = await readJson<Partial<Library>>(libraryPath(ws));
   const books: Record<string, BookEntry> = {};
   for (const [hash, entry] of Object.entries(lib?.books ?? {})) {
-    if (entry?.file) books[hash] = { ...entry, hash };
+    if (entry?.file && isSafeHash(hash) && isSafeWorkspaceRel(entry.file))
+      books[hash] = { ...entry, hash };
   }
   setLibraryBooks(ws, books);
   return { version: LIBRARY_VERSION, books };
@@ -683,14 +696,19 @@ export async function importBookData(
     }
   }
   const readingDir = joinPath(ws, READING_DIR);
-  const dot = name.lastIndexOf(".");
+  const safeName =
+    (name.split(/[\\/]/).pop() ?? "").replace(/^\.+/, "").trim() || "book";
+  const dot = safeName.lastIndexOf(".");
   const [stem, ext] =
-    dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
+    dot > 0 ? [safeName.slice(0, dot), safeName.slice(dot)] : [safeName, ""];
   // its id, as the library's: of a few chunks, not all of it
   const blob = data instanceof Blob ? data : new Blob([data as BlobPart]);
   let hash: string | undefined;
   for (let i = 0; i < 100; i++) {
-    const target = joinPath(readingDir, i === 0 ? name : `${stem}-${i}${ext}`);
+    const target = joinPath(
+      readingDir,
+      i === 0 ? safeName : `${stem}-${i}${ext}`,
+    );
     if (await invoke<boolean>("file_exist", { filePath: target })) {
       // the same book there already, e.g. a text file imported again
       hash ??= await partialMd5(blob);

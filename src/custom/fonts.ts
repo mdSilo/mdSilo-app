@@ -75,7 +75,8 @@ export const BUNDLED_FONTS: FontOption[] = [
 
 export const FONT_FILE_TYPES = ["ttf", "otf", "woff", "woff2"];
 
-const quote = (family: string) => `'${family.replace(/['\\]/g, "")}'`;
+const quote = (family: string) =>
+  `'${family.replace(/['"\\\r\n\f;{}<>]/g, "")}'`;
 
 /** The CSS `font-family` of a font id, '' for the default. */
 export function fontFamilyOf(

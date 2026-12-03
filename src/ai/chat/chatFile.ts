@@ -25,6 +25,8 @@ const escapeHref = (href: string) =>
     c === "(" ? "%28" : c === ")" ? "%29" : "%20",
   );
 
+const MAX_CITATIONS = 10_000;
+
 /** The `[n](href)` links of an answer kept back as `[n]` citations, and their passages. */
 export function unlinkCitations(text: string): {
   text: string;
@@ -33,8 +35,10 @@ export function unlinkCitations(text: string): {
   const sources: Chunk[] = [];
   const plain = text.replace(
     /\[(\d+)\]\(([^)\s]+)\)/g,
-    (_all, n: string, href: string) => {
-      sources[Number(n) - 1] = { text: "", href };
+    (all, n: string, href: string) => {
+      const idx = Number(n);
+      if (!Number.isInteger(idx) || idx < 1 || idx > MAX_CITATIONS) return all;
+      sources[idx - 1] = { text: "", href };
       return `[${n}]`;
     },
   );
@@ -70,7 +74,7 @@ export function chatMarkdown(meta: ChatMeta, messages: ChatMsg[]): string {
         const attached = m.attached?.text.trim()
           ? `${quoted(m.attached.text)}\n>\n> — ${
               m.attached.href
-                ? `[${(m.attached.from ?? "source").replace(/[[\]]/g, "")}](${m.attached.href})`
+                ? `[${(m.attached.from ?? "source").replace(/[[\]]/g, "")}](${escapeHref(m.attached.href)})`
                 : (m.attached.from ?? "")
             }\n\n`
           : "";
@@ -105,13 +109,36 @@ export function parseChat(markdown: string): {
     }
   }
   const messages: ChatMsg[] = [];
-  const heads = [...body.matchAll(/^### (Me|AI)(?: · (.+))?\s*$/gm)];
+  const heads: { index: number; end: number; who: string; model?: string }[] =
+    [];
+  let fence: string | null = null;
+  let offset = 0;
+  for (const line of body.split(/(?<=\n)/)) {
+    const bare = line.replace(/\r?\n$/, "");
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(bare);
+    if (fence) {
+      if (fenceMatch && fenceMatch[1][0] === fence[0] && fenceMatch[1].length >= fence.length)
+        fence = null;
+    } else if (fenceMatch) {
+      fence = fenceMatch[1];
+    } else {
+      const m = /^### (Me|AI)(?: · (.+))?\s*$/.exec(bare);
+      if (m)
+        heads.push({
+          index: offset,
+          end: offset + line.length,
+          who: m[1],
+          model: m[2]?.trim(),
+        });
+    }
+    offset += line.length;
+  }
   heads.forEach((head, i) => {
-    const start = (head.index ?? 0) + head[0].length;
+    const start = head.end;
     const end = heads[i + 1]?.index ?? body.length;
     const text = body.slice(start, end).trim();
     const id = `m${i}`;
-    if (head[1] === "Me") messages.push({ id, role: "user", text });
+    if (head.who === "Me") messages.push({ id, role: "user", text });
     else {
       const cited = unlinkCitations(text);
       messages.push({
@@ -119,7 +146,7 @@ export function parseChat(markdown: string): {
         role: "assistant",
         text: cited.text,
         ...(cited.sources.length > 0 ? { sources: cited.sources } : {}),
-        ...(head[2] ? { model: head[2].trim() } : {}),
+        ...(head.model ? { model: head.model } : {}),
       });
     }
   });

@@ -28,7 +28,7 @@ export function insertAtCursor(noteId: string, text: string): boolean {
   return true;
 }
 
-type State = "idle" | "recording" | "transcribing";
+type State = "idle" | "starting" | "recording" | "transcribing";
 
 /**
  * Dictation (docs/ai.md, "Audio"): a click records, another stops; the speech
@@ -54,6 +54,7 @@ export default function DictateButton({
   const [state, setState] = useState<State>("idle");
   const [error, setError] = useState("");
   const recorder = useRef<MediaRecorder | null>(null);
+  const activeSession = useRef(0);
 
   useEffect(() => {
     if (!loaded)
@@ -63,33 +64,54 @@ export default function DictateButton({
         .catch(() => undefined);
   }, [loaded]);
   // the note left while recording: stopped, nothing sent
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    const sessionRef = activeSession;
+    sessionRef.current++;
+    setState("idle");
+    return () => {
+      sessionRef.current++;
       const r = recorder.current;
+      recorder.current = null;
       if (r && r.state !== "inactive") {
         r.ondataavailable = null;
         r.onstop = null;
+        r.onerror = null;
         r.stop();
         r.stream.getTracks().forEach((track) => track.stop());
       }
-    },
-    [noteId],
-  );
+    };
+  }, [noteId]);
 
   if (!can || !canRecord()) return null;
 
   const start = async () => {
+    if (state !== "idle") return;
+    const session = activeSession.current;
     setError("");
+    setState("starting");
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (session !== activeSession.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       const r = new MediaRecorder(stream);
       const chunks: Blob[] = [];
       r.ondataavailable = (e) => {
         if (e.data.size) chunks.push(e.data);
       };
+      r.onerror = () => {
+        stream.getTracks().forEach((track) => track.stop());
+        if (recorder.current === r) recorder.current = null;
+        if (session === activeSession.current) {
+          setError(t("Recording failed"));
+          setState("idle");
+        }
+      };
       r.onstop = async () => {
         stream.getTracks().forEach((track) => track.stop());
-        recorder.current = null;
+        if (recorder.current === r) recorder.current = null;
+        if (session !== activeSession.current) return;
         setState("transcribing");
         try {
           const type = r.mimeType || chunks[0]?.type || "audio/webm";
@@ -106,6 +128,7 @@ export default function DictateButton({
               type,
             },
           );
+          if (session !== activeSession.current) return;
           const text = segments
             .map((s) => s.text)
             .join(" ")
@@ -113,23 +136,27 @@ export default function DictateButton({
           if (text && !insertAtCursor(noteId, text))
             setError(t("No editor to put the text in"));
         } catch (e) {
-          setError(e instanceof Error ? e.message : String(e));
+          if (session === activeSession.current)
+            setError(e instanceof Error ? e.message : String(e));
         } finally {
-          setState("idle");
+          if (session === activeSession.current) setState("idle");
         }
       };
       recorder.current = r;
       r.start();
       setState("recording");
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (session === activeSession.current) {
+        setError(e instanceof Error ? e.message : String(e));
+        setState("idle");
+      }
     }
   };
 
   const label =
     state === "recording"
       ? t("Stop and put the text in the note")
-      : state === "transcribing"
+      : state === "transcribing" || state === "starting"
         ? t("Transcribing…")
         : error || t("Dictate");
   return (
@@ -138,7 +165,7 @@ export default function DictateButton({
         type="button"
         aria-label={label}
         aria-pressed={state === "recording"}
-        disabled={state === "transcribing"}
+        disabled={state === "transcribing" || state === "starting"}
         className={`flex items-center justify-center w-8 h-8 ${className}`}
         onClick={() =>
           state === "recording" ? recorder.current?.stop() : void start()
@@ -146,7 +173,7 @@ export default function DictateButton({
       >
         {state === "recording" ? (
           <TbPlayerStopFilled size={18} className="text-error" />
-        ) : state === "transcribing" ? (
+        ) : state === "transcribing" || state === "starting" ? (
           <TbLoader2 size={18} className={`animate-spin ${iconClass}`} />
         ) : (
           <TbMicrophone

@@ -58,6 +58,16 @@ function draftOfPreset(preset: Preset, taken: string[]): Draft {
   };
 }
 
+let promptIdSeq = 0;
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
 /** The settings of one provider: saved by its button; Test saves it first. */
 function ProviderForm({
   draft: initial,
@@ -76,7 +86,21 @@ function ProviderForm({
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const listId = useId();
-  useEffect(() => setDraft(initial), [initial]);
+  const initialIdentityRef = useRef(`${initial.id}:${initial.saved}`);
+  const savedHostRef = useRef(initial.saved ? hostOf(initial.baseUrl) : "");
+  useEffect(() => {
+    const idKey = `${initial.id}:${initial.saved}`;
+    if (idKey !== initialIdentityRef.current) {
+      initialIdentityRef.current = idKey;
+      savedHostRef.current = initial.saved ? hostOf(initial.baseUrl) : "";
+      setDraft(initial);
+    } else {
+      // Sync hasKey after save/clear without clobbering in-progress edits
+      setDraft((d) =>
+        d.hasKey === initial.hasKey ? d : { ...d, hasKey: initial.hasKey },
+      );
+    }
+  }, [initial]);
 
   const set = (changes: Partial<Draft>) =>
     setDraft((d) => ({ ...d, ...changes }));
@@ -84,14 +108,29 @@ function ProviderForm({
     setDraft((d) => ({ ...d, settings: { ...d.settings, ...changes } }));
 
   const persist = async (keyChange?: string) => {
+    const nextHost = hostOf(draft.baseUrl);
+    const hostChanged =
+      draft.saved &&
+      draft.hasKey &&
+      savedHostRef.current &&
+      nextHost !== savedHostRef.current;
+    const effectiveKey =
+      keyChange !== undefined
+        ? keyChange
+        : key
+          ? key
+          : hostChanged
+            ? ""
+            : undefined;
     const saved = await save({
       id: draft.id,
       kind: draft.kind,
       label: draft.label.trim() || draft.id,
       baseUrl: draft.baseUrl,
       settings: draft.settings,
-      key: keyChange ?? (key ? key : undefined),
+      key: effectiveKey,
     });
+    savedHostRef.current = hostOf(saved.baseUrl);
     setKey("");
     return saved;
   };
@@ -139,7 +178,27 @@ function ProviderForm({
     });
   const onDelete = () =>
     run(async () => {
-      if (draft.saved) await remove(draft.id);
+      if (draft.saved) {
+        await remove(draft.id);
+        const { aiSettings, setAiSettings } = store.getState();
+        if (
+          aiSettings.chatProvider === draft.id ||
+          aiSettings.fastProvider === draft.id
+        ) {
+          const rest = useAiProviders.getState().providers;
+          setAiSettings({
+            ...aiSettings,
+            chatProvider:
+              aiSettings.chatProvider === draft.id
+                ? (rest[0]?.id ?? "")
+                : aiSettings.chatProvider,
+            fastProvider:
+              aiSettings.fastProvider === draft.id
+                ? ""
+                : aiSettings.fastProvider,
+          });
+        }
+      }
       onDone?.();
       return "";
     });
@@ -276,11 +335,16 @@ function ProviderForm({
           min={1}
           value={draft.settings.maxTokens ?? ""}
           placeholder={t("default")}
-          onChange={(e) =>
-            setSetting({
-              maxTokens: e.target.value ? Number(e.target.value) : undefined,
-            })
-          }
+          onChange={(e) => {
+            const raw = e.target.value.trim();
+            if (!raw) {
+              setSetting({ maxTokens: undefined });
+              return;
+            }
+            const parsed = Math.floor(Number(raw));
+            if (Number.isFinite(parsed) && parsed >= 1)
+              setSetting({ maxTokens: parsed });
+          }}
         />
       </Row>
       <label className="flex items-center gap-2 my-1">
@@ -577,13 +641,15 @@ function SearchServiceSettings() {
   const onSave = async () => {
     setMessage("");
     try {
+      const serviceChanged =
+        Boolean(current) && current?.settings.service !== service;
       await save({
         id: current?.id ?? "web-search",
         kind: "search",
         label: preset.name,
         baseUrl: baseUrl || preset.baseUrl,
         settings: { service },
-        key: key ? key : undefined,
+        key: key ? key : serviceChanged ? "" : undefined,
       });
       setKey("");
       setMessage(t("Saved"));
@@ -748,7 +814,7 @@ function PromptPresets() {
             setDrafts((d) => [
               ...d,
               {
-                id: `p${Date.now().toString(36)}`,
+                id: `p${Date.now().toString(36)}_${++promptIdSeq}`,
                 name: "",
                 prompt: "",
                 where: "workspace",
@@ -813,6 +879,7 @@ function MeaningSearch() {
     if (ws && aiSettings.embeddings) void refresh().catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ws, aiSettings.embeddings]);
+  useEffect(() => () => controller.current?.abort(), []);
   if (!ws) return null;
 
   const build = async () => {

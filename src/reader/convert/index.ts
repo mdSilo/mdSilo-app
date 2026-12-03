@@ -168,11 +168,15 @@ const safeDecode = (s: string) => {
   }
 };
 
+const MEDIA_EXT =
+  /^(jpe?g|png|gif|webp|avif|bmp|svg|ico|mp3|m4a|ogg|opus|wav|flac|mp4|webm|m4v|ogv)$/i;
+
 /**
  * The images (and audio, video) of a page on the device, read into the book:
  * as the notes resolve them, `./a.png` in the root of the notes, `a.png` and
- * `../a.png` from the folder of the page, `/home/me/a.png` as it is. Those
- * not found left as they are.
+ * `../a.png` from the folder of the page, `/home/me/a.png` as it is. Only
+ * recognized media file extensions are embedded; those not found are left as
+ * they are.
  */
 async function localMedia(
   doc: Document,
@@ -184,10 +188,11 @@ async function localMedia(
   const inBook = new Map<string, string>();
   const read = async (file: string) => {
     if (inBook.has(file)) return inBook.get(file);
+    const ext = /\.([\w]+)$/.exec(file)?.[1]?.toLowerCase();
+    if (!ext || !MEDIA_EXT.test(ext)) return undefined;
     const data = await readFile(file);
     if (!data) return undefined;
-    const ext = /\.([\w]+)$/.exec(file)?.[1]?.toLowerCase();
-    const at = `images/${resources.length + 1}${ext ? `.${ext}` : ""}`;
+    const at = `images/${resources.length + 1}.${ext}`;
     resources.push({ path: at, data });
     inBook.set(file, at);
     return at;
@@ -223,6 +228,9 @@ async function localMedia(
 
 type ZipFile = { name: string; data: Uint8Array };
 
+const MAX_ZIP_ENTRY_BYTES = 64 * 1024 * 1024;
+const MAX_ZIP_TOTAL_BYTES = 256 * 1024 * 1024;
+
 /** The files of a zip, folders and the extras of macOS left out. */
 export async function readZip(data: Uint8Array): Promise<ZipFile[]> {
   const zip = await import("foliate-js/vendor/zip.js");
@@ -230,30 +238,45 @@ export async function readZip(data: Uint8Array): Promise<ZipFile[]> {
   const reader = new zip.ZipReader(
     new zip.BlobReader(new Blob([data as BlobPart])),
   );
-  const entries = (await reader.getEntries()) as {
-    filename: string;
-    directory?: boolean;
-    getData?: (w: unknown) => Promise<Blob>;
-  }[];
-  const files: ZipFile[] = [];
-  for (const entry of entries) {
-    const base = entry.filename.split("/").pop() ?? "";
-    // folders, and the extras of macOS
-    if (
-      entry.directory ||
-      !entry.getData ||
-      entry.filename.startsWith("__MACOSX/") ||
-      base.startsWith(".")
-    )
-      continue;
-    const blob = await entry.getData(new zip.BlobWriter());
-    files.push({
-      name: entry.filename,
-      data: new Uint8Array(await blob.arrayBuffer()),
-    });
+  try {
+    const entries = (await reader.getEntries()) as {
+      filename: string;
+      directory?: boolean;
+      uncompressedSize?: number;
+      getData?: (w: unknown) => Promise<Blob>;
+    }[];
+    const files: ZipFile[] = [];
+    let total = 0;
+    for (const entry of entries) {
+      const base = entry.filename.split("/").pop() ?? "";
+      // folders, and the extras of macOS
+      if (
+        entry.directory ||
+        !entry.getData ||
+        entry.filename.startsWith("__MACOSX/") ||
+        base.startsWith(".")
+      )
+        continue;
+      if ((entry.uncompressedSize ?? 0) > MAX_ZIP_ENTRY_BYTES) {
+        throw new Error(`Zip entry too large: ${entry.filename}`);
+      }
+      const blob = await entry.getData(new zip.BlobWriter());
+      if (blob.size > MAX_ZIP_ENTRY_BYTES) {
+        throw new Error(`Zip entry too large: ${entry.filename}`);
+      }
+      total += blob.size;
+      if (total > MAX_ZIP_TOTAL_BYTES) {
+        throw new Error("Zip archive exceeds maximum uncompressed size");
+      }
+      files.push({
+        name: entry.filename,
+        data: new Uint8Array(await blob.arrayBuffer()),
+      });
+    }
+    return files;
+  } finally {
+    await reader.close?.();
   }
-  await reader.close?.();
-  return files;
 }
 
 const IMAGE = /\.(jpe?g|png|gif|webp|avif|bmp|svg)$/i;
@@ -320,7 +343,7 @@ async function zipToBook(
       // a link to another page: to its chapter
       const [target, hash] = value.split("#");
       const dir = page.name.split("/").slice(0, -1);
-      const resolved = [...dir, ...decodeURIComponent(target).split("/")]
+      const resolved = [...dir, ...safeDecode(target).split("/")]
         .reduce<string[]>((acc, part) => {
           if (part === "..") acc.pop();
           else if (part && part !== ".") acc.push(part);

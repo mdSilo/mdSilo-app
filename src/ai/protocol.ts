@@ -87,24 +87,36 @@ function anthropicAssistant(m: Extract<ChatMessage, { role: "assistant" }>) {
   ];
 }
 
+function mergeAnthropicContent(a: any, b: any): any {
+  if (typeof a === "string" && typeof b === "string") return `${a}\n\n${b}`;
+  const toBlocks = (c: any) =>
+    Array.isArray(c) ? c : c ? [{ type: "text", text: String(c) }] : [];
+  return [...toBlocks(a), ...toBlocks(b)];
+}
+
 function anthropicMessages(messages: ChatMessage[]) {
   const out: any[] = [];
   for (const m of messages) {
     if (m.role === "system") continue;
-    if (m.role === "tool") {
-      const result = {
-        type: "tool_result",
-        tool_use_id: m.toolCallId,
-        content: m.content,
-      };
-      // the results of the calls of an answer: one message
-      const last = out[out.length - 1];
-      if (last?.role === "user" && Array.isArray(last.content))
-        last.content.push(result);
-      else out.push({ role: "user", content: [result] });
-    } else if (m.role === "assistant")
-      out.push({ role: "assistant", content: anthropicAssistant(m) });
-    else out.push({ role: "user", content: m.content });
+    const role = m.role === "assistant" ? "assistant" : "user";
+    const content =
+      m.role === "tool"
+        ? [
+            {
+              type: "tool_result",
+              tool_use_id: m.toolCallId,
+              content: m.content,
+            },
+          ]
+        : m.role === "assistant"
+          ? anthropicAssistant(m)
+          : m.content;
+    const last = out[out.length - 1];
+    if (last && last.role === role) {
+      last.content = mergeAnthropicContent(last.content, content);
+    } else {
+      out.push({ role, content });
+    }
   }
   return out;
 }
@@ -243,15 +255,7 @@ function parseBlock(block: string): SseEvent | null {
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-/** The parts of an answer in an event. */
-export function deltasOf(kind: ProviderKind, { data }: SseEvent): Delta[] {
-  if (data === "[DONE]") return [];
-  let json: any;
-  try {
-    json = JSON.parse(data);
-  } catch {
-    return [];
-  }
+function deltasOfJson(kind: ProviderKind, json: any): Delta[] {
   if (!json || typeof json !== "object") return [];
   if (json.error) {
     const message =
@@ -261,6 +265,18 @@ export function deltasOf(kind: ProviderKind, { data }: SseEvent): Delta[] {
     return [{ type: "error", message: String(message) }];
   }
   return kind === "anthropic" ? anthropicDeltas(json) : openaiDeltas(json);
+}
+
+/** The parts of an answer in an event. */
+export function deltasOf(kind: ProviderKind, { data }: SseEvent): Delta[] {
+  if (data === "[DONE]") return [];
+  let json: any;
+  try {
+    json = JSON.parse(data);
+  } catch {
+    return [];
+  }
+  return deltasOfJson(kind, json);
 }
 
 function anthropicDeltas(json: any): Delta[] {
@@ -343,13 +359,14 @@ export class TurnReader {
 
   /** The parts of the answer in an event, read for the turn too. */
   push(event: SseEvent): Delta[] {
+    if (event.data === "[DONE]") return [];
     const json = parse(event.data);
-    const more: Delta[] = [];
-    if (json && typeof json === "object" && !json.error) {
-      if (this.kind === "anthropic") more.push(...this.anthropic(json));
-      else this.openai(json);
-    }
-    return [...deltasOf(this.kind, event), ...more];
+    if (!json || typeof json !== "object") return [];
+    const base = deltasOfJson(this.kind, json);
+    if (json.error) return base;
+    const more =
+      this.kind === "anthropic" ? this.anthropic(json) : (this.openai(json), []);
+    return more.length ? [...base, ...more] : base;
   }
 
   private anthropic(json: any): Delta[] {
@@ -362,10 +379,11 @@ export class TurnReader {
     } else if (json.type === "content_block_delta" && this.blocks[i]) {
       const block = this.blocks[i];
       const d = json.delta ?? {};
-      if (d.type === "text_delta") block.text = (block.text ?? "") + d.text;
+      if (d.type === "text_delta") block.text = (block.text ?? "") + (d.text ?? "");
       else if (d.type === "thinking_delta")
-        block.thinking = (block.thinking ?? "") + d.thinking;
-      else if (d.type === "signature_delta") block.signature = d.signature;
+        block.thinking = (block.thinking ?? "") + (d.thinking ?? "");
+      else if (d.type === "signature_delta")
+        block.signature = (block.signature ?? "") + (d.signature ?? "");
       else if (d.type === "input_json_delta")
         this.inputs[i] += d.partial_json ?? "";
       else if (d.type === "citations_delta" && d.citation)
@@ -408,7 +426,12 @@ export class TurnReader {
     const calls = json.choices?.[0]?.delta?.tool_calls;
     if (!Array.isArray(calls)) return;
     for (const c of calls) {
-      const i = typeof c.index === "number" ? c.index : this.calls.length;
+      const i =
+        typeof c.index === "number"
+          ? c.index
+          : !c.id && this.calls.length > 0
+            ? this.calls.length - 1
+            : this.calls.length;
       const call = (this.calls[i] ??= { id: "", name: "", args: "" });
       if (c.id) call.id = c.id;
       if (c.function?.name) call.name += c.function.name;

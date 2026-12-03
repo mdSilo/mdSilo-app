@@ -46,12 +46,16 @@ pub(super) fn output_of(mut command: Command, input: &str) -> Result<Vec<u8>> {
     .stderr(Stdio::piped())
     .spawn()
     .map_err(|e| e.to_string())?;
-  if let Some(mut stdin) = child.stdin.take() {
-    stdin
-      .write_all(input.as_bytes())
-      .map_err(|e| e.to_string())?;
-  }
-  let output = child.wait_with_output().map_err(|e| e.to_string())?;
+  let stdin = child.stdin.take();
+  let output = std::thread::scope(|s| {
+    if let Some(mut stdin) = stdin {
+      s.spawn(move || {
+        let _ = stdin.write_all(input.as_bytes());
+      });
+    }
+    child.wait_with_output()
+  })
+  .map_err(|e| e.to_string())?;
   if !output.status.success() {
     return Err(format!(
       "The speech failed: {}",

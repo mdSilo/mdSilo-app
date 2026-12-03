@@ -29,14 +29,14 @@
       }
     ],
     "security": {
-      "csp": "default-src blob: data: filesystem: wss: https: tauri: 'unsafe-inline' asset: http://asset.localhost https://asset.localhost ipc: http://ipc.localhost mdsplugin: http://mdsplugin.localhost 'self'; script-src 'self' 'wasm-unsafe-eval' mdsplugin: http://mdsplugin.localhost",
-      "devCsp": "default-src blob: data: filesystem: wss: https: tauri: 'unsafe-inline' asset: http://asset.localhost https://asset.localhost ipc: http://ipc.localhost mdsplugin: http://mdsplugin.localhost 'self' ws://localhost:3000; script-src 'self' 'wasm-unsafe-eval' mdsplugin: http://mdsplugin.localhost",
+      "csp": "default-src blob: data: filesystem: wss: https: tauri: 'unsafe-inline' asset: http://asset.localhost https://asset.localhost ipc: http://ipc.localhost mdsplugin: http://mdsplugin.localhost 'self'; script-src 'self' 'wasm-unsafe-eval' mdsplugin: http://mdsplugin.localhost; object-src 'none'; base-uri 'self'",
+      "devCsp": "default-src blob: data: filesystem: wss: https: tauri: 'unsafe-inline' asset: http://asset.localhost https://asset.localhost ipc: http://ipc.localhost mdsplugin: http://mdsplugin.localhost 'self' ws://localhost:3000; script-src 'self' 'wasm-unsafe-eval' mdsplugin: http://mdsplugin.localhost; object-src 'none'; base-uri 'self'",
       "assetProtocol": {
         "enable": true,
-        "scope": ["**", "**/*"]
+        "scope": []
       }
     },
-    "withGlobalTauri": true
+    "withGlobalTauri": false
   },
   "bundle": {
       "active": true,

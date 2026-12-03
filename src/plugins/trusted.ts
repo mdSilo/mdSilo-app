@@ -41,6 +41,7 @@ type Loaded = {
   contributes: Partial<Contributes>;
   unloads: (() => void)[];
   deactivate?: () => void | Promise<void>;
+  disposed?: boolean;
   error?: string;
 };
 
@@ -185,19 +186,34 @@ function load(plugin: InstalledPlugin): Loaded {
   const main = obsidian ? "__cjs/main.js" : manifest.main;
   entry.ready = importModule(`${pluginUrl(plugin.id, main)}?v=${loads}`)
     .then(async (mod) => {
+      if (entry.disposed) return;
       const activate = obsidian
         ? (await import("./obsidian")).obsidianActivate(
             mod.default as unknown as CommonJs,
             plugin,
           )
         : (mod.activate ?? mod.default);
+      if (entry.disposed) return;
       if (typeof activate !== "function")
         throw new Error("The module has no activate function");
       entry.deactivate = mod.deactivate;
       await activate(api);
+      if (entry.disposed) {
+        const fns = entry.unloads.splice(0);
+        for (const fn of fns) {
+          try {
+            fn();
+          } catch (e) {
+            console.error(`Error on unloading the plugin ${plugin.id}:`, e);
+          }
+        }
+        await Promise.resolve(entry.deactivate?.()).catch((e) =>
+          console.error(`Error on deactivating the plugin ${plugin.id}:`, e),
+        );
+      }
     })
     .catch((e) => {
-      entry.error = errorText(e);
+      if (!entry.disposed) entry.error = errorText(e);
       console.error(`Error on loading the plugin ${plugin.id}:`, e);
     })
     .finally(changed);
@@ -207,10 +223,12 @@ function load(plugin: InstalledPlugin): Loaded {
 function unload(id: string) {
   const entry = loaded.get(id);
   if (!entry) return;
+  entry.disposed = true;
   loaded.delete(id);
   setRuntimeContributes(id, undefined);
   if (entry.extensions.size > 0) extensionsChanged();
-  for (const fn of entry.unloads) {
+  const fns = entry.unloads.splice(0);
+  for (const fn of fns) {
     try {
       fn();
     } catch (e) {

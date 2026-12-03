@@ -17,7 +17,7 @@ export default class Heading extends Node {
 
   get defaultOptions() {
     return {
-      levels: [1, 2, 3, 4],
+      levels: [1, 2, 3, 4, 5, 6],
       collapsed: undefined,
     };
   }
@@ -151,7 +151,7 @@ export default class Heading extends Node {
     const { top, left } = event.currentTarget.getBoundingClientRect();
     const result = view.posAtCoords({ top, left });
 
-    if (result) {
+    if (result && result.inside >= 0) {
       const node = view.state.doc.nodeAt(result.inside);
 
       if (node) {

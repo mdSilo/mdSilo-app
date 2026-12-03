@@ -187,6 +187,7 @@ impl Git2Repo {
   fn blob(&self, entry: &Option<IndexEntry>) -> Result<Option<Vec<u8>>> {
     entry
       .as_ref()
+      .filter(|e| e.mode != 0o160000) // skip gitlinks / submodules
       .map(|e| {
         self
           .repo
@@ -209,6 +210,9 @@ fn tree_of_dir(repo: &Repository, dir: &Path) -> Result<Option<Oid>> {
   for entry in entries {
     let name = entry.file_name();
     let Some(name) = name.to_str() else { continue };
+    if name == ".git" {
+      continue;
+    }
     let kind = entry.file_type().map_err(|e| e.to_string())?;
     if kind.is_dir() {
       if let Some(tree) = tree_of_dir(repo, &entry.path())? {
@@ -368,21 +372,39 @@ impl Repo for Git2Repo {
 
   fn fetch(&mut self, remote: &Remote, branch: &str) -> Result<Option<CommitId>> {
     let tracking = format!("refs/remotes/{REMOTE}/{branch}");
-    // fetched again below if the remote has it: gone if deleted there
-    if let Ok(mut reference) = self.repo.find_reference(&tracking) {
-      reference.delete().map_err(err)?;
-    }
     let mut git_remote = self.remote(&remote.url)?;
     let refspec = format!("+refs/heads/{branch}:{tracking}");
     let mut opts = FetchOptions::new();
     opts.download_tags(AutotagOption::None);
+    // Fetch into a temporary ref first so a failed network fetch
+    // never destroys the previous tracking reference.
+    let tmp_tracking = format!("refs/mdsilo-fetch/{branch}");
+    if let Ok(mut reference) = self.repo.find_reference(&tmp_tracking) {
+      let _ = reference.delete();
+    }
+    let tmp_refspec = format!("+refs/heads/{branch}:{tmp_tracking}");
     with_credentials(&remote.url, remote.credentials.as_ref(), || {
-      git_remote.fetch(&[&refspec], Some(&mut opts), None)
+      git_remote.fetch(&[&tmp_refspec], Some(&mut opts), None)
     })
     .map_err(err)?;
-    match self.repo.refname_to_id(&tracking) {
-      Ok(id) => Ok(Some(id.to_string())),
-      Err(e) if e.code() == ErrorCode::NotFound => Ok(None),
+    match self.repo.refname_to_id(&tmp_tracking) {
+      Ok(id) => {
+        self
+          .repo
+          .reference(&tracking, id, true, "mdsilo sync fetch")
+          .map_err(err)?;
+        if let Ok(mut tmp) = self.repo.find_reference(&tmp_tracking) {
+          let _ = tmp.delete();
+        }
+        Ok(Some(id.to_string()))
+      }
+      Err(e) if e.code() == ErrorCode::NotFound => {
+        if let Ok(mut reference) = self.repo.find_reference(&tracking) {
+          let _ = reference.delete();
+        }
+        let _ = refspec;
+        Ok(None)
+      }
       Err(e) => Err(err(e)),
     }
   }
@@ -462,15 +484,46 @@ impl Repo for Git2Repo {
           continue;
         };
         let path = String::from_utf8_lossy(&entry.path).into_owned();
-        let mode = entry.mode;
+        // Regular file mode for resolved blobs (never write regular bytes as a
+        // symlink 0o120000 or submodule 0o160000).
+        let mode = if entry.mode == 0o100755 {
+          0o100755
+        } else {
+          0o100644
+        };
         let conflict = Conflict {
           path: path.clone(),
           base: self.blob(&found.ancestor)?,
           ours: self.blob(&found.our)?,
           theirs: self.blob(&found.their)?,
         };
-        let resolved = resolve(&conflict);
+        let mut resolved = resolve(&conflict);
         index.conflict_remove(Path::new(&path)).map_err(err)?;
+        // If a conflict copy collides with an entry already present in the
+        // merged index (e.g. from theirs or an earlier conflict in the same
+        // merge), pick a free suffixed name so nothing is silently overwritten.
+        if let Some(copy_path) = resolved.copy.clone()
+          && index.get_path(Path::new(&copy_path), 0).is_some()
+        {
+          let (stem, ext) = match copy_path.rsplit_once('.') {
+            Some((s, e)) if !s.ends_with('/') => (s.to_string(), format!(".{e}")),
+            _ => (copy_path.clone(), String::new()),
+          };
+          let mut n = 2usize;
+          let unique = loop {
+            let cand = format!("{stem} {n}{ext}");
+            if index.get_path(Path::new(&cand), 0).is_none() {
+              break cand;
+            }
+            n += 1;
+          };
+          for (file, _) in &mut resolved.writes {
+            if *file == copy_path {
+              *file = unique.clone();
+            }
+          }
+          resolved.copy = Some(unique);
+        }
         for (file, data) in &resolved.writes {
           match data {
             Some(data) => {

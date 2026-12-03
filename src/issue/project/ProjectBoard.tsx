@@ -7,7 +7,6 @@ import {
   DragOverlay,
   DragStartEvent,
   MouseSensor,
-  PointerSensor,
   TouchSensor,
   closestCenter,
   closestCorners,
@@ -170,7 +169,6 @@ export default function ProjectBoard({
     useSensor(TouchSensor, {
       activationConstraint: { delay: 250, tolerance: 5 },
     }),
-    useSensor(PointerSensor, { activationConstraint: { distance: 10 } }),
   );
 
   const onDragStart = (e: DragStartEvent) => {

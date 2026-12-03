@@ -238,10 +238,19 @@ impl Book {
 /// The height of the covers cached, as COVER_HEIGHT of
 /// src/reader/library/covers.ts.
 const COVER_HEIGHT: f64 = 320.0;
+/// Cap decoded cover dimensions to prevent OOM on malformed images.
+const MAX_COVER_PIXELS: u64 = 100_000_000;
 
 /// A smaller JPEG of a cover, as the webview makes them: transparent pixels
 /// black, as on a canvas. None if not an image read here (e.g. SVG).
 pub fn thumbnail(bytes: &[u8]) -> Option<Vec<u8>> {
+  let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+    .with_guessed_format()
+    .ok()?;
+  let (dw, dh) = reader.into_dimensions().ok()?;
+  if (dw as u64).saturating_mul(dh as u64) > MAX_COVER_PIXELS {
+    return None;
+  }
   let image = image::load_from_memory(bytes).ok()?;
   let (w, h) = (image.width() as f64, image.height() as f64);
   let scale = (COVER_HEIGHT / h).min(1.0);
@@ -356,6 +365,8 @@ pub async fn book_index_text(
       }
     };
     if sections.is_empty() {
+      // Mark empty/fixed-layout books indexed so they aren't re-opened on every open
+      let _ = index::index_book_sections(&hash, &title, &[]);
       return true;
     }
     index::index_book_sections(&hash, &title, &sections)

@@ -58,12 +58,161 @@ static HTTP: LazyLock<reqwest::Result<reqwest::Client>> = LazyLock::new(|| {
     .build()
 });
 
+/// A client that never follows redirects automatically, used for public-only
+/// fetches (e.g. AI `fetch_page`) so every redirect hop is checked against
+/// private/loopback/link-local ranges.
+static HTTP_NO_REDIRECT: LazyLock<reqwest::Result<reqwest::Client>> =
+  LazyLock::new(|| {
+    reqwest::Client::builder()
+      .connect_timeout(Duration::from_secs(15))
+      .pool_idle_timeout(Duration::from_secs(60))
+      .redirect(reqwest::redirect::Policy::none())
+      .build()
+  });
+
 fn http() -> Result<&'static reqwest::Client, String> {
   HTTP.as_ref().map_err(|e| e.to_string())
 }
 
+fn http_no_redirect() -> Result<&'static reqwest::Client, String> {
+  HTTP_NO_REDIRECT.as_ref().map_err(|e| e.to_string())
+}
+
+fn is_public_ipv4(ip: std::net::Ipv4Addr) -> bool {
+  let o = ip.octets();
+  !(ip.is_private()
+    || ip.is_loopback()
+    || ip.is_link_local()
+    || ip.is_broadcast()
+    || ip.is_documentation()
+    || ip.is_unspecified()
+    || ip.is_multicast()
+    || o[0] == 0
+    || (o[0] == 100 && (o[1] & 0xc0) == 64)
+    || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+    || (o[0] == 198 && (o[1] & 0xfe) == 18)
+    || o[0] >= 240)
+}
+
+fn is_public_ip(ip: std::net::IpAddr) -> bool {
+  match ip {
+    std::net::IpAddr::V4(v4) => is_public_ipv4(v4),
+    std::net::IpAddr::V6(v6) => {
+      if let Some(v4) = v6.to_ipv4_mapped() {
+        return is_public_ipv4(v4);
+      }
+      let s = v6.segments();
+      if v6.is_loopback()
+        || v6.is_unspecified()
+        || v6.is_multicast()
+        || (s[0] & 0xfe00) == 0xfc00
+        || (s[0] & 0xffc0) == 0xfe80
+        || (s[0] & 0xffc0) == 0xfec0
+        || (s[0] == 0x2001 && s[1] == 0x0db8)
+        || (s[0] == 0x0064 && s[1] == 0xff9b)
+      {
+        return false;
+      }
+      if s[0] == 0x2002 {
+        let embedded = std::net::Ipv4Addr::new(
+          (s[1] >> 8) as u8,
+          (s[1] & 0xff) as u8,
+          (s[2] >> 8) as u8,
+          (s[2] & 0xff) as u8,
+        );
+        return is_public_ipv4(embedded);
+      }
+      if s[0..6] == [0, 0, 0, 0, 0, 0] {
+        let embedded = std::net::Ipv4Addr::new(
+          (s[6] >> 8) as u8,
+          (s[6] & 0xff) as u8,
+          (s[7] >> 8) as u8,
+          (s[7] & 0xff) as u8,
+        );
+        return is_public_ipv4(embedded);
+      }
+      true
+    }
+  }
+}
+
+async fn check_public_url(parsed: &reqwest::Url) -> Result<(), String> {
+  if !matches!(parsed.scheme(), "http" | "https") {
+    return Err(format!("not a web url: {parsed}"));
+  }
+  if !parsed.username().is_empty() || parsed.password().is_some() {
+    return Err("URLs with credentials are not allowed".into());
+  }
+  let host = parsed
+    .host()
+    .ok_or_else(|| format!("missing host: {parsed}"))?;
+  match host {
+    url::Host::Ipv4(v4) => {
+      if !is_public_ipv4(v4) {
+        return Err(format!("private address blocked: {v4}"));
+      }
+      Ok(())
+    }
+    url::Host::Ipv6(v6) => {
+      if !is_public_ip(std::net::IpAddr::V6(v6)) {
+        return Err(format!("private address blocked: {v6}"));
+      }
+      Ok(())
+    }
+    url::Host::Domain(domain) => {
+      let lower = domain.trim_end_matches('.').to_ascii_lowercase();
+      if lower.is_empty()
+        || lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+      {
+        return Err(format!("private host blocked: {domain}"));
+      }
+      let port = parsed.port_or_known_default().unwrap_or(80);
+      let lookup = format!("{lower}:{port}");
+      let addrs = tauri::async_runtime::spawn_blocking(move || {
+        use std::net::ToSocketAddrs;
+        lookup
+          .to_socket_addrs()
+          .map(|it| it.map(|sa| sa.ip()).collect::<Vec<_>>())
+      })
+      .await
+      .map_err(|e| e.to_string())?
+      .map_err(|e| format!("DNS resolution failed for {domain}: {e}"))?;
+      if addrs.is_empty() {
+        return Err(format!("no address resolved for {domain}"));
+      }
+      for ip in addrs {
+        if !is_public_ip(ip) {
+          return Err(format!("private address blocked: {domain} -> {ip}"));
+        }
+      }
+      Ok(())
+    }
+  }
+}
+
 /// The longest a feed takes to fetch.
 const FEED_TIMEOUT: u64 = 60;
+
+async fn read_bytes_limited(
+  mut response: reqwest::Response,
+  max: usize,
+  url: &str,
+) -> Result<Vec<u8>, String> {
+  if response.content_length().is_some_and(|n| n > max as u64) {
+    return Err(format!("{url}: too big"));
+  }
+  let mut out = Vec::new();
+  while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+    if out.len().saturating_add(chunk.len()) > max {
+      return Err(format!("{url}: too big"));
+    }
+    out.extend_from_slice(&chunk);
+  }
+  Ok(out)
+}
 
 // 0- get content bytes
 pub async fn get_feed_content(url: &str) -> Option<Bytes> {
@@ -83,18 +232,15 @@ pub async fn get_feed_content(url: &str) -> Option<Bytes> {
   match response {
     Ok(response) => match response.status() {
       reqwest::StatusCode::OK => {
-        let content = match response.bytes().await {
-          Ok(ctn) => ctn,
+        match read_bytes_limited(response, MAX_FETCH_BYTES, url).await {
+          Ok(ctn) => Some(Bytes::from(ctn)),
           Err(e) => {
             log_error(format!(
-              "Err on [get_feed_content: process response bytes]: {:?}",
-              e
+              "Err on [get_feed_content: process response bytes]: {e}"
             ));
-            return None;
+            None
           }
-        };
-
-        Some(content)
+        }
       }
       _status => {
         log_error(format!(
@@ -480,9 +626,10 @@ const MAX_FILE_BYTES: usize = 1 << 30;
 pub async fn fetch_url(
   url: String,
   max_bytes: Option<usize>,
+  public_only: Option<bool>,
 ) -> Result<tauri::ipc::Response, String> {
   Ok(tauri::ipc::Response::new(
-    fetch_bytes(&url, max_bytes).await?,
+    fetch_bytes(&url, max_bytes, public_only.unwrap_or(false)).await?,
   ))
 }
 
@@ -491,7 +638,7 @@ pub async fn fetch_url(
 /// page shows it, not as big as the site has it.
 #[command]
 pub async fn fetch_image(url: String) -> Result<tauri::ipc::Response, String> {
-  let bytes = fetch_bytes(&url, None).await?;
+  let bytes = fetch_bytes(&url, None, false).await?;
   let bytes = tauri::async_runtime::spawn_blocking(move || {
     crate::book_images::shrink(&bytes, true).unwrap_or(bytes)
   })
@@ -503,46 +650,84 @@ pub async fn fetch_image(url: String) -> Result<tauri::ipc::Response, String> {
 async fn fetch_bytes(
   url: &str,
   max_bytes: Option<usize>,
+  public_only: bool,
 ) -> Result<Vec<u8>, String> {
-  let parsed = reqwest::Url::parse(url).map_err(|e| e.to_string())?;
-  if !matches!(parsed.scheme(), "http" | "https") {
+  let mut current = reqwest::Url::parse(url).map_err(|e| e.to_string())?;
+  if !matches!(current.scheme(), "http" | "https") {
     return Err(format!("not a web url: {url}"));
   }
   let max = max_bytes.map_or(MAX_FETCH_BYTES, |n| n.min(MAX_FILE_BYTES));
   // a big file takes its time
   let timeout = if max > MAX_FETCH_BYTES { 600 } else { 30 };
-  let response = http()?
-    .get(parsed)
-    .header(reqwest::header::USER_AGENT, PAGE_USER_AGENT)
-    .timeout(Duration::from_secs(timeout))
-    .send()
+  if !public_only {
+    let response = http()?
+      .get(current)
+      .header(reqwest::header::USER_AGENT, PAGE_USER_AGENT)
+      .timeout(Duration::from_secs(timeout))
+      .send()
+      .await
+      .map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+      return Err(format!("{url}: {}", response.status()));
+    }
+    return read_bytes_limited(response, max, url).await;
+  }
+
+  let client = http_no_redirect()?;
+  for _ in 0..=5 {
+    check_public_url(&current).await?;
+    let response = client
+      .get(current.clone())
+      .header(reqwest::header::USER_AGENT, PAGE_USER_AGENT)
+      .timeout(Duration::from_secs(timeout))
+      .send()
+      .await
+      .map_err(|e| e.to_string())?;
+    if response.status().is_redirection() {
+      let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| format!("{current}: redirect without Location"))?;
+      current = current.join(location).map_err(|e| e.to_string())?;
+      continue;
+    }
+    if !response.status().is_success() {
+      return Err(format!("{current}: {}", response.status()));
+    }
+    return read_bytes_limited(response, max, current.as_str()).await;
+  }
+  Err(format!("{url}: too many redirects"))
+}
+
+async fn blocking_db<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+  tauri::async_runtime::spawn_blocking(f)
     .await
-    .map_err(|e| e.to_string())?;
-  if !response.status().is_success() {
-    return Err(format!("{url}: {}", response.status()));
-  }
-  if response.content_length().is_some_and(|n| n as usize > max) {
-    return Err(format!("{url}: too big"));
-  }
-  let bytes = response.bytes().await.map_err(|e| e.to_string())?;
-  if bytes.len() > max {
-    return Err(format!("{url}: too big"));
-  }
-  Ok(bytes.to_vec())
+    .expect("db task failed")
 }
 
 /// Starred articles synced from another device, see src/feed/feedSync.ts
 #[command]
-pub fn add_starred_articles(articles: Vec<NewArticle>) -> usize {
-  db::add_starred_articles(articles)
+pub async fn add_starred_articles(articles: Vec<NewArticle>) -> usize {
+  blocking_db(move || db::add_starred_articles(articles)).await
 }
 
 #[command]
 pub async fn import_channels(url_list: Vec<String>) -> usize {
   let mut import_num = 0;
-  for url in &url_list {
-    let res = add_channel(url.to_string(), "rss".to_string(), None).await;
-    import_num += res;
+  for chunk in url_list.chunks(6) {
+    let mut handles = Vec::with_capacity(chunk.len());
+    for url in chunk {
+      let url = url.clone();
+      handles.push(tauri::async_runtime::spawn(async move {
+        add_channel(url, "rss".to_string(), None).await
+      }));
+    }
+    for handle in handles {
+      if let Ok(res) = handle.await {
+        import_num += res;
+      }
+    }
   }
 
   import_num
@@ -550,17 +735,18 @@ pub async fn import_channels(url_list: Vec<String>) -> usize {
 
 #[command]
 pub async fn get_channels() -> Vec<Channel> {
-  db::get_channels()
+  blocking_db(db::get_channels).await
 }
 
 #[command]
-pub fn delete_channel(link: String) -> usize {
-  db::delete_channel(link)
+pub async fn delete_channel(link: String) -> usize {
+  blocking_db(move || db::delete_channel(link)).await
 }
 
 #[command]
 pub async fn add_articles_with_channel(link: String) -> usize {
-  let channel = db::get_channel_by_link(link.clone());
+  let link_clone = link.clone();
+  let channel = blocking_db(move || db::get_channel_by_link(link_clone)).await;
   match channel {
     Some(channel) => {
       let res = match process_feed(&channel.link, &channel.ty, None).await {
@@ -569,68 +755,73 @@ pub async fn add_articles_with_channel(link: String) -> usize {
       };
       let articles = res.1;
 
-      db::add_articles(String::from(&link), articles)
+      blocking_db(move || db::add_articles(link, articles)).await
     }
     None => 0,
   }
 }
 
 #[command]
-pub fn get_articles(
+pub async fn get_articles(
   feed_link: Option<String>,
   read_status: Option<i32>,
   star_status: Option<i32>,
 ) -> Vec<Article> {
-  db::get_articles(db::ArticleFilter {
-    feed_link,
-    read_status,
-    star_status,
+  blocking_db(move || {
+    db::get_articles(db::ArticleFilter {
+      feed_link,
+      read_status,
+      star_status,
+    })
   })
+  .await
 }
 
 #[command]
-pub fn get_unread_num() -> HashMap<String, i32> {
-  let record = db::get_unread_num();
-
-  record
-    .into_iter()
-    .map(|r| (r.feed_link.clone(), r.unread_count))
-    .collect::<HashMap<String, i32>>()
+pub async fn get_unread_num() -> HashMap<String, i32> {
+  blocking_db(|| {
+    let record = db::get_unread_num();
+    record
+      .into_iter()
+      .map(|r| (r.feed_link.clone(), r.unread_count))
+      .collect::<HashMap<String, i32>>()
+  })
+  .await
 }
 
 #[command]
-pub fn get_article_by_url(url: String) -> Option<Article> {
-  db::get_article_by_url(url)
+pub async fn get_article_by_url(url: String) -> Option<Article> {
+  blocking_db(move || db::get_article_by_url(url)).await
 }
 
 #[command]
-pub fn update_article_read_status(url: String, status: i32) -> usize {
-  db::update_article_read_status(url, status)
+pub async fn update_article_read_status(url: String, status: i32) -> usize {
+  blocking_db(move || db::update_article_read_status(url, status)).await
 }
 
 #[command]
-pub fn update_article_star_status(url: String, status: i32) -> usize {
-  db::update_article_star_status(url, status)
+pub async fn update_article_star_status(url: String, status: i32) -> usize {
+  blocking_db(move || db::update_article_star_status(url, status)).await
 }
 
 #[command]
-pub fn update_all_read_status(feed_link: String, read_status: i32) -> usize {
-  db::update_articles_read_status(feed_link, read_status)
+pub async fn update_all_read_status(feed_link: String, read_status: i32) -> usize {
+  blocking_db(move || db::update_articles_read_status(feed_link, read_status)).await
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
 
-  #[test]
-  fn test_delete_channel() {
+  #[tokio::test]
+  async fn test_delete_channel() {
     let url = "https://mdsilo.com";
-    delete_channel(String::from(url));
+    delete_channel(String::from(url)).await;
   }
 
-  #[test]
-  fn test_get_unread_num() {
-    get_unread_num();
+  #[tokio::test]
+  async fn test_get_unread_num() {
+    get_unread_num().await;
   }
 
   #[test]

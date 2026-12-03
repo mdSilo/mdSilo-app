@@ -16,7 +16,7 @@ pub mod resolve;
 #[cfg(test)]
 mod tests;
 
-use crate::atomic::write_atomic;
+use crate::atomic::write_atomic_private;
 use http::Credentials;
 use repo::{Author, Relation, Remote, Repo, Result};
 use resolve::resolve;
@@ -128,9 +128,19 @@ struct StoredCredentials {
 }
 
 pub(crate) fn credentials_file() -> Result<PathBuf> {
-  crate::storage::data_dir()
-    .map(|dir| dir.join("sync-credentials.json"))
+  crate::storage::secret_file("sync-credentials.json")
     .ok_or_else(|| "No data dir for the credentials".into())
+}
+
+fn same_origin(a: &str, b: &str) -> bool {
+  match (url::Url::parse(a), url::Url::parse(b)) {
+    (Ok(ua), Ok(ub)) => {
+      ua.scheme() == ub.scheme()
+        && ua.host_str() == ub.host_str()
+        && ua.port_or_known_default() == ub.port_or_known_default()
+    }
+    _ => a == b,
+  }
 }
 
 fn read_store(file: &Path) -> CredentialStore {
@@ -165,12 +175,7 @@ fn save_credentials(
     None => store.remotes.remove(url),
   };
   let data = serde_json::to_vec_pretty(&store).map_err(|e| e.to_string())?;
-  write_atomic(file, &data).map_err(|e| e.to_string())?;
-  #[cfg(unix)]
-  {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600));
-  }
+  write_atomic_private(file, &data).map_err(|e| e.to_string())?;
   Ok(())
 }
 
@@ -274,9 +279,11 @@ pub(crate) fn setup_in(
     .unwrap_or_else(|| DEFAULT_USERNAME.to_string());
   let token = match setup.token {
     Some(token) => Some(token.trim().to_string()).filter(|t| !t.is_empty()),
-    // kept, also when the URL changed
+    // kept when the URL stays on the same origin (e.g. another repo on the
+    // same host), never carried across different hosts
     None => old_url
       .as_deref()
+      .filter(|old| same_origin(old, &url))
       .and_then(|old| load_credentials(file, old))
       .or_else(|| load_credentials(file, &url))
       .map(|c| c.token),

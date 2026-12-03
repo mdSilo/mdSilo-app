@@ -90,6 +90,8 @@ export async function migrateToWorkspace(ws: string): Promise<MigrationResult> {
   }
 
   const result: MigrationResult = { moved: [], skipped: [] };
+  const skippedTop = new Set<string>();
+  let snapshotPath: string | undefined;
   const entries = await invoke<{ file_name: string; is_hidden: boolean }[]>(
     "list_directory",
     { dir: ws },
@@ -98,7 +100,7 @@ export async function migrateToWorkspace(ws: string): Promise<MigrationResult> {
     if (is_hidden || LAYOUT_ENTRIES.has(name)) continue;
     const from = joinPath(ws, name);
     if (name === NOTES_SNAPSHOT) {
-      await invoke("delete_files", { paths: [from] });
+      snapshotPath = from;
       continue;
     }
     const to = LEGACY_DATA_FILES.includes(name)
@@ -106,17 +108,23 @@ export async function migrateToWorkspace(ws: string): Promise<MigrationResult> {
       : joinPath(ws, migratedRelPath(name));
     if (await exists(to)) {
       result.skipped.push(name);
+      skippedTop.add(name);
       continue;
     }
     if (await invoke<boolean>("rename_file", { fromPath: from, toPath: to })) {
       result.moved.push(name);
     } else {
       result.skipped.push(name);
+      skippedTop.add(name);
     }
   }
 
   // the issues, with the note paths where the notes are now
-  const migrated = mapIssuePaths(issues, (path) => migratedPath(ws, path));
+  const migrated = mapIssuePaths(issues, (path) => {
+    const rel = toWorkspacePath(ws, path);
+    const top = rel.split("/")[0];
+    return skippedTop.has(top) ? path : migratedPath(ws, path);
+  });
   const toStored = (issue: Issue) => ({
     ...issue,
     notes: issue.notes.map((path) => toWorkspacePath(ws, path)),
@@ -138,5 +146,8 @@ export async function migrateToWorkspace(ws: string): Promise<MigrationResult> {
 
   // the marker last: an interrupted migration is still a legacy workspace
   await initLayout(ws);
+  if (snapshotPath) {
+    await invoke("delete_files", { paths: [snapshotPath] });
+  }
   return result;
 }

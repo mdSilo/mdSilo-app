@@ -99,11 +99,16 @@ async function copyFileToAssets(
 
 async function openUrl(url: string): Promise<boolean> {
   if (!url) return false;
-  if (/^[a-z][a-z0-9+.-]*:/i.test(url) && !/^file:/i.test(url)) {
-    return Boolean(window.open(url, "_blank", "noopener"));
+  const trimmed = url.trim();
+  if (/^(https?|mailto|tel):/i.test(trimmed)) {
+    return Boolean(window.open(trimmed, "_blank", "noopener,noreferrer"));
+  }
+  // Reject other URI schemes (e.g. javascript:, data:, vbscript:)
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) && !/^file:/i.test(trimmed)) {
+    return false;
   }
   // a path in the virtual file system
-  const path = normalize(decodeURI(url.replace(/^file:\/\//i, "")));
+  const path = normalize(decodeURI(trimmed.replace(/^file:\/\//i, "")));
   const entry = await fs.stat(path);
   if (!entry) return false;
   if (entry.is_dir) {
@@ -136,7 +141,8 @@ export const commands: Record<string, Command> = {
   // feed
   fetch_feed: ({ url }) => feed.fetchFeed(url),
   add_channel: ({ url, ty, title }) => feed.addChannel(url, ty, title ?? null),
-  fetch_url: ({ url }) => feed.fetchUrl(url),
+  fetch_url: ({ url, public_only }) =>
+    feed.fetchUrl(url, Boolean(public_only)),
   // made smaller by the caller on the web (src/feed/shrinkImage.ts), in Rust on the desktop
   fetch_image: ({ url }) => feed.fetchUrl(url),
   import_channels: ({ list, urlList }) =>
@@ -179,7 +185,7 @@ export const commands: Record<string, Command> = {
   get_file_meta: ({ filePath }) => getFileMeta(filePath),
   file_exist: ({ filePath }) => fs.exists(filePath),
   create_dir_recursive: ({ dirPath }) => fs.mkdirp(dirPath),
-  create_file: ({ filePath }) => fs.writeFile(filePath, ""),
+  create_file: ({ filePath }) => fs.createFile(filePath),
   read_file: ({ filePath }) => fs.readText(filePath).catch(() => ""),
   write_file: ({ filePath, text }) => fs.writeFile(filePath, text ?? ""),
   download_file: ({ filePath, blob }) => downloadFile(filePath, blob ?? []),

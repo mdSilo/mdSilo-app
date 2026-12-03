@@ -3,6 +3,9 @@ import type { MarkdownIt, StateBlock, StateInline } from "markdown-it";
 const OPEN = "<!--";
 const CLOSE = "-->";
 
+const safeCommentBody = (text: string) =>
+  text.replace(/--!?>/g, (m) => (m === "--!>" ? "-- !>" : "-- >"));
+
 /**
  * Parse the lines of a comment `<!-- ... -->`, single or multi line, to a
  * `comment` token, its content is the text between `<!--` and `-->`.
@@ -52,7 +55,7 @@ export function commentBlockRule(md: MarkdownIt) {
   );
 
   md.renderer.rules.comment = (tokens, idx) =>
-    `<!--${tokens[idx].content.slice(0, -1)}-->\n`;
+    `<!--${safeCommentBody(tokens[idx].content.slice(0, -1))}-->\n`;
 }
 
 /**
@@ -82,5 +85,5 @@ export function commentInlineRule(md: MarkdownIt) {
   );
 
   md.renderer.rules.comment_inline = (tokens, idx) =>
-    `<!--${tokens[idx].content}-->`;
+    `<!--${safeCommentBody(tokens[idx].content)}-->`;
 }

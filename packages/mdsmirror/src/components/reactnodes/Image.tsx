@@ -101,12 +101,16 @@ export default class Image extends Node {
         const className = node.attrs.layoutClass
           ? `image image-${node.attrs.layoutClass}`
           : "image";
+        const rawSrc = typeof node.attrs.src === "string" ? node.attrs.src : "";
+        const safeSrc = /^\s*(javascript|vbscript):/i.test(rawSrc)
+          ? ""
+          : rawSrc;
         return [
           "div",
           {
             class: className,
           },
-          ["img", { ...node.attrs, contentEditable: "false" }],
+          ["img", { ...node.attrs, src: safeSrc, contentEditable: "false" }],
           ["p", { class: "caption" }, 0],
         ];
       },
@@ -221,7 +225,7 @@ export default class Image extends Node {
   toMarkdown(state: MarkdownSerializerState, node: ProsemirrorNode) {
     let markdown =
       " ![" +
-      state.esc((node.attrs.alt || "").replace("\n", "") || "", false) +
+      state.esc((node.attrs.alt || "").replace(/\r?\n/g, " ") || "", false) +
       "](" +
       state.esc(node.attrs.src || "", false);
     if (node.attrs.layoutClass) {
@@ -366,7 +370,7 @@ export default class Image extends Node {
 
         if (okay) {
           tr.replaceWith(
-            start - 1,
+            start,
             end,
             type.create({
               src,

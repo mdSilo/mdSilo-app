@@ -44,6 +44,8 @@ export type PluginState = {
   enabled: boolean;
   /** the permissions the user gave, of those the manifest asks for */
   granted: Permission[];
+  /** whether the user enabled this plugin in trusted mode (prevents silent escalation on update) */
+  trusted?: boolean;
   /** the files of a plugin of the workspace when it was enabled */
   hash?: string;
   /** in development: the folder it is installed from again when its files change, see plugins/dev */
@@ -105,16 +107,19 @@ export function readPlugin(
 
 const appVersion = () => getVersion().catch(() => "");
 
+let loadSeq = 0;
+
 /** Reads the plugins installed, of this device and of the workspace, into the store. */
 export async function loadPlugins(
   workspace = dataRoot(),
 ): Promise<InstalledPlugin[]> {
+  const seq = ++loadSeq;
   const folders = await invoke<PluginFolder[]>("list_plugins", {
     workspace: workspace ?? null,
   });
   const version = await appVersion();
   const plugins = folders.map((folder) => readPlugin(folder, version));
-  store.getState().setInstalledPlugins(plugins);
+  if (seq === loadSeq) store.getState().setInstalledPlugins(plugins);
   return plugins;
 }
 
@@ -143,9 +148,17 @@ export async function installPlugin(
     );
   }
   await invoke<string>("install_plugin", { src: srcDir, id: manifest.id });
-  const { pluginStates } = store.getState();
+  const { installedPlugins, pluginStates } = store.getState();
+  const prev = pluginStates[manifest.id];
+  const existing = installedPlugins.find((p) => p.id === manifest.id);
+  // Never silently escalate an existing sandboxed plugin to trusted on update
+  const escalated =
+    prev?.enabled &&
+    manifest.mode === "trusted" &&
+    existing?.manifest?.mode !== "trusted";
   setState(manifest.id, {
-    ...(pluginStates[manifest.id] ?? { enabled: false, granted: [] }),
+    ...(prev ?? { enabled: false, granted: [] }),
+    ...(escalated ? { enabled: false } : {}),
     source,
   });
   await loadPlugins();
@@ -269,7 +282,7 @@ export function enablePlugin(
   const { devSource, source } = store.getState().pluginStates[plugin.id] ?? {};
   setState(plugin.id, {
     enabled: true,
-    granted: granted.filter((p) => asked.includes(p)),
+    granted: [...new Set(granted.filter((p) => asked.includes(p)))],
     ...(plugin.where === "workspace" ? { hash: plugin.hash } : {}),
     ...(devSource ? { devSource } : {}),
     ...(source ? { source } : {}),

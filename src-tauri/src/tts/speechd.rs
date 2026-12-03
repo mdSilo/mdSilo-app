@@ -182,6 +182,13 @@ fn spd_rate(rate: f32) -> i32 {
 }
 
 /// The settings of the speech, then the text: the id of the message.
+fn sanitize_ssip_param(value: &str) -> Result<String> {
+  if value.chars().any(|c| c.is_control() || c == '\r' || c == '\n') {
+    return Err("Invalid speech parameter".into());
+  }
+  Ok(value.trim().to_string())
+}
+
 fn queue<S: std::io::Read + Write>(
   ssip: &mut Ssip<S>,
   text: &str,
@@ -196,13 +203,18 @@ fn queue<S: std::io::Read + Write>(
   ))?;
   match (&options.voice, &options.lang) {
     (Some(voice), _) => {
-      ssip.command(&format!("SET SELF SYNTHESIS_VOICE {voice}"))?
+      let voice = sanitize_ssip_param(voice)?;
+      if !voice.is_empty() {
+        ssip.command(&format!("SET SELF SYNTHESIS_VOICE {voice}"))?;
+      }
     }
-    (None, Some(lang)) => ssip.command(&format!("SET SELF LANGUAGE {lang}"))?,
-    (None, None) => Message {
-      code: 200,
-      lines: vec![],
-    },
+    (None, Some(lang)) => {
+      let lang = sanitize_ssip_param(lang)?;
+      if !lang.is_empty() {
+        ssip.command(&format!("SET SELF LANGUAGE {lang}"))?;
+      }
+    }
+    (None, None) => {}
   };
   ssip.command("SPEAK")?;
   let queued = ssip.send_text(text)?;
@@ -252,12 +264,20 @@ impl Engine for Speechd {
     let mut ssip = Ssip::new(stream.try_clone().map_err(|e| e.to_string())?);
     let message = {
       // queued under the lock: a stop meanwhile cancels it, or comes first
-      let mut speaking = self.speaking.lock().unwrap();
+      let mut speaking = self.speaking.lock().unwrap_or_else(|e| e.into_inner());
       *speaking = Some((id, stream));
-      queue(&mut ssip, text, options)?
+      match queue(&mut ssip, text, options) {
+        Ok(msg) => msg,
+        Err(e) => {
+          if speaking.as_ref().is_some_and(|(i, _)| *i == id) {
+            *speaking = None;
+          }
+          return Err(e);
+        }
+      }
     };
     let spoken = ssip.wait(&message);
-    let mut speaking = self.speaking.lock().unwrap();
+    let mut speaking = self.speaking.lock().unwrap_or_else(|e| e.into_inner());
     if speaking.as_ref().is_some_and(|(i, _)| *i == id) {
       *speaking = None;
     }
@@ -266,7 +286,12 @@ impl Engine for Speechd {
   }
 
   fn stop(&self) {
-    if let Some((_, mut stream)) = self.speaking.lock().unwrap().take() {
+    if let Some((_, mut stream)) = self
+      .speaking
+      .lock()
+      .unwrap_or_else(|e| e.into_inner())
+      .take()
+    {
       // the reply and the event read by the one speaking
       let _ = stream.write_all(b"CANCEL SELF\r\n");
     }

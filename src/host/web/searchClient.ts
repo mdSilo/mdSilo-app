@@ -34,6 +34,10 @@ type Request = SearchRequest extends infer R
 function workerSearch(worker: Worker): SearchApi {
   let seq = 0;
   const pending = new Map<number, Pending>();
+  const failAll = (reason: Error) => {
+    for (const p of pending.values()) p.reject(reason);
+    pending.clear();
+  };
   worker.onmessage = (
     e: MessageEvent<{ id: number; result?: unknown; error?: string }>,
   ) => {
@@ -42,6 +46,12 @@ function workerSearch(worker: Worker): SearchApi {
     pending.delete(id);
     if (error) p?.reject(new Error(error));
     else p?.resolve(result);
+  };
+  worker.onerror = (e) => {
+    failAll(new Error(e.message || "Search worker failed"));
+  };
+  worker.onmessageerror = () => {
+    failAll(new Error("Search worker message deserialization failed"));
   };
   const call = <T>(request: Request) =>
     new Promise<T>((resolve, reject) => {

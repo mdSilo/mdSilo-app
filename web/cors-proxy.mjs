@@ -17,7 +17,7 @@ import http from 'node:http';
 import dns from 'node:dns/promises';
 import { pathToFileURL } from 'node:url';
 import { Readable } from 'node:stream';
-import { handleProxy, handleRelay, isPrivateIp, MAX_RELAY_BYTES, relayHostsOf } from './cors-proxy-core.mjs';
+import { corsHeaders, handleProxy, handleRelay, isPrivateIp, MAX_RELAY_BYTES, relayHostsOf } from './cors-proxy-core.mjs';
 
 export { isPrivateIp };
 
@@ -31,40 +31,67 @@ export function createCorsProxyHandler(options = {}) {
   // the addresses of a host, checked not private; given for tests
   const lookup = options.resolve ?? resolve;
   return async function corsProxy(req, res) {
-    let result;
-    if (req.method === 'POST') {
-      // the AI of the web version: the body read (a file at most), relayed
-      const chunks = [];
-      let size = 0;
-      for await (const chunk of req) {
-        size += chunk.length;
-        if (size > MAX_RELAY_BYTES) {
-          res.statusCode = 413;
-          res.end('Request too large');
-          return;
+    const controller = new AbortController();
+    const onClose = () => controller.abort();
+    res.on('close', onClose);
+    try {
+      let result;
+      if (req.method === 'POST') {
+        // the AI of the web version: the body read (a file at most), relayed
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of req) {
+          size += chunk.length;
+          if (size > MAX_RELAY_BYTES) {
+            const headers = corsHeaders(options.allowOrigin);
+            res.statusCode = 413;
+            for (const [key, value] of Object.entries(headers)) res.setHeader(key, value);
+            res.end('Request too large');
+            return;
+          }
+          chunks.push(chunk);
         }
-        chunks.push(chunk);
+        result = await handleRelay(
+          { url: req.url || '/', headers: req.headers, body: Buffer.concat(chunks) },
+          {
+            allowOrigin: options.allowOrigin,
+            resolve: lookup,
+            relayHosts: relayHostsOf(options.relayHosts),
+            signal: controller.signal,
+          },
+        );
+      } else {
+        result = await handleProxy(
+          { method: req.method || 'GET', url: req.url || '/' },
+          { allowOrigin: options.allowOrigin, resolve: lookup },
+        );
       }
-      result = await handleRelay(
-        { url: req.url || '/', headers: req.headers, body: Buffer.concat(chunks) },
-        { allowOrigin: options.allowOrigin, resolve: lookup, relayHosts: relayHostsOf(options.relayHosts) },
-      );
-    } else {
-      result = await handleProxy(
-        { method: req.method || 'GET', url: req.url || '/' },
-        { allowOrigin: options.allowOrigin, resolve: lookup },
-      );
+      if (res.writableEnded) return;
+      res.statusCode = result.status;
+      for (const [key, value] of Object.entries(result.headers)) {
+        res.setHeader(key, value);
+      }
+      if (result.body && typeof result.body === 'object' && 'getReader' in result.body) {
+        // streamed as it comes; handle stream errors without crashing the server
+        const stream = Readable.fromWeb(result.body);
+        stream.on('error', () => {
+          if (!res.writableEnded) res.end();
+        });
+        res.on('close', () => stream.destroy());
+        stream.pipe(res);
+        return;
+      }
+      res.end(result.body === null ? undefined : typeof result.body === 'string' ? result.body : Buffer.from(result.body));
+    } catch {
+      if (!res.headersSent) {
+        res.statusCode = 502;
+        res.end('Bad Gateway');
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    } finally {
+      res.off('close', onClose);
     }
-    res.statusCode = result.status;
-    for (const [key, value] of Object.entries(result.headers)) {
-      res.setHeader(key, value);
-    }
-    if (result.body && typeof result.body === 'object' && 'getReader' in result.body) {
-      // streamed as it comes
-      Readable.fromWeb(result.body).pipe(res);
-      return;
-    }
-    res.end(result.body === null ? undefined : typeof result.body === 'string' ? result.body : Buffer.from(result.body));
   };
 }
 

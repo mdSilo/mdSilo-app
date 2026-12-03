@@ -14,13 +14,13 @@
 //! the workspace, as the settings of the speech engines.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 use tauri::ipc::Channel;
 
-use crate::atomic::write_atomic;
+use crate::atomic::write_atomic_private;
 
 pub(crate) type Result<T> = std::result::Result<T, String>;
 
@@ -84,9 +84,21 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 // the providers, in a file of the data dir
 
+static CONFIG_LOCK: Mutex<()> = Mutex::new(());
+
+fn same_origin(a: &str, b: &str) -> bool {
+  match (url::Url::parse(a), url::Url::parse(b)) {
+    (Ok(ua), Ok(ub)) => {
+      ua.scheme() == ub.scheme()
+        && ua.host_str() == ub.host_str()
+        && ua.port_or_known_default() == ub.port_or_known_default()
+    }
+    _ => false,
+  }
+}
+
 fn config_file() -> Result<PathBuf> {
-  crate::storage::data_dir()
-    .map(|dir| dir.join("ai-config.json"))
+  crate::storage::secret_file("ai-config.json")
     .ok_or_else(|| "No data dir for the AI settings".into())
 }
 
@@ -99,12 +111,7 @@ fn read_providers(file: &Path) -> Vec<Provider> {
 
 fn write_providers(file: &Path, providers: &[Provider]) -> Result<()> {
   let data = serde_json::to_vec_pretty(providers).map_err(|e| e.to_string())?;
-  write_atomic(file, &data).map_err(|e| e.to_string())?;
-  #[cfg(unix)]
-  {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600));
-  }
+  write_atomic_private(file, &data).map_err(|e| e.to_string())?;
   Ok(())
 }
 
@@ -132,11 +139,15 @@ fn save_provider(file: &Path, input: ProviderInput) -> Result<ShownProvider> {
     return Err(format!("No provider kind {}", input.kind));
   }
   let base_url = checked_base(&input.base_url)?;
+  let _lock = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
   let mut providers = read_providers(file);
-  let old_key = providers
-    .iter()
-    .find(|p| p.id == id)
-    .and_then(|p| p.key.clone());
+  let old_key = providers.iter().find(|p| p.id == id).and_then(|p| {
+    // Only preserve the existing key when the origin stays the same so changing
+    // base_url to a different host never leaks the previous provider's secret.
+    same_origin(&p.base_url, &base_url)
+      .then(|| p.key.clone())
+      .flatten()
+  });
   let key = match input.key.map(|k| k.trim().to_string()) {
     None => old_key,
     Some(k) if k.is_empty() => None,
@@ -160,6 +171,7 @@ fn save_provider(file: &Path, input: ProviderInput) -> Result<ShownProvider> {
 }
 
 fn delete_provider(file: &Path, id: &str) -> Result<()> {
+  let _lock = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
   let mut providers = read_providers(file);
   let before = providers.len();
   providers.retain(|p| p.id != id);
@@ -221,6 +233,7 @@ fn client() -> Result<&'static reqwest::Client> {
     LazyLock::new(|| {
       reqwest::Client::builder()
         .user_agent(concat!("mdsilo/", env!("CARGO_PKG_VERSION")))
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15))
         // a local model may take long to load and to answer the first token
         .read_timeout(Duration::from_secs(300))
@@ -324,14 +337,27 @@ pub enum StreamEvent {
   End,
 }
 
-// the streams canceled, by the id the frontend gave
+// the streams canceled or running, by the id the frontend gave
 static CANCELED: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(Default::default);
+static ACTIVE_STREAMS: LazyLock<
+  Mutex<HashMap<u64, tauri::async_runtime::JoinHandle<()>>>,
+> = LazyLock::new(Default::default);
 
 fn take_canceled(request: u64) -> bool {
   CANCELED
     .lock()
     .map(|mut set| set.remove(&request))
     .unwrap_or(false)
+}
+
+struct StreamGuard(u64);
+impl Drop for StreamGuard {
+  fn drop(&mut self) {
+    take_canceled(self.0);
+    if let Ok(mut map) = ACTIVE_STREAMS.lock() {
+      map.remove(&self.0);
+    }
+  }
 }
 
 #[tauri::command]
@@ -378,31 +404,57 @@ pub async fn ai_stream(
   request: u64,
   on_event: Channel<StreamEvent>,
 ) -> Result<()> {
-  let send_text = |text: String| {
-    on_event
-      .send(StreamEvent::Text { text })
-      .map_err(|e| e.to_string())
-  };
+  let _guard = StreamGuard(request);
   let provider = provider_of(&provider)?;
-  let mut response = send(&provider, "POST", &path, Some(body)).await?;
-  let mut buffer = Vec::new();
-  loop {
-    if take_canceled(request) {
-      break;
-    }
-    let chunk = response.chunk().await.map_err(|e| e.to_string())?;
-    let Some(chunk) = chunk else { break };
-    buffer.extend_from_slice(&chunk);
-    let text = take_text(&mut buffer);
-    if !text.is_empty() {
-      send_text(text)?;
-    }
+  if take_canceled(request) {
+    return on_event.send(StreamEvent::End).map_err(|e| e.to_string());
   }
-  take_canceled(request);
-  if !buffer.is_empty() {
-    send_text(String::from_utf8_lossy(&buffer).into_owned())?;
+  let (tx, mut rx) = tauri::async_runtime::channel::<Result<()>>(1);
+  let event_ch = on_event.clone();
+  let handle = tauri::async_runtime::spawn(async move {
+    let send_text = |text: String| {
+      event_ch
+        .send(StreamEvent::Text { text })
+        .map_err(|e| e.to_string())
+    };
+    let res: Result<()> = async {
+      let mut response = send(&provider, "POST", &path, Some(body)).await?;
+      let mut buffer = Vec::new();
+      while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        if take_canceled(request) {
+          break;
+        }
+        buffer.extend_from_slice(&chunk);
+        let text = take_text(&mut buffer);
+        if !text.is_empty() {
+          send_text(text)?;
+        }
+      }
+      if !buffer.is_empty() {
+        send_text(String::from_utf8_lossy(&buffer).into_owned())?;
+      }
+      Ok(())
+    }
+    .await;
+    let _ = tx.send(res).await;
+  });
+  if let Ok(mut map) = ACTIVE_STREAMS.lock() {
+    map.insert(request, handle);
   }
-  on_event.send(StreamEvent::End).map_err(|e| e.to_string())
+  if take_canceled(request) {
+    if let Ok(mut map) = ACTIVE_STREAMS.lock()
+      && let Some(h) = map.remove(&request)
+    {
+      h.abort();
+    }
+    return on_event.send(StreamEvent::End).map_err(|e| e.to_string());
+  }
+  match rx.recv().await {
+    Some(Ok(())) | None => {
+      on_event.send(StreamEvent::End).map_err(|e| e.to_string())
+    }
+    Some(Err(e)) => Err(e),
+  }
 }
 
 /// A file sent to the provider as `multipart/form-data` (e.g. audio to
@@ -487,10 +539,19 @@ fn rand_boundary() -> u128 {
   nanos ^ ((COUNT.fetch_add(1, Ordering::Relaxed) as u128) << 64)
 }
 
-/// Stop a stream of `ai_stream` at its next chunk.
+/// Stop a stream of `ai_stream` immediately.
 #[tauri::command]
 pub fn ai_cancel(request: u64) {
-  if let Ok(mut set) = CANCELED.lock() {
+  let aborted = ACTIVE_STREAMS
+    .lock()
+    .ok()
+    .and_then(|mut map| map.remove(&request))
+    .map(|h| h.abort())
+    .is_some();
+  if !aborted && let Ok(mut set) = CANCELED.lock() {
+    if set.len() > 512 {
+      set.clear();
+    }
     set.insert(request);
   }
 }
@@ -527,10 +588,17 @@ mod tests {
     // the key is never in what is shown
     assert!(!serde_json::to_string(&shown).unwrap().contains("secret"));
 
-    // none: kept
+    // none on same origin: kept
     save_provider(&file, input(None)).unwrap();
     assert_eq!(read_providers(&file)[0].key.as_deref(), Some("secret"));
-    // empty: forgotten
+    // none on a different origin: dropped, never sent to another host
+    let mut other_host = input(None);
+    other_host.base_url = "https://other.example.com/v1".into();
+    let shown = save_provider(&file, other_host).unwrap();
+    assert!(!shown.has_key);
+    assert_eq!(read_providers(&file)[0].key, None);
+    // restore key and forget with empty string
+    save_provider(&file, input(Some("secret"))).unwrap();
     let shown = save_provider(&file, input(Some(""))).unwrap();
     assert!(!shown.has_key);
     assert_eq!(read_providers(&file)[0].key, None);

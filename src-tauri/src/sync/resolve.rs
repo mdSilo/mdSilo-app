@@ -224,7 +224,16 @@ fn merge_arrays(
       None => v.to_string(),
     }
   };
-  let find = |list: &[Value], k: &str| list.iter().find(|v| key(v) == k).cloned();
+  let mut base_map: std::collections::HashMap<String, &Value> =
+    std::collections::HashMap::with_capacity(base.len());
+  for v in base {
+    base_map.entry(key(v)).or_insert(v);
+  }
+  let mut their_map: std::collections::HashMap<String, &Value> =
+    std::collections::HashMap::with_capacity(theirs.len());
+  for v in theirs {
+    their_map.entry(key(v)).or_insert(v);
+  }
   let mut merged = Vec::new();
   let mut seen = std::collections::HashSet::new();
   for o in ours {
@@ -232,14 +241,14 @@ fn merge_arrays(
     if !seen.insert(k.clone()) {
       continue;
     }
-    let b = find(base, &k);
-    match find(theirs, &k) {
+    let b = base_map.get(&k).copied();
+    match their_map.get(&k).copied() {
       Some(t) => merged.push(if key_name.is_some() {
-        merge_json(b.as_ref(), o, &t)
+        merge_json(b, o, t)
       } else {
         o.clone()
       }),
-      None if b.as_ref() == Some(o) => {} // removed there
+      None if b == Some(o) => {} // removed there
       None => merged.push(o.clone()),
     }
   }
@@ -248,8 +257,8 @@ fn merge_arrays(
     if !seen.insert(k.clone()) {
       continue;
     }
-    match find(base, &k) {
-      Some(b) if &b == t => {} // removed here
+    match base_map.get(&k).copied() {
+      Some(b) if b == t => {} // removed here
       _ => merged.push(t.clone()),
     }
   }

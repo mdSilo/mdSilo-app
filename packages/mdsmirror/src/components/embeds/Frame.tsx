@@ -29,13 +29,16 @@ export class Frame extends React.Component<FrameProps> {
       height = "420",
     } = this.props;
 
+    const safeSrc = /^https:\/\//i.test(src) ? src : "about:blank";
     return (
       <iframe
         className={isSelected ? "ProseMirror-selectednode" : ""}
         width={width}
         height={height}
-        src={src}
+        src={safeSrc}
         title={title}
+        sandbox="allow-scripts allow-same-origin allow-popups allow-presentation"
+        referrerPolicy="no-referrer"
         allowFullScreen
       />
     );
@@ -68,7 +71,7 @@ export class Figma extends React.Component<EmbedProps> {
     return (
       <Frame
         {...this.props}
-        src={`https://www.figma.com/embed?embed_host=outline&url=${this.props.attrs.href}`}
+        src={`https://www.figma.com/embed?embed_host=outline&url=${encodeURIComponent(this.props.attrs.href)}`}
         title="Figma Embed"
       />
     );

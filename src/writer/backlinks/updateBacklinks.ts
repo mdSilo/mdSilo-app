@@ -1,6 +1,7 @@
 import { store } from "@/state/store";
 import { linkTitlesOf, rewriteNoteLinks } from "@/lib/mdlink";
 import { writeFile } from "@/workspace/write";
+import { flushSave } from "@/workspace/pendingSaves";
 import { loadDir } from "@/workspace/open";
 import { noteContent } from "@/lib/contentCache";
 
@@ -39,6 +40,7 @@ export const ensureNotesLoaded = async (timeout = LOAD_TIMEOUT_MS) => {
  */
 const updateBacklinks = async (noteTitle: string, newTitle?: string) => {
   if (!noteTitle.trim()) return;
+  await flushSave();
   await ensureNotesLoaded();
 
   const notes = store.getState().notes;
@@ -65,9 +67,16 @@ const updateBacklinks = async (noteTitle: string, newTitle?: string) => {
     if (!old) continue;
     const content = rewriteNoteLinks(old, noteTitle, toTitle, oldTitles);
     if (content === old) continue;
-    // update content and write file
-    updateNote({ id: note.id, content });
-    await writeFile(note.file_path, content);
+    try {
+      await writeFile(note.file_path, content);
+      updateNote({ id: note.id, content });
+      const cur = store.getState().currentNote[note.id];
+      if (cur) {
+        store.getState().setCurrentNote({ [note.id]: { ...cur, content } });
+      }
+    } catch (e) {
+      console.error(`Failed to update backlinks in ${note.file_path}`, e);
+    }
   }
 };
 

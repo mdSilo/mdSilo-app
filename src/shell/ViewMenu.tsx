@@ -15,6 +15,7 @@ import {
   TbBook,
   TbBooks,
   TbRefresh,
+  TbSparkles,
 } from "react-icons/tb";
 import { useCurrentViewContext } from "@/state/useCurrentView";
 import { useStore } from "@/state/store";
@@ -98,6 +99,8 @@ function ViewMenuDropdown({ className = "" }: { className?: string }) {
     (s) => s.setIsFindOrCreateModalOpen,
   );
   const setIsSettingsOpen = useStore((s) => s.setIsSettingsOpen);
+  const isChatOpen = useStore((s) => s.isChatOpen);
+  const setIsChatOpen = useStore((s) => s.setIsChatOpen);
 
   const playerShown = usePlayer((s) => s.shown);
   const reading = useTTS((s) => s.active);
@@ -236,6 +239,16 @@ function ViewMenuDropdown({ className = "" }: { className?: string }) {
                 </span>
               </Tile>
             ) : null}
+            <Tile
+              label={t("AI")}
+              active={isChatOpen}
+              onClick={() => {
+                setIsSidebarOpen(false);
+                setIsChatOpen(!isChatOpen);
+              }}
+            >
+              <TbSparkles size={22} className={iconClass} />
+            </Tile>
             <Tile label={t("Settings")} onClick={() => setIsSettingsOpen(true)}>
               <TbSettings size={22} className={iconClass} />
             </Tile>

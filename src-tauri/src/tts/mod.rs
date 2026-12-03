@@ -22,9 +22,10 @@ mod winrt;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
-use crate::atomic::write_atomic;
+use crate::atomic::{write_atomic, write_atomic_private};
+use tauri::Manager;
 
 pub(crate) type Result<T> = std::result::Result<T, String>;
 
@@ -164,9 +165,21 @@ pub(crate) fn wav(samples: &[i16], rate: u32) -> Vec<u8> {
 
 // the settings of the engines, by engine
 
+static CONFIG_LOCK: Mutex<()> = Mutex::new(());
+
+fn same_origin(a: &str, b: &str) -> bool {
+  match (url::Url::parse(a), url::Url::parse(b)) {
+    (Ok(ua), Ok(ub)) => {
+      ua.scheme() == ub.scheme()
+        && ua.host_str() == ub.host_str()
+        && ua.port_or_known_default() == ub.port_or_known_default()
+    }
+    _ => false,
+  }
+}
+
 fn config_file() -> Result<PathBuf> {
-  crate::storage::data_dir()
-    .map(|dir| dir.join("tts-config.json"))
+  crate::storage::secret_file("tts-config.json")
     .ok_or_else(|| "No data dir for the speech settings".into())
 }
 
@@ -185,8 +198,27 @@ fn config_of(id: &str) -> Config {
 
 /// Set the given settings of an engine; an empty value forgets the setting.
 fn save_config(file: &Path, id: &str, changes: Config) -> Result<()> {
+  let _lock = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
   let mut configs = read_configs(file);
   let config = configs.entry(id.to_string()).or_default();
+  // If changing an online API URL to a different origin without supplying a new
+  // key, drop the previously stored key so it is never sent to another host.
+  if let Some(next_url) = changes.get("url").map(|v| v.trim())
+    && !changes.contains_key("key")
+  {
+    let prev_url = config
+      .get("url")
+      .map(|s| s.as_str())
+      .unwrap_or("https://api.openai.com/v1");
+    let effective_next = if next_url.is_empty() {
+      "https://api.openai.com/v1"
+    } else {
+      next_url
+    };
+    if !same_origin(prev_url, effective_next) {
+      config.remove("key");
+    }
+  }
   for (name, value) in changes {
     let value = value.trim().to_string();
     if value.is_empty() {
@@ -199,12 +231,7 @@ fn save_config(file: &Path, id: &str, changes: Config) -> Result<()> {
     configs.remove(id);
   }
   let data = serde_json::to_vec_pretty(&configs).map_err(|e| e.to_string())?;
-  write_atomic(file, &data).map_err(|e| e.to_string())?;
-  #[cfg(unix)]
-  {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600));
-  }
+  write_atomic_private(file, &data).map_err(|e| e.to_string())?;
   Ok(())
 }
 
@@ -228,7 +255,7 @@ fn shown_config(info: &EngineInfo, config: &Config) -> Config {
 
 // the audio made, by engine, its settings (e.g. a model), voice and text
 
-fn cache_dir() -> Result<PathBuf> {
+pub(crate) fn cache_dir() -> Result<PathBuf> {
   dirs::cache_dir()
     .map(|dir| dir.join("mdsilo").join("tts"))
     .ok_or_else(|| "No cache dir for the speech".into())
@@ -266,14 +293,11 @@ fn audio_file(
 ) -> Result<PathBuf> {
   let id = engine.info().id;
   let key = cache_key(id, config, options, text);
-  let cached = std::fs::read_dir(dir).ok().and_then(|entries| {
-    entries
-      .flatten()
-      .map(|e| e.path())
-      .find(|p| p.file_stem().and_then(|s| s.to_str()) == Some(key.as_str()))
-  });
-  if let Some(path) = cached {
-    return Ok(path);
+  for ext in ["mp3", "wav", "ogg", "m4a"] {
+    let candidate = dir.join(format!("{key}.{ext}"));
+    if candidate.is_file() {
+      return Ok(candidate);
+    }
   }
   let audio = engine.synthesize(text, options, config)?;
   if audio.bytes.is_empty() {
@@ -352,13 +376,16 @@ pub async fn tts_speak(
 /// The audio file of the text, by an `Audio` engine.
 #[tauri::command]
 pub async fn tts_audio(
+  app: tauri::AppHandle,
   engine: String,
   text: String,
   options: SpeakOptions,
 ) -> Result<PathBuf> {
   blocking(move || {
+    let dir = cache_dir()?;
+    let _ = app.asset_protocol_scope().allow_directory(&dir, true);
     let e = self::engine(&engine)?;
-    audio_file(&cache_dir()?, e, &text, &options, &config_of(&engine))
+    audio_file(&dir, e, &text, &options, &config_of(&engine))
   })
   .await
 }

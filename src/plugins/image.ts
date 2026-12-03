@@ -4,6 +4,7 @@ import { writeBytes } from "@/reader/library/library";
 import { writingRoot } from "@/workspace/layout";
 import { openFilePaths } from "@/workspace/open";
 import { createDirRecursive, isTauri, joinPath } from "@/workspace/util";
+import { sanitizePluginPicture } from "@/lib/sanitize";
 import { webUrl } from "./host";
 
 /**
@@ -70,7 +71,11 @@ export function imageTypeOf(bytes: Uint8Array): ImageType | undefined {
   return undefined;
 }
 
+const MAX_DATA_URL_CHARS = Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 1024;
+
 function bytesOfDataUrl(url: string): Uint8Array {
+  if (url.length > MAX_DATA_URL_CHARS)
+    throw new Error("The image is too big (20 MB at most)");
   const match = /^data:([^,]*?)(;base64)?,([\s\S]*)$/.exec(url);
   if (!match) throw new Error("The image is not a data: URL");
   if (match[2]) {
@@ -116,6 +121,10 @@ export async function imageOf(
     throw new Error("The image is too big (20 MB at most)");
   const type = imageTypeOf(bytes);
   if (!type) throw new Error("Not an image of PNG, JPEG, WebP, GIF or SVG");
+  if (type === "image/svg+xml") {
+    const clean = sanitizePluginPicture(new TextDecoder().decode(bytes));
+    bytes = new TextEncoder().encode(clean);
+  }
   return {
     blob: new Blob([bytes as BlobPart], { type }),
     type,

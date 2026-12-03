@@ -35,6 +35,7 @@ const lzo1x = function lzo1x() {
   // sentinels (`null`, `0`). Casting through `any` matches the original
   // intent and avoids forcing the whole file into a type-strict rewrite.
   /* eslint-disable @typescript-eslint/no-explicit-any */
+  const MAX_OUTPUT_SIZE = 128 * 1024 * 1024;
   function _lzo1x() {}
 
   _lzo1x.prototype = {
@@ -101,7 +102,15 @@ const lzo1x = function lzo1x() {
     },
 
     extendBuffer() {
-      const newBuffer = new Uint8Array(this.cbl + this.blockSize);
+      const next = Math.min(
+        MAX_OUTPUT_SIZE,
+        Math.max(this.cbl * 2, this.cbl + this.blockSize)
+      );
+      const aligned = (next + 3) & ~3;
+      if (aligned <= this.cbl) {
+        throw new Error('LZO1X output buffer limit exceeded');
+      }
+      const newBuffer = new Uint8Array(aligned);
       newBuffer.set(this.out);
       this.out = newBuffer;
       this.out32 = new Uint32Array(this.out.buffer);
@@ -115,8 +124,12 @@ const lzo1x = function lzo1x() {
     },
 
     match_next() {
-      // if (op_end - op < t) return OUTPUT_OVERRUN;
-      // if (ip_end - ip < t+3) return INPUT_OVERRUN;
+      if (this.ip + this.t + 1 > this.ip_end) {
+        throw new Error('LZO1X input overrun');
+      }
+      if (this.op + this.t > MAX_OUTPUT_SIZE) {
+        throw new Error('LZO1X output overrun');
+      }
 
       while (this.op + 3 > this.cbl) {
         this.extendBuffer();
@@ -134,12 +147,21 @@ const lzo1x = function lzo1x() {
     },
 
     match_done() {
+      if (this.ip < 2 || this.ip - 2 >= this.ip_end) {
+        throw new Error('LZO1X input overrun');
+      }
       this.t = this.buf[this.ip - 2] & 3;
       return this.t;
     },
 
     copy_match() {
       this.t += 2;
+      if (this.m_pos < 0 || this.m_pos >= this.op) {
+        throw new Error('LZO1X lookbehind overrun');
+      }
+      if (this.op + this.t > MAX_OUTPUT_SIZE) {
+        throw new Error('LZO1X output overrun');
+      }
       while (this.op + this.t > this.cbl) {
         this.extendBuffer();
       }
@@ -164,6 +186,12 @@ const lzo1x = function lzo1x() {
     },
 
     copy_from_buf() {
+      if (this.ip + this.t > this.ip_end) {
+        throw new Error('LZO1X input overrun');
+      }
+      if (this.op + this.t > MAX_OUTPUT_SIZE) {
+        throw new Error('LZO1X output overrun');
+      }
       while (this.op + this.t > this.cbl) {
         this.extendBuffer();
       }
@@ -190,13 +218,15 @@ const lzo1x = function lzo1x() {
     match() {
       for (;;) {
         if (this.t >= 64) {
+          if (this.ip >= this.ip_end) return this.INPUT_OVERRUN;
           this.m_pos = this.op - 1;
           this.m_pos -= (this.t >> 2) & 7;
           this.m_pos -= this.buf[this.ip++] << 3;
           this.t = (this.t >> 5) - 1;
 
-          // if ( m_pos < out || m_pos >= op) return LOOKBEHIND_OVERRUN;
-          // if (op_end - op < t+3-1) return OUTPUT_OVERRUN;
+          if (this.m_pos < 0 || this.m_pos >= this.op) {
+            return this.LOOKBEHIND_OVERRUN;
+          }
 
           this.copy_match();
 
@@ -209,15 +239,15 @@ const lzo1x = function lzo1x() {
         } else if (this.t >= 32) {
           this.t &= 31;
           if (this.t === 0) {
-            while (this.buf[this.ip] === 0) {
+            while (this.ip < this.ip_end && this.buf[this.ip] === 0) {
               this.t += 255;
               this.ip++;
-              // if (t > -511) return OUTPUT_OVERRUN;
-              // if (ip_end - ip < 1) return INPUT_OVERRUN;
+              if (this.t > MAX_OUTPUT_SIZE) return this.OUTPUT_OVERRUN;
             }
+            if (this.ip >= this.ip_end) return this.INPUT_OVERRUN;
             this.t += 31 + this.buf[this.ip++];
-            // if (ip_end - ip < 2) return INPUT_OVERRUN;
           }
+          if (this.ip + 2 > this.ip_end) return this.INPUT_OVERRUN;
           this.m_pos = this.op - 1;
           this.m_pos -= (this.buf[this.ip] >> 2) + (this.buf[this.ip + 1] << 6);
 
@@ -228,15 +258,15 @@ const lzo1x = function lzo1x() {
 
           this.t &= 7;
           if (this.t === 0) {
-            while (this.buf[this.ip] === 0) {
+            while (this.ip < this.ip_end && this.buf[this.ip] === 0) {
               this.t += 255;
               this.ip++;
-              // if (t > -511) return OUTPUT_OVERRUN;
-              // if (ip_end - ip < 1) return INPUT_OVERRUN;
+              if (this.t > MAX_OUTPUT_SIZE) return this.OUTPUT_OVERRUN;
             }
+            if (this.ip >= this.ip_end) return this.INPUT_OVERRUN;
             this.t += 7 + this.buf[this.ip++];
-            // if (ip_end - ip < 2) return INPUT_OVERRUN;
           }
+          if (this.ip + 2 > this.ip_end) return this.INPUT_OVERRUN;
           this.m_pos -= (this.buf[this.ip] >> 2) + (this.buf[this.ip + 1] << 6);
 
           this.ip += 2;
@@ -249,12 +279,15 @@ const lzo1x = function lzo1x() {
           }
           this.m_pos -= 0x4000;
         } else {
+          if (this.ip >= this.ip_end) return this.INPUT_OVERRUN;
           this.m_pos = this.op - 1;
           this.m_pos -= this.t >> 2;
           this.m_pos -= this.buf[this.ip++] << 2;
 
-          // if (m_pos < out || m_pos >= op) return LOOKBEHIND_OVERRUN;
-          // if (op_end - op < 2) return OUTPUT_OVERRUN;
+          if (this.m_pos < 0 || this.m_pos >= this.op) {
+            return this.LOOKBEHIND_OVERRUN;
+          }
+          if (this.op + 2 > MAX_OUTPUT_SIZE) return this.OUTPUT_OVERRUN;
           while (this.op + 2 > this.cbl) {
             this.extendBuffer();
           }
@@ -269,8 +302,9 @@ const lzo1x = function lzo1x() {
           }
         }
 
-        // if (m_pos < out || m_pos >= op) return LOOKBEHIND_OVERRUN;
-        // if (op_end - op < t+3-1) return OUTPUT_OVERRUN;
+        if (this.m_pos < 0 || this.m_pos >= this.op) {
+          return this.LOOKBEHIND_OVERRUN;
+        }
 
         this.copy_match();
 
@@ -288,15 +322,34 @@ const lzo1x = function lzo1x() {
       this.state = state;
 
       this.buf = this.state.inputBuffer;
+      if (!this.buf || this.buf.length === 0) {
+        return this.INPUT_OVERRUN;
+      }
       const buf_4b = new Uint8Array(
         this.buf.length + (4 - (this.buf.length % 4))
       );
       buf_4b.set(this.buf);
       this.buf32 = new Uint32Array(buf_4b.buffer);
 
-      this.out = new Uint8Array(
-        this.buf.length + (this.blockSize - (this.buf.length % this.blockSize))
+      const requestedBlock =
+        typeof state.blockSize === 'number' && state.blockSize > 0
+          ? state.blockSize
+          : this.blockSize;
+      this.blockSize = Math.min(
+        MAX_OUTPUT_SIZE,
+        Math.max(4096, (requestedBlock + 3) & ~3)
       );
+      const requestedInit =
+        typeof state.initSize === 'number' && state.initSize > 0
+          ? Math.min(state.initSize, MAX_OUTPUT_SIZE)
+          : 0;
+      const initialSize = Math.min(
+        MAX_OUTPUT_SIZE,
+        Math.max(requestedInit, this.buf.length, this.blockSize)
+      );
+      const alignedInit = (initialSize + 3) & ~3;
+
+      this.out = new Uint8Array(alignedInit);
       this.out32 = new Uint32Array(this.out.buffer);
       this.cbl = this.out.length;
       this.state.outputBuffer = this.out;
@@ -310,7 +363,7 @@ const lzo1x = function lzo1x() {
 
       this.skipToFirstLiteralFun = false;
 
-      // if (ip_end - ip < 1) return INPUT_OVERRUN;
+      if (this.ip_end - this.ip < 1) return this.INPUT_OVERRUN;
       if (this.buf[this.ip] > 17) {
         this.t = this.buf[this.ip++] - 17;
         if (this.t < 4) {
@@ -320,8 +373,6 @@ const lzo1x = function lzo1x() {
             return ret === this.EOF_FOUND ? this.OK : ret;
           }
         } else {
-          // if (op_end - op < t) return OUTPUT_OVERRUN;
-          // if (ip_end - ip < t+3) return INPUT_OVERRUN;
           this.copy_from_buf();
           this.skipToFirstLiteralFun = true;
         }
@@ -329,7 +380,7 @@ const lzo1x = function lzo1x() {
 
       for (;;) {
         if (!this.skipToFirstLiteralFun) {
-          // if (ip_end - ip < 3) return INPUT_OVERRUN;
+          if (this.ip >= this.ip_end) return this.INPUT_OVERRUN;
           this.t = this.buf[this.ip++];
 
           if (this.t >= 16) {
@@ -341,16 +392,14 @@ const lzo1x = function lzo1x() {
           }
 
           if (this.t === 0) {
-            while (this.buf[this.ip] === 0) {
+            while (this.ip < this.ip_end && this.buf[this.ip] === 0) {
               this.t += 255;
               this.ip++;
-              // if (t > 511) return INPUT_OVERRUN;
-              // if (ip_end - ip < 1) return INPUT_OVERRUN;
+              if (this.t > MAX_OUTPUT_SIZE) return this.OUTPUT_OVERRUN;
             }
+            if (this.ip >= this.ip_end) return this.INPUT_OVERRUN;
             this.t += 15 + this.buf[this.ip++];
           }
-          // if (op_end - op < t+3) return OUTPUT_OVERRUN;
-          // if (ip_end - ip < t+6) return INPUT_OVERRUN;
 
           this.t += 3;
           this.copy_from_buf();
@@ -358,14 +407,18 @@ const lzo1x = function lzo1x() {
           this.skipToFirstLiteralFun = false;
         }
 
+        if (this.ip >= this.ip_end) return this.INPUT_OVERRUN;
         this.t = this.buf[this.ip++];
         if (this.t < 16) {
+          if (this.ip >= this.ip_end) return this.INPUT_OVERRUN;
           this.m_pos = this.op - (1 + 0x0800);
           this.m_pos -= this.t >> 2;
           this.m_pos -= this.buf[this.ip++] << 2;
 
-          // if ( m_pos <  out || m_pos >= op) return LOOKBEHIND_OVERRUN;
-          // if (op_end - op < 3) return OUTPUT_OVERRUN;
+          if (this.m_pos < 0 || this.m_pos >= this.op) {
+            return this.LOOKBEHIND_OVERRUN;
+          }
+          if (this.op + 3 > MAX_OUTPUT_SIZE) return this.OUTPUT_OVERRUN;
           while (this.op + 3 > this.cbl) {
             this.extendBuffer();
           }
@@ -620,23 +673,24 @@ const lzo1x = function lzo1x() {
     },
   } as any;
 
-  // @ts-expect-error ignore error for now
-  const instance = new _lzo1x();
-
   return {
     compress(state: any) {
+      // @ts-expect-error ignore error for now
+      const instance = new _lzo1x();
       const result = instance.compress(state);
-      if (result == 0) {
+      if (result === 0) {
         return instance.state.outputBuffer;
       }
-      return result;
+      throw new Error(`LZO1X compress failed with code ${result}`);
     },
     decompress(state: any) {
+      // @ts-expect-error ignore error for now
+      const instance = new _lzo1x();
       const result = instance.decompress(state);
-      if (result == 0) {
+      if (result === 0) {
         return instance.state.outputBuffer;
       }
-      return result;
+      throw new Error(`LZO1X decompress failed with code ${result}`);
     },
   };
 };

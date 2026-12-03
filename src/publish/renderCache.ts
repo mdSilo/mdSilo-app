@@ -6,6 +6,7 @@ import { store } from "@/state/store";
 import { codeBlockPlugins } from "@/plugins/codeBlocks";
 import { localDirOf } from "@/workspace/layout";
 import { joinPath } from "@/workspace/util";
+import { siteRenderers } from "./renderers";
 
 /**
  * The pictures of the site drawn before, kept on this device: a diagram
@@ -34,9 +35,11 @@ export async function readRenderCache(ws: string): Promise<RenderCache> {
   const version = `${BUILT_IN}:${await getVersion().catch(() => "")}`;
   try {
     const text = await invoke<string>("read_file", { filePath: cachePath(ws) });
-    const saved = text?.trim()
-      ? (JSON.parse(text) as Record<string, string>)
-      : {};
+    const parsed: unknown = text?.trim() ? JSON.parse(text) : undefined;
+    const saved =
+      parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, string>)
+        : {};
     return { saved, used: {}, version };
   } catch {
     return { saved: {}, used: {}, version };
@@ -54,6 +57,7 @@ export async function writeRenderCache(ws: string, cache: RenderCache) {
 
 /** What draws a language, undefined if not to be kept. */
 function drawerOf(lang: string, version: string): string | undefined {
+  if (Object.hasOwn(siteRenderers, lang)) return `app:${version}`;
   const plugin = codeBlockPlugins().get(lang);
   if (!plugin) return `app:${version}`;
   if (store.getState().pluginStates[plugin.id]?.devSource) return undefined;

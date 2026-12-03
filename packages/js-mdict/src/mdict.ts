@@ -15,7 +15,7 @@
  * You should have received a copy of the GNU Affero General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
-import MdictBase, { KeyWordItem, KeyInfoItem, MDictOptions } from './mdict-base';
+import MdictBase, { KeyWordItem, KeyInfoItem, MDictOptions, RecordInfo } from './mdict-base';
 import common from './utils';
 import lzo1x from './lzo1x-wrapper';
 import { unzlibSync as inflate } from 'fflate';
@@ -23,6 +23,8 @@ import { bytesToHex } from './byte-utils';
 import type { Scanner } from './scanner';
 
 export class Mdict extends MdictBase {
+  private static readonly RECORD_CACHE_MAX = 8;
+  private _recordBlockCache = new Map<number, Uint8Array>();
 
   /**
    * Construct an Mdict.
@@ -120,6 +122,34 @@ export class Mdict extends MdictBase {
    * the sync return type to preserve the legacy API; async-scanner callers
    * should `await`, which unwraps either kind correctly.
    */
+  private _resolveRecordEndOffset(item: KeyWordItem, recordBlockInfo: RecordInfo): number | Promise<number> {
+    if (item.recordEndOffset !== -1) return item.recordEndOffset;
+    const fallbackEnd = (): number => {
+      const lastRec = this.recordInfoList[this.recordInfoList.length - 1];
+      return lastRec
+        ? lastRec.unpackAccumulatorOffset + lastRec.unpackSize
+        : recordBlockInfo.unpackAccumulatorOffset + recordBlockInfo.unpackSize;
+    };
+    const readNextBlock = (nextIdx: number): number | Promise<number> => {
+      if (nextIdx < 0 || nextIdx >= this.keyInfoList.length) return fallbackEnd();
+      const nextInfo = this.keyInfoList[nextIdx]!;
+      const startOffset = nextInfo.keyBlockPackAccumulator + this._keyBlockStartOffset;
+      const finish = (packed: Uint8Array): number | Promise<number> => {
+        const unpacked = this.unpackKeyBlock(packed, nextInfo.keyBlockUnpackSize);
+        if (unpacked.length >= this.meta.numWidth) {
+          return common.b2n(unpacked.subarray(0, this.meta.numWidth));
+        }
+        return readNextBlock(nextIdx + 1);
+      };
+      const buf = this.scanner.readBuffer(startOffset, nextInfo.keyBlockPackSize);
+      return buf instanceof Promise ? buf.then(finish) : finish(buf);
+    };
+    if (item.keyBlockIdx >= 0 && item.keyBlockIdx + 1 < this.keyInfoList.length) {
+      return readNextBlock(item.keyBlockIdx + 1);
+    }
+    return fallbackEnd();
+  }
+
   lookupRecordByKeyBlock(item: KeyWordItem): Uint8Array;
   lookupRecordByKeyBlock(item: KeyWordItem): Uint8Array | Promise<Uint8Array> {
     const recordBlockIndex = this.reduceRecordBlockInfo(item.recordStartOffset);
@@ -127,15 +157,40 @@ export class Mdict extends MdictBase {
     if (!recordBlockInfo) {
       throw new Error(`recordBlockInfo[${recordBlockIndex}] is missing`);
     }
-    const offset = this._recordBlockStartOffset + recordBlockInfo.packAccumulateOffset;
     const start = item.recordStartOffset - recordBlockInfo.unpackAccumulatorOffset;
-    const end = item.recordEndOffset - recordBlockInfo.unpackAccumulatorOffset;
-    const finish = (recordBuffer: Uint8Array): Uint8Array => {
-      const unpacked = this.decompressBuff(recordBuffer, recordBlockInfo.unpackSize);
+    const sliceWithEnd = (unpacked: Uint8Array, recordEndOffset: number): Uint8Array => {
+      const end = recordEndOffset - recordBlockInfo.unpackAccumulatorOffset;
       return unpacked.slice(start, end);
     };
-    const buf = this.scanner.readBuffer(offset, recordBlockInfo.packSize);
-    return buf instanceof Promise ? buf.then(finish) : finish(buf);
+    const getUnpacked = (): Uint8Array | Promise<Uint8Array> => {
+      const cached = this._recordBlockCache.get(recordBlockIndex);
+      if (cached) {
+        this._recordBlockCache.delete(recordBlockIndex);
+        this._recordBlockCache.set(recordBlockIndex, cached);
+        return cached;
+      }
+      const offset = this._recordBlockStartOffset + recordBlockInfo.packAccumulateOffset;
+      const finish = (recordBuffer: Uint8Array): Uint8Array => {
+        const unpacked = this.decompressBuff(recordBuffer, recordBlockInfo.unpackSize);
+        this._recordBlockCache.delete(recordBlockIndex);
+        if (this._recordBlockCache.size >= Mdict.RECORD_CACHE_MAX) {
+          const oldest = this._recordBlockCache.keys().next().value;
+          if (oldest !== undefined) this._recordBlockCache.delete(oldest);
+        }
+        this._recordBlockCache.set(recordBlockIndex, unpacked);
+        return unpacked;
+      };
+      const buf = this.scanner.readBuffer(offset, recordBlockInfo.packSize);
+      return buf instanceof Promise ? buf.then(finish) : finish(buf);
+    };
+    const endOrPromise = this._resolveRecordEndOffset(item, recordBlockInfo);
+    const unpackedOrPromise = getUnpacked();
+    if (endOrPromise instanceof Promise || unpackedOrPromise instanceof Promise) {
+      return Promise.all([unpackedOrPromise, endOrPromise]).then(([unpacked, endOffset]) =>
+        sliceWithEnd(unpacked, endOffset)
+      );
+    }
+    return sliceWithEnd(unpackedOrPromise, endOrPromise);
   }
 
 
@@ -194,12 +249,15 @@ export class Mdict extends MdictBase {
   }
 
 
-  private decompressBuff(recordBuffer: Uint8Array, unpackSize: number) {
+  private decompressBuff(recordBuffer: Uint8Array, unpackSize: number): Uint8Array {
+    if (recordBuffer.length < 8) {
+      throw new Error(`Record block buffer too short: ${recordBuffer.length}`);
+    }
     // decompress
     // 4 bytes: compression type
     const rbCompTypeHex = bytesToHex(recordBuffer, 4);
     // record_block stores the final record data
-    let unpackRecordBlockBuff: Uint8Array = new Uint8Array(recordBuffer.length);
+    let unpackRecordBlockBuff: Uint8Array;
 
     // TODO: igore adler32 offset
     // Note: here ignore the checksum part
@@ -209,10 +267,10 @@ export class Mdict extends MdictBase {
       unpackRecordBlockBuff = recordBuffer.slice(8);
     } else {
       // decrypt
-      let blockBufDecrypted: Uint8Array | null = null;
+      let blockBufDecrypted: Uint8Array;
       // if encrypt type == 1, the record block was encrypted
       if (this.meta.encrypt === 1 /* || (this.meta.ext == "mdd" && this.meta.encrypt === 2 ) */) {
-        blockBufDecrypted = common.mdxDecrypt(recordBuffer);
+        blockBufDecrypted = common.mdxDecrypt(recordBuffer).subarray(8);
       } else {
         blockBufDecrypted = recordBuffer.subarray(8, recordBuffer.length);
       }
@@ -223,6 +281,8 @@ export class Mdict extends MdictBase {
       } else if (rbCompTypeHex === '02000000') {
         // zlib decompress
         unpackRecordBlockBuff = inflate(blockBufDecrypted);
+      } else {
+        throw new Error(`Unknown record block compression type: ${rbCompTypeHex}`);
       }
     }
     return unpackRecordBlockBuff;
@@ -250,6 +310,7 @@ export class Mdict extends MdictBase {
 
   public close() {
     this.scanner.close();
+    this._recordBlockCache.clear();
     this.keywordList = [];
     this.keyInfoList = [];
     this.recordInfoList = [];

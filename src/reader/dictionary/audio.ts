@@ -66,10 +66,13 @@ const play = async (audio: HTMLAudioElement) => {
   }
 };
 
+let playSeq = 0;
+
 /** Play a recording, from a click; rejects with a PlayError if it cannot be. */
 export async function playRecording(ref: string): Promise<void> {
   player ??= typeof Audio === "undefined" ? null : new Audio();
   if (!player) return;
+  const seq = ++playSeq;
   if (/^(https?:|data:|blob:)/i.test(ref)) {
     player.src = ref;
     return play(player);
@@ -81,6 +84,7 @@ export async function playRecording(ref: string): Promise<void> {
   // started in the click (the silence), so the sound may play after the wait
   void play(player).catch(() => undefined);
   const url = await resolve(ref);
+  if (seq !== playSeq) return;
   if (!url) throw new PlayError("This sound is not in its dictionary file");
   player.src = url;
   return play(player);

@@ -199,7 +199,7 @@ Here is everything done in second stage, from the plan in `docs/customization.md
 - Plugins in the web build (X).
 
 **C5 Enhancers**
-- Commands only show an answer. The background page has no notes, books or issues methods.
+- Commands show an answer or act via the plugin host's workspace/reader/editor methods (permission-gated).
 - Hotkeys for commands, or a command palette.
 - Plugin code blocks in the editor, and plugin selection actions: both are tested, but I haven't seen them run in the real app.
 

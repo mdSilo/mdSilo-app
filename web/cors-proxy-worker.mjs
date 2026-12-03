@@ -13,23 +13,43 @@
  * Workers fetch from Cloudflare edge and can not reach private networks, so only
  * the hostname is checked here.
  */
-import { handleProxy, handleRelay, relayHostsOf } from './cors-proxy-core.mjs';
+import { corsHeaders, handleProxy, handleRelay, MAX_RELAY_BYTES, relayHostsOf } from './cors-proxy-core.mjs';
 
 export default {
   /**
    * @param {Request} request
-   * @param {{ ALLOW_ORIGIN?: string }} env
+   * @param {{ ALLOW_ORIGIN?: string, RELAY_HOSTS?: string }} env
    */
   async fetch(request, env) {
     const allowOrigin = env.ALLOW_ORIGIN || '*';
-    // the AI of the web version: relayed to the hosts allowed, streamed
-    const result =
-      request.method === 'POST'
-        ? await handleRelay(
-            { url: request.url, headers: request.headers, body: request.body },
-            { allowOrigin, relayHosts: relayHostsOf(env.RELAY_HOSTS) },
-          )
-        : await handleProxy({ method: request.method, url: request.url }, { allowOrigin });
+    if (request.method === 'POST') {
+      const len = Number(request.headers.get('content-length'));
+      if (Number.isFinite(len) && len > MAX_RELAY_BYTES) {
+        return new Response('Request too large', { status: 413, headers: corsHeaders(allowOrigin) });
+      }
+      // Enforce MAX_RELAY_BYTES on streamed bodies without Content-Length too
+      let body = request.body;
+      if (body && !Number.isFinite(len)) {
+        let total = 0;
+        const limit = new TransformStream({
+          transform(chunk, controller) {
+            total += chunk.byteLength;
+            if (total > MAX_RELAY_BYTES) {
+              controller.error(new Error('Request too large'));
+              return;
+            }
+            controller.enqueue(chunk);
+          },
+        });
+        body = body.pipeThrough(limit);
+      }
+      const result = await handleRelay(
+        { url: request.url, headers: request.headers, body },
+        { allowOrigin, relayHosts: relayHostsOf(env.RELAY_HOSTS) },
+      );
+      return new Response(result.body, { status: result.status, headers: result.headers });
+    }
+    const result = await handleProxy({ method: request.method, url: request.url }, { allowOrigin });
     return new Response(result.body, { status: result.status, headers: result.headers });
   },
 };

@@ -155,7 +155,7 @@ function uint32BEtoNumber(bytes: Uint8Array): number {
     n <<= 8;
   }
   n |= bytes[3]!;
-  return n;
+  return n >>> 0;
 }
 
 /**

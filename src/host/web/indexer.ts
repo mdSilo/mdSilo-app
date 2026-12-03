@@ -121,13 +121,18 @@ const unchanged = (note: IndexedNote, entry: fs.FsEntry) =>
   note.size === entry.size &&
   note.updated_at === new Date(entry.modified).toISOString();
 
+let openSeq = 0;
+
 /** Index the workspace: all its notes, without content. */
 export async function indexOpen(dir: string): Promise<IndexedNote[]> {
+  const seq = ++openSeq;
   const root = normalize(dir);
   const notes = new Map<string, IndexedNote>();
   const docs = [];
   const snap = await loadSnapshot(root);
+  if (seq !== openSeq) return [];
   const loaded = snap ? await searchApi().load(snap.search) : false;
+  if (seq !== openSeq) return [];
   if (!loaded) await searchApi().clear();
   // the notes as saved; what is left of them at the end is gone
   const saved = new Map(
@@ -135,6 +140,7 @@ export async function indexOpen(dir: string): Promise<IndexedNote[]> {
   );
   const stale: string[] = [];
   for (const entry of await fs.walk(root, true)) {
+    if (seq !== openSeq) return [];
     const before = saved.get(entry.path);
     saved.delete(entry.path);
     if (before && unchanged(before, entry)) {
@@ -153,16 +159,19 @@ export async function indexOpen(dir: string): Promise<IndexedNote[]> {
       });
     else if (before) stale.push(note.id);
   }
+  if (seq !== openSeq) return [];
   stale.push(...saved.keys());
   const books = new Set(loaded && snap ? snap.books : []);
   // the books gone from the library since: their text out of the search
   const library = await libraryBooks(root);
+  if (seq !== openSeq) return [];
   for (const hash of [...books]) {
     if (!library || library.has(hash)) continue;
     books.delete(hash);
     await searchApi().deletePrefix(`book:${hash}#`);
     stale.push(`book:${hash}`);
   }
+  if (seq !== openSeq) return [];
   current = { root, notes, books };
   if (stale.length) await searchApi().delete(stale);
   await searchApi().put(docs);

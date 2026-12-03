@@ -3,6 +3,7 @@ import {
   useMemo,
   useCallback,
   useEffect,
+  useRef,
   ReactNode,
   memo,
 } from "react";
@@ -33,34 +34,39 @@ type Props = {
   collapseIds?: string[];
 };
 
+const EMPTY_IDS: string[] = [];
+
 function Tree(props: Props) {
-  const { data, className, collapseAll = false, collapseIds = [] } = props;
-  const [closedNodeIds, setClosedNodeIds] = useState<string[]>(
-    collapseAll ? data.map((node) => node.id) : collapseIds,
+  const {
+    data,
+    className,
+    collapseAll = false,
+    collapseIds = EMPTY_IDS,
+  } = props;
+  const [closedNodeIds, setClosedNodeIds] = useState<string[]>(() =>
+    collapseAll ? data.map((node) => node.id) : [...collapseIds],
   );
+  const lastCollapseIdsRef = useRef<string[]>(collapseIds);
 
-  const onNodeClick = useCallback(
-    (node: FlattenedTreeNode) => {
-      if (node.collapsed) {
-        setClosedNodeIds(closedNodeIds.filter((id) => id !== node.id));
-      } else {
-        setClosedNodeIds([...closedNodeIds, node.id]);
-      }
+  const onNodeClick = useCallback((node: FlattenedTreeNode) => {
+    setClosedNodeIds((prev) =>
+      node.collapsed
+        ? prev.filter((id) => id !== node.id)
+        : prev.includes(node.id)
+          ? prev
+          : [...prev, node.id],
+    );
+  }, []);
 
-      // avoid trigger useEffect
-      while (collapseIds.length > 0) {
-        collapseIds.pop();
-      }
-    },
-    [closedNodeIds, collapseIds],
-  );
-
-  // change state per props changed
+  // change state only when collapseIds prop actually changes, without mutating it
   useEffect(() => {
-    if (collapseIds.length > 0 && collapseIds !== closedNodeIds) {
-      setClosedNodeIds(collapseIds);
+    if (collapseIds !== lastCollapseIdsRef.current) {
+      lastCollapseIdsRef.current = collapseIds;
+      if (collapseIds.length > 0) {
+        setClosedNodeIds([...collapseIds]);
+      }
     }
-  }, [collapseIds, closedNodeIds]);
+  }, [collapseIds]);
 
   const flattenNode = useCallback(
     (node: TreeNode, depth: number, result: FlattenedTreeNode[]) => {

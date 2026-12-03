@@ -92,12 +92,21 @@ export default function Feed() {
   const refreshList = async () => {
     setRefreshing(true);
     setDoneNum(0);
-    // the catalogs have no articles to refresh
-    for (const channel of channelList.filter((c) => c.ty !== "opds")) {
-      await refreshChannel(channel.link, channel.ty, channel.title);
-      setDoneNum((n) => n + 1);
+    try {
+      // the catalogs have no articles to refresh
+      for (const channel of channelList.filter((c) => c.ty !== "opds")) {
+        try {
+          await refreshChannel(channel.link, channel.ty, channel.title);
+        } catch (e) {
+          console.error(`Failed to refresh feed ${channel.link}:`, e);
+        }
+        setDoneNum((n) => n + 1);
+      }
+      getList();
+      if (currentChannel) await loadArticleList(currentChannel.link);
+    } finally {
+      setRefreshing(false);
     }
-    setRefreshing(false);
   };
 
   const onShowManager = () => {
@@ -114,32 +123,39 @@ export default function Feed() {
   const [loading, setLoading] = useState(false);
   const onClickFeed = async (link: string) => {
     setLoading(true);
-    const clickedChannel = channelList.find((c) => c.link === link);
-    if (clickedChannel?.ty === "opds") {
-      setCurrentCatalog(clickedChannel);
-      setShowManager(false);
-      setMobilePane("catalog");
-    } else if (clickedChannel) {
-      setCurrentCatalog(null);
-      setCurrentChannel(clickedChannel);
-      setShowManager(false);
-      setMobilePane("articles");
-      await loadArticleList(clickedChannel.link);
+    try {
+      const clickedChannel = channelList.find((c) => c.link === link);
+      if (clickedChannel?.ty === "opds") {
+        setCurrentCatalog(clickedChannel);
+        setShowManager(false);
+        setMobilePane("catalog");
+      } else if (clickedChannel) {
+        setStarChannel(false);
+        setCurrentCatalog(null);
+        setCurrentChannel(clickedChannel);
+        setShowManager(false);
+        setMobilePane("articles");
+        await loadArticleList(clickedChannel.link);
+      }
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   const onClickStar = async () => {
     setLoading(true);
-    setCurrentChannel(null);
-    setCurrentArticles(null);
-    setCurrentCatalog(null);
-    setStarChannel(true);
-    setShowManager(false);
-    setMobilePane("articles");
-    const starArticles = await dataAgent.getArticleList(null, null, 1);
-    setCurrentArticles(starArticles);
-    setLoading(false);
+    try {
+      setCurrentChannel(null);
+      setCurrentArticles(null);
+      setCurrentCatalog(null);
+      setStarChannel(true);
+      setShowManager(false);
+      setMobilePane("articles");
+      const starArticles = await dataAgent.getArticleList(null, null, 1);
+      setCurrentArticles(starArticles);
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleAddFeed = async (feedUrl: string, ty: string, title: string) => {
@@ -161,23 +177,27 @@ export default function Feed() {
   const [syncing, setSyncing] = useState(false);
   const handleRefresh = async () => {
     setSyncing(true);
-    if (currentChannel) {
-      // console.log("refresh current channel: ", currentChannel)
-      await dataAgent.addChannel(
-        currentChannel.link,
-        currentChannel.ty,
-        currentChannel.title,
-      );
-      await loadArticleList(currentChannel.link);
+    try {
+      if (currentChannel) {
+        // console.log("refresh current channel: ", currentChannel)
+        await dataAgent.addChannel(
+          currentChannel.link,
+          currentChannel.ty,
+          currentChannel.title,
+        );
+        await loadArticleList(currentChannel.link);
+        getList();
+      }
+    } finally {
+      setSyncing(false);
     }
-    setSyncing(false);
   };
 
   const updateAllReadStatus = async (feedLink: string, status: number) => {
     const res = await dataAgent.updateAllReadStatus(feedLink, status);
     if (res === 0) return;
     getList();
-    await handleRefresh();
+    if (currentChannel?.link === feedLink) await loadArticleList(feedLink);
   };
 
   const onClickArticle = async (article: ArticleType) => {
@@ -188,11 +208,31 @@ export default function Feed() {
     // update read_status to db
     const res = await dataAgent.updateArticleReadStatus(article.url, 1);
     if (res === 0) return;
+    const read = { ...article, read_status: 1 };
+    setCurrentArticle((cur) => (cur?.url === article.url ? read : cur));
+    if (store.getState().currentArticle?.url === article.url)
+      store.getState().setCurrentArticle(read);
+    setCurrentArticles((list) =>
+      list
+        ? list.map((a) => (a.url === article.url ? { ...a, read_status: 1 } : a))
+        : list,
+    );
     getList();
   };
 
   const updateStarStatus = async (url: string, status: number) => {
     await dataAgent.updateArticleStarStatus(url, status);
+    setCurrentArticle((cur) =>
+      cur?.url === url ? { ...cur, star_status: status } : cur,
+    );
+    const stored = store.getState().currentArticle;
+    if (stored?.url === url)
+      store.getState().setCurrentArticle({ ...stored, star_status: status });
+    setCurrentArticles((list) =>
+      list
+        ? list.map((a) => (a.url === url ? { ...a, star_status: status } : a))
+        : list,
+    );
   };
 
   const [hideCol, setHideCol] = useState(false);
@@ -204,9 +244,14 @@ export default function Feed() {
   const [isHideChannel, setIsHideChannel] = useState(false);
   useEffect(() => {
     setIsHideChannel(
-      hideCol || !(currentArticles && currentArticles.length > 0),
+      hideCol ||
+        !(
+          currentChannel ||
+          starChannel ||
+          (currentArticles && currentArticles.length > 0)
+        ),
     );
-  }, [currentArticles, hideCol]);
+  }, [currentArticles, currentChannel, starChannel, hideCol]);
 
   if (mobile) {
     const channels = (

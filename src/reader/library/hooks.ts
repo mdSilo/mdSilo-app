@@ -69,8 +69,11 @@ export function useCovers(
     let cancelled = false;
     const urls: string[] = [];
     const show = (hash: string, url: string | undefined) => {
+      if (cancelled) {
+        if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
+        return;
+      }
       if (url) urls.push(url);
-      if (cancelled) return;
       setCovers((c) => {
         const { [hash]: _old, ...rest } = c;
         return url ? { ...rest, [hash]: url } : rest;
@@ -81,8 +84,13 @@ export function useCovers(
       const found = await Promise.all(
         books.map((book) => coverUrl(ws, book).catch(() => undefined)),
       );
+      if (cancelled) {
+        found.forEach(
+          (url) => url?.startsWith("blob:") && URL.revokeObjectURL(url),
+        );
+        return;
+      }
       found.forEach((url) => url && urls.push(url));
-      if (cancelled) return;
       setCovers(
         Object.fromEntries(
           books.flatMap((book, i) => (found[i] ? [[book.hash, found[i]]] : [])),

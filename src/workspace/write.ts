@@ -41,9 +41,19 @@ export async function deleteFile(filePath: string) {
 export async function writeAllFile(dirPath: string, notes: NoteMap) {
   // save mds: the ones loaded as they are, the others (see Note.parsed)
   // copied from disk in Rust, not read here
+  const usedNames = new Set<string>();
   for (const note of notes.values()) {
     if (note.is_dir) continue;
-    const notePath = await joinPaths(dirPath, [`${note.title}.md`]);
+    const base =
+      note.title
+        .replace(/[\\/:*?"<>|\0]+/g, "_")
+        .replace(/^\.+/, "")
+        .trim() || "Untitled";
+    let name = base;
+    for (let i = 1; usedNames.has(name.toLowerCase()); i++)
+      name = `${base}-${i}`;
+    usedNames.add(name.toLowerCase());
+    const notePath = await joinPaths(dirPath, [`${name}.md`]);
     if (note.parsed)
       await invoke("copy_file", { srcPath: note.id, toPath: notePath });
     else await writeFile(notePath, note.content);

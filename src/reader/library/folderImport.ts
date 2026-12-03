@@ -182,10 +182,11 @@ export async function importFolder(
         (await invoke<boolean>("file_exist", {
           filePath: fromWorkspacePath(ws, known.file),
         })));
-    seen.add(hash);
     if (here) {
+      seen.add(hash);
       result.existing += 1;
     } else if (await importBookFile(ws, book.path)) {
+      seen.add(hash);
       result.added += 1;
     } else {
       result.failed.push(book.path);

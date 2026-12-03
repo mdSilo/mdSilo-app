@@ -28,8 +28,12 @@ export function isExcludedPath(path: string): boolean {
 
 /** The front matter of the Markdown says `ai: false`. */
 export function saysNoAi(markdown: string): boolean {
-  const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(markdown);
-  return Boolean(front && /^ai:\s*(false|no|off)\s*$/im.test(front[1]));
+  const clean = markdown.startsWith("\uFEFF") ? markdown.slice(1) : markdown;
+  const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(clean);
+  return Boolean(
+    front &&
+      /^ai:\s*["']?(false|no|off)["']?\s*(?:#.*)?$/im.test(front[1]),
+  );
 }
 
 /** The note may not be read by the AI: by its folder or its front matter. */

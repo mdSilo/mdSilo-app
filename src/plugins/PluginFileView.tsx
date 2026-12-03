@@ -103,25 +103,32 @@ function useFileChanged(
   host: { current: PluginHost | null },
   text: { current: Content | null },
 ) {
-  useEffect(
-    () =>
-      listenChanges(async ({ paths, event }) => {
-        if (event === "remove" || event === "renameFrom") return;
-        if (!paths.some((p) => normalizeSlash(p) === normalizeSlash(path)))
-          return;
-        // read as the plugin read it: bytes are not text
-        if (text.current !== null) {
+  useEffect(() => {
+    let active = true;
+    text.current = null;
+    const unlisten = listenChanges(async ({ paths, event }) => {
+      if (!active || event === "remove" || event === "renameFrom") return;
+      if (!paths.some((p) => normalizeSlash(p) === normalizeSlash(path))) return;
+      // read as the plugin read it: bytes are not text
+      if (text.current !== null) {
+        try {
           const content =
             typeof text.current === "string"
               ? await invoke<string>("read_file", { filePath: path })
               : await readBytes(path);
-          if (sameContent(text.current, content)) return;
+          if (!active || sameContent(text.current, content)) return;
           text.current = content;
+        } catch {
+          return;
         }
-        host.current?.emit("file.changed");
-      }),
-    [path, host, text],
-  );
+      }
+      if (active) host.current?.emit("file.changed");
+    });
+    return () => {
+      active = false;
+      unlisten();
+    };
+  }, [path, host, text]);
 }
 
 /** A file opened by the plugin that views files of its kind. */

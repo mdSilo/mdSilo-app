@@ -8,7 +8,11 @@ import { aiProviders, type AiProvider } from "./providers";
 import { fetchJson } from "./transport";
 import { withUsage } from "./usage";
 import { markdownParagraphs, type Chunk } from "./chat/context";
-import { isExcludedNote, isExcludedPath } from "./chat/privacy";
+import {
+  excludedFolders,
+  isExcludedNote,
+  isExcludedPath,
+} from "./chat/privacy";
 import { isOwnNote } from "./myself";
 
 /**
@@ -103,10 +107,13 @@ export function encodeIndex(index: EmbeddingIndex): Uint8Array {
 
 export function decodeIndex(bytes: Uint8Array): EmbeddingIndex | null {
   try {
-    const length = new DataView(bytes.buffer, bytes.byteOffset).getUint32(
-      0,
-      true,
-    );
+    if (bytes.byteLength < 4) return null;
+    const length = new DataView(
+      bytes.buffer,
+      bytes.byteOffset,
+      bytes.byteLength,
+    ).getUint32(0, true);
+    if (4 + length > bytes.byteLength) return null;
     const header = JSON.parse(
       new TextDecoder().decode(bytes.subarray(4, 4 + length)),
     ) as {
@@ -115,12 +122,21 @@ export function decodeIndex(bytes: Uint8Array): EmbeddingIndex | null {
       dims: number;
       notes: { path: string; updated: string; paras: number[] }[];
     };
-    if (header.version !== 1 || !header.dims) return null;
+    if (
+      header.version !== 1 ||
+      !Number.isInteger(header.dims) ||
+      header.dims <= 0 ||
+      !Array.isArray(header.notes)
+    )
+      return null;
     const notes = new Map<string, NoteVectors>();
     let at = 4 + length;
     for (const n of header.notes) {
+      if (!n || typeof n.path !== "string" || !Array.isArray(n.paras))
+        return null;
       const size = n.paras.length * header.dims;
-      const vectors = new Int8Array(bytes.slice(at, at + size).buffer);
+      if (at + size > bytes.byteLength) return null;
+      const vectors = new Int8Array(bytes.buffer, bytes.byteOffset + at, size);
       at += size;
       const norms = new Float32Array(n.paras.length);
       for (let i = 0; i < n.paras.length; i++)
@@ -181,16 +197,51 @@ export const forgetLoadedIndex = () => {
 
 // # embedding
 
+const isTransientError = (e: unknown) => /\b(429|502|503|504)\b/.test(String(e));
+
+const delay = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /** The vectors of the texts, in their order. */
 export async function embed(
   provider: AiProvider,
   texts: string[],
+  signal?: AbortSignal,
 ): Promise<number[][]> {
-  const answer: any = await fetchJson(provider.id, "POST", "/embeddings", {
-    model: provider.settings.embedModel?.trim(),
-    input: texts,
-  });
+  let answer: any;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      answer = await fetchJson(
+        provider.id,
+        "POST",
+        "/embeddings",
+        {
+          model: provider.settings.embedModel?.trim(),
+          input: texts,
+        },
+        signal,
+      );
+      break;
+    } catch (e) {
+      if (attempt >= 2 || signal?.aborted || !isTransientError(e)) throw e;
+      await delay(500 * 2 ** attempt, signal);
+    }
+  }
   const data: any[] = Array.isArray(answer?.data) ? answer.data : [];
   if (data.length !== texts.length)
     throw new Error("The provider gave no vectors.");
@@ -275,18 +326,23 @@ export async function updateIndex(
     options.onProgress?.(k, todo.length);
     const path = toWorkspacePath(ws, note.id);
     const content = await noteContent(note.id);
+    const prev = index.notes.get(path);
+    if (prev) total -= prev.paras.length;
     index.notes.delete(path);
     if (isExcludedNote(note.id, content)) continue;
     const paras = paragraphsToEmbed(note.title, content);
     if (total + paras.length > MAX_PARAGRAPHS) break;
     const vectors: Int8Array[] = [];
     for (let b = 0; b < paras.length; b += BATCH) {
+      if (options.signal?.aborted) break;
       const got = await embed(
         provider,
         paras.slice(b, b + BATCH).map((p) => p.text),
+        options.signal,
       );
       for (const v of got) vectors.push(quantize(v));
     }
+    if (options.signal?.aborted) break;
     const dims = vectors[0]?.length ?? index.dims;
     if (index.dims && dims !== index.dims)
       throw new Error(
@@ -365,16 +421,22 @@ export async function semanticSearch(
   if (!provider || provider.settings.embedModel?.trim() !== index.model)
     return [];
   const [vector] = await embed(provider, [query]);
-  const prefix = options.dir
-    ? `${toWorkspacePath(ws, options.dir).replace(/\/+$/, "")}/`
+  const relDir = options.dir
+    ? toWorkspacePath(ws, options.dir)
+        .replace(/\\/g, "/")
+        .replace(/^\/+|\/+$/g, "")
     : "";
+  const prefix = relDir ? `${relDir}/` : "";
+  const excluded = excludedFolders();
+  const isExcludedRel = (rel: string) => {
+    const norm = rel.replace(/\\/g, "/");
+    return excluded.some((f) => norm === f || norm.startsWith(`${f}/`));
+  };
   const found = nearest(
     index,
     quantize(vector),
     options.limit ?? 30,
-    (path) =>
-      (prefix && !path.startsWith(prefix)) ||
-      isExcludedPath(fromWorkspacePath(ws, path)),
+    (path) => (prefix && !path.startsWith(prefix)) || isExcludedRel(path),
   );
   const out: { chunk: Chunk; score: number }[] = [];
   for (const s of found) {

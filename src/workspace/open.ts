@@ -204,14 +204,15 @@ export async function openFilePaths(filePaths: string[]) {
     }
   }
 
-  const upsertNote = store.getState().upsertNote;
+  const upsertNotes = store.getState().upsertNotes;
   // The filePaths maybe not in same dir(even though it is same in most cases),
   // so need to add them to the tree in the for-loop
   // process md files, read: their content is known
   const processeds = processFiles(files);
   const processedNotes = processeds[0].map(withContent);
+  const processedDirs = processDirs(dirs);
+  upsertNotes([...processedNotes, ...processedDirs]);
   for (const md of processedNotes) {
-    upsertNote(md);
     const parentDir = await getParentDir(md.file_path);
     addToListedDir(parentDir, [md]);
     upsertTreeRecursively(parentDir);
@@ -227,9 +228,7 @@ export async function openFilePaths(filePaths: string[]) {
     upsertTreeRecursively(parentDir);
   }
   // process dirs
-  const processedDirs = processDirs(dirs);
   for (const dir of processedDirs) {
-    upsertNote(dir);
     const parentDir = await getParentDir(dir.file_path);
     addToListedDir(parentDir, [dir]);
     upsertTreeRecursively(parentDir);
@@ -312,6 +311,7 @@ async function upsertTreeRecursively(dirPath: string) {
   };
 
   const parentDir = await getParentDir(dirPath);
+  if (!parentDir || parentDir === dirPath) return false;
   addToListedDir(parentDir, [newDir]);
   // then recursively
   upsertTreeRecursively(parentDir);

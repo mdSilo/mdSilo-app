@@ -259,6 +259,24 @@ export async function mkdirp(dir: string): Promise<boolean> {
   return ok;
 }
 
+/** create an empty file if it does not already exist (never truncates existing files) */
+export async function createFile(path: string): Promise<boolean> {
+  const p = normalize(path);
+  if (p === ROOT) return false;
+  if (!(await mkdirp(parent(p)))) return false;
+  let created = false;
+  const ok = await tx(FILES, "readwrite", async (t) => {
+    const s = t.objectStore(FILES);
+    const old = await reqToPromise<FsEntry | undefined>(s.get(p));
+    if (old) return !old.is_dir;
+    created = true;
+    await reqToPromise(s.put(newEntry(p, false, "")));
+    return true;
+  });
+  if (ok && created) emitFsChange("create", [p]);
+  return ok;
+}
+
 /** write file, create parent dirs if needed */
 export async function writeFile(
   path: string,

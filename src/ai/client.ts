@@ -96,16 +96,37 @@ export async function* chat(params: ChatParams): AsyncGenerator<Delta> {
       yield delta;
     }
   };
-  try {
+  let emitted = false;
+  const runStream = async function* (reqBody: Record<string, unknown>) {
     for await (const text of streamText(
       provider.id,
       path,
-      body,
+      reqBody,
       params.signal,
     )) {
+      emitted = true;
       for (const event of parser.push(text)) yield* read(turn.push(event));
     }
     for (const event of parser.end()) yield* read(turn.push(event));
+  };
+  try {
+    try {
+      yield* runStream(body);
+    } catch (e) {
+      if (
+        !emitted &&
+        provider.kind === "openai" &&
+        "stream_options" in body &&
+        /\b400\b/.test(String(e)) &&
+        /stream_options/i.test(String(e))
+      ) {
+        const fallback = { ...body };
+        delete fallback.stream_options;
+        yield* runStream(fallback);
+      } else {
+        throw e;
+      }
+    }
     if (!params.signal?.aborted) yield turn.finish();
   } finally {
     if (input || output) recordUsage(provider.id, input, output);
