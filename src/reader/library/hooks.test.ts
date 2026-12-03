@@ -7,12 +7,14 @@ afterEach(() => leaveTauri());
 test("the metadata and cover of a book read in Rust, not opened here", async () => {
   enterTauri();
   const { invoke } = await import("@tauri-apps/api/core");
-  const { readBook } = await import("./hooks");
-  const { coverPathOf } = await import("./covers");
   const meta = { title: "Real Title", author: "Jane Doe" };
   mockInvoke(invoke, {
+    get_data: { status: false },
     book_info: { format: "EPUB", meta, cover: true, fixedLayout: false },
   });
+  const { readBook } = await import("./hooks");
+  const { coverPathOf } = await import("./covers");
+  vi.mocked(invoke).mockClear();
   const book = { hash: "h1", path: "/ws/reading/a.epub" } as ShelfBook;
   expect(await readBook("/ws", book)).toEqual({ made: true, meta });
   expect(invoke).toHaveBeenCalledWith("book_info", {
