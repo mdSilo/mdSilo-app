@@ -424,6 +424,9 @@ export const store = createStore<Store>()(
       name: "mdsilo-storage",
       version: 5,
       storage,
+      onRehydrateStorage: () => (_state, error) => {
+        if (error) console.error("Failed to load persisted settings:", error);
+      },
       // v1 had a dark mode switch only: keep the mode as the mdSilo theme
       // v2 had a switch to open the previous folder: keep it as openOnStartup
       // v3 hid the contents of the reader by default: shown now, as the default

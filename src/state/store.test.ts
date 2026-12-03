@@ -315,4 +315,21 @@ describe("persistence", () => {
     });
     expect(called).toBe(1);
   });
+
+  test("hydrates saved settings even when storage/ErrorBoundary is imported before store", async () => {
+    const saved = JSON.stringify({
+      state: { fontSize: 22, pinnedDir: "/my-vault" },
+      version: 5,
+    });
+    localStorage.setItem("mdsilo-storage", JSON.stringify(saved));
+    vi.resetModules();
+    // Same order as src/index.tsx: ErrorBoundary -> storage -> (later) store
+    await import("@/ui/ErrorBoundary");
+    const fresh = await import("@/state/store");
+    await new Promise<void>((resolve) => {
+      fresh.onStoreHydrated(() => resolve());
+    });
+    expect(fresh.store.getState().fontSize).toBe(22);
+    expect(fresh.store.getState().pinnedDir).toBe("/my-vault");
+  });
 });
