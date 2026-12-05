@@ -33,6 +33,6 @@
   ],
   "dependencies": {
     "construct-style-sheets-polyfill": "^3.1.0",
-    "pdfjs-dist": "5.7.284"
+    "pdfjs-dist": "6.5.438"
   }
 }
