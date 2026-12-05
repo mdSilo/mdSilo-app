@@ -52,7 +52,7 @@
     "stylis": "^4.3.6"
   },
   "devDependencies": {
-    "@storybook/addon-a11y": "^10.6.4",
+    "@storybook/addon-a11y": "^10.6.9",
     "@storybook/addon-docs": "^10.6.4",
     "@storybook/addon-webpack5-compiler-swc": "^4.0.2",
     "@storybook/react-webpack5": "^10.6.4",
