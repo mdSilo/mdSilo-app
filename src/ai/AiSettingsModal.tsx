@@ -5,6 +5,7 @@ import { Select } from "@/ui/ui";
 import { isWeb } from "@/workspace/util";
 import { useT } from "@/i18n";
 import { dataRoot } from "@/workspace/layout";
+import { usePlayer } from "@/player/playerStore";
 import { useProfileModal } from "./ProfileModal";
 import { complete, listModels } from "./client";
 import {
@@ -533,6 +534,19 @@ export default function AiSettingsModal() {
             ))}
           </select>
         )}
+        <div className="flex items-center justify-between">
+          <span>{t("Read aloud (text to speech)")}</span>
+          <button
+            type="button"
+            className="btn btn-xs"
+            onClick={() => {
+              setIsOpen(false);
+              usePlayer.getState().setSettingsOpen(true);
+            }}
+          >
+            {t("Speech engines")}
+          </button>
+        </div>
         <SearchServiceSettings />
         <PromptPresets />
         {initDir ? (

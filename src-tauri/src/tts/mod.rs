@@ -11,6 +11,7 @@
 
 #[cfg(target_os = "macos")]
 mod avspeech;
+mod edge;
 mod online;
 mod piper;
 #[cfg(target_os = "linux")]
@@ -125,6 +126,7 @@ fn engines() -> &'static [Box<dyn Engine>] {
       #[cfg(any(target_os = "macos", target_os = "windows"))]
       system::by_program(),
       Box::new(piper::Piper),
+      Box::new(edge::Edge::default()),
       Box::new(online::Azure::default()),
       Box::new(online::OpenAi),
     ]

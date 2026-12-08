@@ -1,12 +1,12 @@
 import { create } from "zustand";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
-import { isTauri } from "@/workspace/util";
 
 /**
  * The speech engines to read aloud, one interface for all, see
  * src-tauri/src/tts: the system's (speech-dispatcher, `say`, System.Speech),
- * Piper, online services with the user's key, and the Web Speech API of the
- * webview, the last resort.
+ * Piper, Microsoft Edge's free voices, online services with the user's key,
+ * and the Web Speech API of the webview, the last resort. On the web build
+ * the online ones are made by the browser, see src/host/web/tts.ts.
  *
  * A `live` engine speaks itself; an `audio` one makes the audio of a sentence,
  * played here, faster or slower, the next sentences made while one is read.
@@ -173,22 +173,37 @@ export function liveSpeech(engine: string): Speech {
 /** made ahead at most, the older forgotten */
 const MADE_AHEAD = 8;
 
-/** An engine making audio, in Rust, played here. */
+/** Where the audio of an engine is made: by `tts_audio` by default. */
+export type AudioMaker = {
+  /** the URL of the audio of the text */
+  make: (text: string, options: SpeakOptions) => Promise<string>;
+  voices: () => Promise<Voice[]>;
+};
+
+const rustMaker = (engine: string): AudioMaker => ({
+  make: (text, options) =>
+    invoke<string>("tts_audio", {
+      engine,
+      text,
+      options: optionsOf(options),
+      // a file made in Rust; an object URL on the web build
+    }).then((made) => (made.startsWith("blob:") ? made : convertFileSrc(made))),
+  voices: () => invoke<Voice[]>("tts_voices", { engine }),
+});
+
+/** An engine making audio, by `tts_audio` unless told, played here. */
 export function audioSpeech(
   engine: string,
   audio: HTMLAudioElement = new Audio(),
+  maker: AudioMaker = rustMaker(engine),
 ): Speech {
-  // the audio files being made, by voice and text
+  // the audio being made, by voice and text
   const made = new Map<string, Promise<string>>();
   const fileOf = (text: string, options: SpeakOptions) => {
     const key = `${options.voice ?? ""}\n${options.lang ?? ""}\n${text}`;
     let file = made.get(key);
     if (!file) {
-      file = invoke<string>("tts_audio", {
-        engine,
-        text,
-        options: optionsOf(options),
-      });
+      file = maker.make(text, options);
       file.catch(() => made.delete(key));
       made.set(key, file);
       for (const old of made.keys()) {
@@ -214,7 +229,7 @@ export function audioSpeech(
         };
         canceled = () => finish("cancel");
         fileOf(text, options)
-          .then(async (file) => {
+          .then(async (url) => {
             if (done) return;
             audio.onended = () => finish("end");
             audio.onerror = () => {
@@ -223,7 +238,7 @@ export function audioSpeech(
               canceled = undefined;
               reject(new Error("The audio cannot be played"));
             };
-            audio.src = convertFileSrc(file);
+            audio.src = url;
             audio.playbackRate = options.rate;
             await audio.play();
           })
@@ -238,7 +253,7 @@ export function audioSpeech(
       audio.pause();
       canceled?.();
     },
-    voices: () => invoke<Voice[]>("tts_voices", { engine }),
+    voices: maker.voices,
     prepare: (text, options) =>
       void fileOf(text, options).catch(() => undefined),
     setRate: (rate) => {
@@ -271,9 +286,7 @@ export const useEngines = create<EnginesStore>((set) => ({
   loaded: false,
   load: async () => {
     const [native, voices] = await Promise.all([
-      isTauri
-        ? invoke<Engine[]>("tts_engines").catch(() => [])
-        : Promise.resolve([]),
+      invoke<Engine[]>("tts_engines").catch(() => []),
       webVoices(),
     ]);
     set({

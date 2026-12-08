@@ -10,7 +10,7 @@ use super::{
   Audio, Config, Engine, EngineInfo, Field, Kind, Result, SpeakOptions, Voice,
 };
 
-fn client() -> Result<&'static reqwest::blocking::Client> {
+pub(super) fn client() -> Result<&'static reqwest::blocking::Client> {
   static CLIENT: LazyLock<std::result::Result<reqwest::blocking::Client, String>> =
     LazyLock::new(|| {
       reqwest::blocking::Client::builder()
@@ -31,7 +31,7 @@ fn setting<'a>(config: &'a Config, name: &str) -> Option<&'a str> {
 }
 
 /// The body of the response, or its status and text as the error.
-fn checked(response: reqwest::blocking::Response) -> Result<Vec<u8>> {
+pub(super) fn checked(response: reqwest::blocking::Response) -> Result<Vec<u8>> {
   let status = response.status();
   let bytes = response.bytes().map_err(|e| e.to_string())?;
   if !status.is_success() {
@@ -44,7 +44,7 @@ fn checked(response: reqwest::blocking::Response) -> Result<Vec<u8>> {
   Ok(bytes.to_vec())
 }
 
-fn escape_xml(text: &str) -> String {
+pub(super) fn escape_xml(text: &str) -> String {
   let mut out = String::with_capacity(text.len());
   for c in text.chars() {
     match c {
@@ -99,7 +99,7 @@ fn azure_ssml(text: &str, lang: &str, voice: &str) -> String {
 }
 
 /// The voice chosen, or the first of the language.
-fn voice_for(options: &SpeakOptions, voices: &[Voice]) -> Option<String> {
+pub(super) fn voice_for(options: &SpeakOptions, voices: &[Voice]) -> Option<String> {
   if let Some(voice) = &options.voice {
     return Some(voice.clone());
   }

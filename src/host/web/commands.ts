@@ -7,19 +7,14 @@ import { partialMd5 } from "../../lib/partialMd5";
 import * as fs from "./fs";
 import * as feed from "./feed";
 import { KV, del, get, put } from "./idb";
-import {
-  basename,
-  isTextNote,
-  join,
-  normalize,
-  parent,
-} from "./path";
+import { basename, isTextNote, join, normalize, parent } from "./path";
 import { emitChanges, watchDir } from "./watch";
 import { downloadBlob, fileUrl, showMessage } from "./browser";
 import { exportBackup } from "./backup";
 import { hasDemo, removeDemo } from "./demoClear";
 import * as indexer from "./indexer";
 import * as ai from "./ai";
+import * as tts from "./tts";
 
 type Args = Record<string, any>;
 type Command = (args: Args) => unknown;
@@ -140,11 +135,15 @@ export const commands: Record<string, Command> = {
   ai_providers: () => ai.aiProviders(),
   ai_save_provider: ({ provider }) => ai.saveProvider(provider),
   ai_delete_provider: ({ id }) => ai.deleteProvider(id),
+  // read aloud, src-tauri/src/tts: the online engines, made by the browser
+  tts_engines: () => tts.ttsEngines(),
+  tts_voices: ({ engine }) => tts.ttsVoices(engine),
+  tts_audio: ({ engine, text, options }) => tts.ttsAudio(engine, text, options),
+  tts_configure: ({ engine, config }) => tts.ttsConfigure(engine, config),
   // feed
   fetch_feed: ({ url }) => feed.fetchFeed(url),
   add_channel: ({ url, ty, title }) => feed.addChannel(url, ty, title ?? null),
-  fetch_url: ({ url, public_only }) =>
-    feed.fetchUrl(url, Boolean(public_only)),
+  fetch_url: ({ url, public_only }) => feed.fetchUrl(url, Boolean(public_only)),
   // made smaller by the caller on the web (src/feed/shrinkImage.ts), in Rust on the desktop
   fetch_image: ({ url }) => feed.fetchUrl(url),
   import_channels: ({ list, urlList }) =>

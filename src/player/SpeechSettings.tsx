@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { BaseModal } from "@/ui/BaseModal";
 import { configureEngine, useEngines, type Engine } from "@/speech/speech";
 import { useT } from "@/i18n";
+import { Section, SECTION_ROW } from "@/ui/ui";
+import { isTauri } from "@/workspace/util";
 
 type Props = {
   isOpen: boolean;
@@ -34,59 +36,89 @@ function EngineSettings({ engine }: { engine: Engine }) {
     );
 
   return (
-    <fieldset
-      className="p-2 border rounded border-base-300"
-      data-testid={`engine-${engine.id}`}
-    >
-      <legend className="px-1 font-semibold">
-        {engine.name}
-        <span
-          className={`ml-2 badge badge-xs ${engine.available ? "badge-success" : "badge-ghost"}`}
-        >
-          {engine.available ? t("ready") : t("not set up")}
+    <Section
+      title={
+        <span className="flex items-center gap-2">
+          {engine.name}
+          <Status engine={engine} />
         </span>
-      </legend>
-      {engine.online ? (
-        <p className="mb-1 text-xs text-base-content/70">
-          {t("The text read is sent to the service.")}
-        </p>
-      ) : null}
-      {engine.fields.map((f) => (
-        <label key={f.name} className="flex items-center gap-2 my-1">
-          <span className="w-32 shrink-0">{f.label}</span>
-          <input
-            className="flex-1 input input-xs"
-            type={f.secret ? "password" : "text"}
-            value={values[f.name] ?? ""}
-            placeholder={
-              f.secret && engine.config[f.name] !== undefined
-                ? t("saved, type to change")
-                : f.placeholder
-            }
-            onChange={(e) => setValues({ ...values, [f.name]: e.target.value })}
-          />
-          {f.secret && engine.config[f.name] !== undefined ? (
-            <button
-              className="btn btn-ghost btn-xs"
-              onClick={() => void save({ [f.name]: "" })}
-            >
-              {t("Clear")}
-            </button>
-          ) : null}
-        </label>
-      ))}
-      <div className="flex items-center gap-2 mt-1">
-        <button
-          className="btn btn-primary btn-xs"
-          onClick={() => void save(changes())}
-        >
-          {t("Save")}
-        </button>
-        {message ? (
-          <span className="text-xs text-base-content/70">{message}</span>
+      }
+    >
+      <div
+        className={`${SECTION_ROW} flex flex-col gap-2`}
+        data-testid={`engine-${engine.id}`}
+      >
+        {engine.online ? (
+          <p className="text-xs text-base-content/60">
+            {t("The text read is sent to the service.")}
+          </p>
         ) : null}
+        {engine.fields.map((f) => (
+          <label
+            key={f.name}
+            className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-2"
+          >
+            <span className="text-xs text-base-content/70 sm:text-sm sm:text-base-content sm:w-24 sm:shrink-0">
+              {f.label}
+            </span>
+            <span className="flex items-center flex-1 min-w-0 gap-1">
+              <input
+                className="flex-1 min-w-0 input input-sm"
+                type={f.secret ? "password" : "text"}
+                value={values[f.name] ?? ""}
+                placeholder={
+                  f.secret && engine.config[f.name] !== undefined
+                    ? t("saved, type to change")
+                    : f.placeholder
+                }
+                onChange={(e) =>
+                  setValues({ ...values, [f.name]: e.target.value })
+                }
+              />
+              {f.secret && engine.config[f.name] !== undefined ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-xs"
+                  onClick={() => void save({ [f.name]: "" })}
+                >
+                  {t("Clear")}
+                </button>
+              ) : null}
+            </span>
+          </label>
+        ))}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            className="btn btn-primary btn-xs"
+            onClick={() => void save(changes())}
+          >
+            {t("Save")}
+          </button>
+          {message ? (
+            <span className="text-xs break-all text-base-content/70">
+              {message}
+            </span>
+          ) : null}
+        </div>
       </div>
-    </fieldset>
+    </Section>
+  );
+}
+
+/** Whether an engine can be used. */
+function Status({ engine }: { engine: Engine }) {
+  const t = useT();
+  return (
+    <span
+      className={`badge badge-sm normal-case tracking-normal font-normal ${engine.available ? "badge-success" : "badge-ghost"}`}
+    >
+      {engine.available
+        ? t("ready")
+        : engine.fields.length > 0
+          ? t("not set up")
+          : t("not available here")}
+    </span>
   );
 }
 
@@ -104,27 +136,41 @@ export default function SpeechSettings({ isOpen, handleClose }: Props) {
   return (
     <BaseModal
       title={t("Speech engines")}
+      scrollBody
       isOpen={isOpen}
       handleClose={handleClose}
     >
-      <div className="flex flex-col gap-3 p-3 text-sm bg-base-200">
-        <ul className="text-xs">
+      <div className="flex flex-col gap-4 p-1 py-2 text-sm text-left">
+        <Section>
           {engines
             .filter((e) => e.fields.length === 0)
             .map((e) => (
-              <li key={e.id}>
-                {e.name}: {e.available ? t("ready") : t("not available here")}
-              </li>
+              <div
+                key={e.id}
+                className={`${SECTION_ROW} flex flex-col justify-center gap-0.5`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="min-w-0">{e.name}</span>
+                  <Status engine={e} />
+                </div>
+                {e.online ? (
+                  <span className="text-xs text-base-content/60">
+                    {t("The text read is sent to the service.")}
+                  </span>
+                ) : null}
+              </div>
             ))}
-        </ul>
+        </Section>
         {engines
           .filter((e) => e.fields.length > 0)
           .map((e) => (
             <EngineSettings key={e.id} engine={e} />
           ))}
-        {engines.some((e) => e.kind === "audio") ? (
+        {/* the audio made by the app; the browser keeps it only in memory */}
+        {isTauri && engines.some((e) => e.kind === "audio") ? (
           <button
-            className="self-start btn btn-ghost btn-xs"
+            type="button"
+            className="self-start btn btn-ghost btn-sm"
             onClick={() =>
               void invoke("tts_clear_cache")
                 .then(() => setCleared(true))

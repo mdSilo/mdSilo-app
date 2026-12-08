@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { useT } from "@/i18n";
+import { Section, SECTION_ROW } from "@/ui/ui";
 import {
   canExportToFolder,
   chooseAndRestoreBackup,
@@ -61,22 +62,29 @@ export function StorageSetting() {
     window.location.reload();
   };
 
-  const btn = "btn btn-xs";
+  const btn = "btn btn-sm";
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex items-center justify-between">
-        <span>{t("Storage")}</span>
-        <span className="text-xs text-base-content/70">
-          {status?.usage !== undefined && status.quota
-            ? t("Used {used} of {quota}", {
-                used: formatBytes(status.usage),
-                quota: formatBytes(status.quota),
-              })
-            : null}
-        </span>
-      </div>
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs text-base-content/70">
+    <Section title={t("Storage")}>
+      <div className={`${SECTION_ROW} flex flex-col gap-2`}>
+        {status?.usage !== undefined && status.quota ? (
+          <span>
+            {t("Used {used} of {quota}", {
+              used: formatBytes(status.usage),
+              quota: formatBytes(status.quota),
+            })}
+          </span>
+        ) : null}
+        {status?.usage !== undefined && status.quota ? (
+          <progress
+            className="w-full h-1.5 progress progress-primary"
+            value={status.usage}
+            max={status.quota}
+            aria-hidden="true"
+          />
+        ) : null}
+        <p
+          className={`text-xs ${status?.persisted ? "text-base-content/70" : "text-warning"}`}
+        >
           {status?.persisted
             ? t("Kept: the browser does not clear it when short of space.")
             : t(
@@ -85,64 +93,68 @@ export function StorageSetting() {
           {denied && !status?.persisted
             ? ` ${t("The browser said no: install the app (Add to Home Screen) to keep it.")}`
             : null}
-        </span>
+        </p>
         {status && !status.persisted && status.canPersist ? (
           <button
             type="button"
-            className={btn}
+            className={`${btn} btn-primary self-start`}
             onClick={run("keep the data", keep)}
           >
             {t("Keep My Data")}
           </button>
         ) : null}
       </div>
-      <div className="text-xs text-base-content/70">
-        {backedUp === null
-          ? null
-          : backedUp === undefined
-            ? t("Never backed up.")
-            : t("Last backup: {date}", {
-                date: new Date(backedUp).toLocaleString(),
-              })}
-      </div>
-      <div className="flex flex-wrap justify-end gap-2">
-        <button
-          type="button"
-          className={btn}
-          onClick={run("back up", async () => {
-            await exportBackup();
-            await refresh();
-          })}
-        >
-          {t("Back Up (zip)")}
-        </button>
-        {canExportToFolder() ? (
+      <div className={`${SECTION_ROW} flex flex-col gap-2`}>
+        <p className="text-xs text-base-content/70">
+          {backedUp === null
+            ? null
+            : backedUp === undefined
+              ? t("Never backed up.")
+              : t("Last backup: {date}", {
+                  date: new Date(backedUp).toLocaleString(),
+                })}
+        </p>
+        <div className="grid grid-cols-2 gap-2 [&>:last-child:nth-child(odd)]:col-span-2">
           <button
             type="button"
             className={btn}
-            onClick={run("back up to a folder", async () => {
-              await exportToFolder();
+            onClick={run("back up", async () => {
+              await exportBackup();
               await refresh();
             })}
           >
-            {t("Back Up to Folder")}
+            {t("Back Up (zip)")}
           </button>
-        ) : null}
+          {canExportToFolder() ? (
+            <button
+              type="button"
+              className={btn}
+              onClick={run("back up to a folder", async () => {
+                await exportToFolder();
+                await refresh();
+              })}
+            >
+              {t("Back Up to Folder")}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className={btn}
+            onClick={run("restore the backup", restore)}
+          >
+            {t("Restore Backup")}
+          </button>
+        </div>
+      </div>
+      <div className={SECTION_ROW}>
         <button
           type="button"
-          className={btn}
-          onClick={run("restore the backup", restore)}
-        >
-          {t("Restore Backup")}
-        </button>
-        <button
-          type="button"
-          className={`${btn} btn-error btn-outline`}
+          className={`${btn} btn-error btn-outline w-full`}
           onClick={run("clear the data", clearAll)}
         >
           {t("Clear All Data")}
         </button>
       </div>
-    </div>
+    </Section>
   );
 }

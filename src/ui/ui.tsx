@@ -252,11 +252,40 @@ function Row({
 }) {
   return (
     <Tag className={join("flex items-center justify-between gap-2", className)}>
-      <span>{label}</span>
+      {/* a long label wraps, at the left */}
+      <span className="min-w-0 text-left">{label}</span>
       {children}
     </Tag>
   );
 }
+
+/**
+ * A group of settings in a card, its rows parted by lines; a row is padded
+ * by `SECTION_ROW`.
+ */
+export function Section({
+  title,
+  children,
+}: {
+  title?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section className="flex flex-col gap-1 text-left">
+      {title ? (
+        <h4 className="px-1 text-xs font-semibold tracking-wide uppercase text-base-content/60">
+          {title}
+        </h4>
+      ) : null}
+      <div className="flex flex-col border divide-y rounded-box bg-base-100 border-base-300 divide-base-300">
+        {children}
+      </div>
+    </section>
+  );
+}
+
+/** the padding of a row of a `Section` */
+export const SECTION_ROW = "px-3 py-2 min-h-11";
 
 const TOGGLE_SIZES: Record<Size, string> = {
   xs: "toggle-xs",
