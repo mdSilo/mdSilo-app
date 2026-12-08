@@ -24,7 +24,8 @@ const BUFFER_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The synthesizer, kept alive across threads: made, used and released only
 /// on the main thread; the worker thread only moves it back there.
-struct MainSynth(objc2::rc::Retained<AVSpeechSynthesizer>);
+/// The field is never read, only held: dropped, it releases the synthesizer.
+struct MainSynth(#[allow(dead_code)] objc2::rc::Retained<AVSpeechSynthesizer>);
 
 // SAFETY: the inner synthesizer is only touched (cloned, dropped) on the
 // main thread; other threads only move the wrapper, never deref it

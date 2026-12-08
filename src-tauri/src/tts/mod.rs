@@ -33,6 +33,8 @@ pub(crate) type Result<T> = std::result::Result<T, String>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
+  // only speech-dispatcher, on Linux, speaks live
+  #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
   Live,
   Audio,
 }
@@ -73,11 +75,13 @@ pub struct SpeakOptions {
   pub voice: Option<String>,
   /// 1 the normal rate; `Audio` engines are made at the normal rate and
   /// played faster or slower
+  #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
   pub rate: Option<f32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub enum Spoken {
   End,
   Cancel,

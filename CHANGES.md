@@ -1,8 +1,12 @@
 # Changelog 
 
-## app-v0.8.3
+## app-v0.8.4
 
 Unreleased
+
+## app-v0.8.3
+
+2026-12-08
 
 - Security: secrets kept apart, the asset protocol limited to media of the workspaces opened, links and attachments opened only when safe, books, diagrams, mind maps and published sites cleaned of scripts, the CORS proxy and feeds kept off private addresses, trusted plugins asked for again when they change 
 - Security(web): send AI keys only through the user's own CORS proxy
