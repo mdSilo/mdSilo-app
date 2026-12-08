@@ -278,11 +278,8 @@ mod tests {
     assert!(!file_exist(&to_path));
     assert!(!file_exist(&to_dir));
 
-    #[cfg(not(target_os = "macos"))]
-    assert!(file_exist(&abs_path_1)); // ci test failed on win, but OK on Win10
-    // on macOS:
-    #[cfg(target_os = "macos")]
-    assert_eq!(file_exist(&abs_path_1), false);
+    // the copy in the assets stays
+    assert!(file_exist(&abs_path_1));
 
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
       .join("../temp")

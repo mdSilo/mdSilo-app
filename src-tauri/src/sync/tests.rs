@@ -38,7 +38,28 @@ struct Setup {
   b: PathBuf,
 }
 
+/// The repos of the tests read no git config of the machine: Git for Windows
+/// sets `core.autocrlf`, checking the notes out with CRLF.
+fn isolate_git_config() {
+  static ONCE: std::sync::Once = std::sync::Once::new();
+  ONCE.call_once(|| {
+    let empty = std::env::temp_dir()
+      .join(format!("mdsilo-sync-noconfig-{}", std::process::id()));
+    fs::create_dir_all(&empty).unwrap();
+    for level in [
+      git2::ConfigLevel::ProgramData,
+      git2::ConfigLevel::System,
+      git2::ConfigLevel::XDG,
+      git2::ConfigLevel::Global,
+    ] {
+      // SAFETY: once, before any repo of the tests is opened
+      unsafe { git2::opts::set_search_path(level, &empty) }.unwrap();
+    }
+  });
+}
+
 fn setup(name: &str) -> Setup {
+  isolate_git_config();
   let tmp = TempDir::new(name);
   let remote = tmp.0.join("remote.git");
   git2::Repository::init_bare(&remote).unwrap();

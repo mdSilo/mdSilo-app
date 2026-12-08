@@ -704,6 +704,7 @@ mod tests {
     let notes = index.sync().unwrap();
     assert_eq!(notes.len(), 5); // writing, a.md, pic.png, new, new/c.md
     assert_eq!(by_rel(&notes, "writing/a.md").unwrap().parsed.links, ["C"]);
+    drop(index);
     fs::remove_dir_all(&base).unwrap();
   }
 
@@ -749,6 +750,7 @@ mod tests {
     );
     // once
     assert!(index.take_renames().is_empty());
+    drop(index);
     fs::remove_dir_all(&base).unwrap();
   }
 
@@ -785,6 +787,7 @@ mod tests {
       .index_book("h1", "A Book", &[section("/6/2", "the sea only")])
       .unwrap();
     assert!(index.search("whales", None, 10).unwrap().is_empty());
+    drop(index);
     fs::remove_dir_all(&base).unwrap();
   }
 
