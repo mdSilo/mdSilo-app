@@ -96,8 +96,7 @@ pub fn delete_channel(link: String) -> usize {
         .load::<Channel>(conn)?;
       if channel.len() == 1 {
         let result = diesel::delete(
-          schema::channels::dsl::channels
-            .filter(schema::channels::link.eq(&link)),
+          schema::channels::dsl::channels.filter(schema::channels::link.eq(&link)),
         )
         .execute(conn)?;
         diesel::delete(
@@ -110,7 +109,9 @@ pub fn delete_channel(link: String) -> usize {
         Ok(0)
       }
     })
-    .map_err(|e| log_error(format!("db Error on [delete_channel, {}]: {:?}", link, e)))
+    .map_err(|e| {
+      log_error(format!("db Error on [delete_channel, {}]: {:?}", link, e))
+    })
     .unwrap_or(0)
 }
 

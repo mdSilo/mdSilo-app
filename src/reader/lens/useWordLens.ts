@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useStore } from "@/state/store";
 import { baseLanguage, targetLanguage, translatorOf } from "../lookup/lookup";
 import { readingArea } from "../area";
@@ -51,33 +51,56 @@ export function useWordLens(view: FoliateView | null, pane: Pane) {
     if (on && ws && vocabularyWs !== ws) void useVocabulary.getState().load(ws);
   }, [on, ws, vocabularyWs]);
 
-  const lexicon = useMemo<Lexicon | undefined>(
-    () =>
-      on && vocabularyWs === ws
-        ? lexiconOf(
-            entries.map((e) => ({
-              id: e.id,
-              word: e.word,
-              gloss: glossOf(e, lang),
-            })),
-          )
-        : undefined,
-    [on, ws, vocabularyWs, entries, lang],
+  // the entries as they are now, for the lens set up with the words before:
+  // a translation coming in changes a gloss, not the words to find
+  const entriesRef = useRef(entries);
+  entriesRef.current = entries;
+  const byIdNow = () => new Map(entriesRef.current.map((e) => [e.id, e]));
+  // the words to find; the lens is set up again only when they change
+  const words = useMemo(
+    () => entries.map((e) => `${e.id}\u0000${e.word}`).join("\u0001"),
+    [entries],
   );
+
+  const lexicon = useMemo<Lexicon | undefined>(() => {
+    if (!on || vocabularyWs !== ws) return undefined;
+    const byId = new Map(entriesRef.current.map((e) => [e.id, e]));
+    return lexiconOf(
+      (words ? words.split("\u0001") : []).flatMap((item) => {
+        const [id] = item.split("\u0000");
+        const entry = byId.get(id);
+        return entry
+          ? [{ id, word: entry.word, gloss: glossOf(entry, lang) }]
+          : [];
+      }),
+    );
+  }, [on, ws, vocabularyWs, words, lang]);
+
+  // the glosses changed (a word translated): in place, the pages not marked again
+  useEffect(() => {
+    if (!view || view.isFixedLayout || !lexicon) return;
+    const byId = new Map(entries.map((e) => [e.id, e]));
+    for (const { doc } of view.renderer.getContents())
+      for (const el of doc.querySelectorAll<HTMLElement>(`.${LENS_CLASS}`)) {
+        const entry = byId.get(el.dataset.lens ?? "");
+        if (!entry) continue;
+        const gloss = glossOf(entry, lang);
+        if (el.dataset.gloss !== gloss) el.dataset.gloss = gloss;
+      }
+  }, [view, lexicon, entries, lang]);
 
   useEffect(() => {
     if (!view || view.isFixedLayout || !lexicon) return;
     const docs = () => view.renderer.getContents().map((c) => c.doc);
-    const byId = new Map(entries.map((e) => [e.id, e]));
 
     // the words met, not translated yet: translated, a few at a time
-    const queue: VocabularyEntry[] = [];
+    const queue: { entry: VocabularyEntry; key: string }[] = [];
     let active = 0;
     let cancelled = false;
     const translator = translatorOf(translatorName);
     const drain = () => {
       while (!cancelled && lang && ws && active < CONCURRENT && queue.length) {
-        const entry = queue.shift()!;
+        const { entry } = queue.shift()!;
         active++;
         translator
           .translate(entry.word, lang)
@@ -95,6 +118,7 @@ export function useWordLens(view: FoliateView | null, pane: Pane) {
     };
     const translateMet = (doc: Document) => {
       if (!lang) return;
+      const byId = byIdNow();
       for (const el of doc.querySelectorAll<HTMLElement>(`.${LENS_CLASS}`)) {
         const entry = byId.get(el.dataset.lens ?? "");
         const key = `${lang}\n${entry?.id}`;
@@ -106,7 +130,7 @@ export function useWordLens(view: FoliateView | null, pane: Pane) {
         )
           continue;
         asked.add(key);
-        queue.push(entry);
+        queue.push({ entry, key });
       }
       drain();
     };
@@ -118,7 +142,7 @@ export function useWordLens(view: FoliateView | null, pane: Pane) {
       e.preventDefault();
       e.stopImmediatePropagation();
       const range = rangeOfMarker(marker);
-      const entry = byId.get((marker as HTMLElement).dataset.lens ?? "");
+      const entry = byIdNow().get((marker as HTMLElement).dataset.lens ?? "");
       const index = view.renderer
         .getContents()
         .find((c) => c.doc === marker.ownerDocument)?.index;
@@ -153,13 +177,15 @@ export function useWordLens(view: FoliateView | null, pane: Pane) {
     view.addEventListener("load", onLoad);
     return () => {
       cancelled = true;
+      // the words waiting, not asked yet: asked by the next lens
+      for (const { key } of queue.splice(0)) asked.delete(key);
       view.removeEventListener("load", onLoad);
       for (const doc of docs()) {
         doc.removeEventListener("click", onClick, true);
         removeLens(doc);
       }
     };
-  }, [view, pane, bookStore, lexicon, entries, lang, ws, translatorName]);
+  }, [view, pane, bookStore, lexicon, lang, ws, translatorName]);
 }
 
 /** Forget the words asked to be translated; for tests. */

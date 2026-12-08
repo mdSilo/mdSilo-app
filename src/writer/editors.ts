@@ -15,3 +15,6 @@ export function setEditor(noteId: string, editor: MsEditor | null) {
 /** The editor of the note, if it shows in the WYSIWYG mode */
 export const editorOf = (noteId: string): MsEditor | undefined =>
   editors.get(noteId);
+
+/** The editors of all the notes shown */
+export const allEditors = (): MsEditor[] => [...editors.values()];

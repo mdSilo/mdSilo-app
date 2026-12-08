@@ -1,4 +1,4 @@
-// Lints the app (src). packages/mdsmirror has its own eslint.config.mjs.
+// Lints the app (src) and the scripts of its web version (web). packages/mdsmirror has its own eslint.config.mjs.
 import js from '@eslint/js';
 import { SourceCode } from 'eslint';
 import tsPlugin from '@typescript-eslint/eslint-plugin';
@@ -15,10 +15,29 @@ for (const [name, method] of [['getTokenOrCommentBefore', 'getTokenBefore'], ['g
 }
 
 export default [
-  { ignores: ['packages/', 'dist/', 'dist-web/', 'build/', 'src-tauri/', 'web/'] },
+  { ignores: ['packages/', 'dist/', 'dist-web/', 'build/', 'src-tauri/', 'web/public/'] },
   {
     files: ['src/**/*.{ts,tsx}'],
     ...js.configs.recommended,
+  },
+  // the CORS proxy (Node, a Cloudflare Worker) and the build helpers
+  {
+    files: ['web/**/*.mjs'],
+    ...js.configs.recommended,
+    languageOptions: {
+      ecmaVersion: 2023,
+      sourceType: 'module',
+      globals: Object.fromEntries(
+        [
+          'console', 'process', 'Buffer', 'URL', 'URLSearchParams', 'fetch', 'Request', 'Response', 'Headers',
+          'AbortController', 'AbortSignal', 'TextEncoder', 'TextDecoder', 'ReadableStream', 'setTimeout',
+          'clearTimeout', 'structuredClone', 'crypto',
+        ].map((name) => [name, 'readonly']),
+      ),
+    },
+    rules: {
+      'no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrors: 'none' }],
+    },
   },
   {
     files: ['src/**/*.{ts,tsx}'],
@@ -49,7 +68,10 @@ export default [
       'react-hooks/refs': 'off',
       'react-hooks/set-state-in-effect': 'off',
       '@typescript-eslint/explicit-module-boundary-types': 'off',
-      '@typescript-eslint/no-unused-vars': 'off',
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrors: 'none', ignoreRestSiblings: true },
+      ],
       'import/no-named-as-default': 'off',
       'import/order': [
         'error',

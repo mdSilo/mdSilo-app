@@ -128,7 +128,8 @@ pub fn shrink_zip(bytes: &[u8]) -> Result<Option<(Vec<u8>, usize)>, String> {
     }
     drop(name);
     const MAX_ZIP_IMAGE_BYTES: u64 = 64 << 20;
-    let mut data = Vec::with_capacity((entry.size().min(MAX_ZIP_IMAGE_BYTES)) as usize);
+    let mut data =
+      Vec::with_capacity((entry.size().min(MAX_ZIP_IMAGE_BYTES)) as usize);
     entry
       .take(MAX_ZIP_IMAGE_BYTES + 1)
       .read_to_end(&mut data)

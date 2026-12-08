@@ -134,7 +134,12 @@ function sortLinks(links: OpdsLink[]) {
       // the same file listed twice: once is enough
       if (ext && !acquisitions.some((a) => a.href === link.href)) {
         acquisitions.push({ ...link, ext });
-      } else if (!ext && /text\/html/i.test(link.type)) {
+      } else if (
+        !ext &&
+        /text\/html/i.test(link.type) &&
+        /^https?:\/\//i.test(link.href)
+      ) {
+        // a page of the store, on the web only (no javascript: or file:)
         external.push(link);
       }
     } else if (isImage(link.rel)) {

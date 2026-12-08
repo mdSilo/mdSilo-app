@@ -760,7 +760,8 @@ export class TextFileView extends FileView {
     this.setViewData(this.data, true);
   }
   async onUnloadFile(_file: TFile) {
-    this.requestSave.cancel();
+    // a save asked for and not done yet: done now, not lost on closing
+    await this.requestSave.run();
   }
 }
 
@@ -1161,8 +1162,15 @@ export class Menu extends Component {
     const away = (e: MouseEvent) => {
       if (!el.contains(e.target as Node)) this.hide();
     };
-    setTimeout(() => document.addEventListener("click", away), 0);
-    this.register(() => document.removeEventListener("click", away));
+    // added after the click that opens it; not if hidden meanwhile, else
+    // the listener would be added after its removal and stay for good
+    const timer = setTimeout(() => {
+      if (this.el === el) document.addEventListener("click", away);
+    }, 0);
+    this.register(() => {
+      clearTimeout(timer);
+      document.removeEventListener("click", away);
+    });
     this.el = el;
     this.load();
     return this;
@@ -1299,12 +1307,14 @@ export function debounce<A extends unknown[]>(
   resetTimer = false,
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let last: A | undefined;
   const debounced = (...args: A) => {
+    last = args;
     if (timer && !resetTimer) return debounced;
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = undefined;
-      fn(...args);
+      fn(...(last as A));
     }, wait);
     return debounced;
   };
@@ -1312,6 +1322,13 @@ export function debounce<A extends unknown[]>(
     if (timer) clearTimeout(timer);
     timer = undefined;
     return debounced;
+  };
+  /** runs the call waiting now, if any (as Obsidian's `Debouncer.run`) */
+  debounced.run = () => {
+    if (!timer) return undefined;
+    clearTimeout(timer);
+    timer = undefined;
+    return fn(...(last as A));
   };
   return debounced;
 }
@@ -1504,12 +1521,18 @@ export function obsidianActivate(run: CommonJs, plugin: InstalledPlugin) {
         const open = noteEditor(app, plugin.id);
         if (!open) throw new Error("Open a note to run this command");
         const { editor, view } = open;
-        if (found.editorCheckCallback)
-          found.editorCheckCallback(false, editor, view);
-        else await found.editorCallback?.(editor, view);
+        if (found.editorCheckCallback) {
+          // asked first whether it can run here, as Obsidian does
+          if (found.editorCheckCallback(true, editor, view) === false)
+            throw new Error("This command can't run here");
+          await found.editorCheckCallback(false, editor, view);
+        } else await found.editorCallback?.(editor, view);
         if (editor instanceof TextEditor) await editor.save();
-      } else if (found.checkCallback) found.checkCallback(false);
-      else await found.callback?.();
+      } else if (found.checkCallback) {
+        if (found.checkCallback(true) === false)
+          throw new Error("This command can't run now");
+        await found.checkCallback(false);
+      } else await found.callback?.();
     });
     api.handle("code.render", async ({ lang, code }) => {
       const processor = registry.codeBlocks.get(lang);

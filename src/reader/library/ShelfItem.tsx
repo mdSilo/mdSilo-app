@@ -318,7 +318,6 @@ function GroupItem({
   covers,
   onSync,
 }: Omit<ContentProps, "item"> & { group: ShelfGroup }) {
-  const t = useT();
   const count = (
     <div className="flex items-center gap-1 text-xs text-base-content/60">
       <span className="flex-1">

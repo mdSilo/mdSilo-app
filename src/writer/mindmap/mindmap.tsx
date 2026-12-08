@@ -4,7 +4,7 @@ import { Markmap } from "markmap-view";
 import { writeFile } from "@/workspace/write";
 import { normalizeSlash } from "@/workspace/util";
 import { saveDilog } from "@/workspace/open";
-import { sanitizeHtml } from "@/lib/sanitize";
+import { sanitizeMindmapHtml } from "@/lib/sanitize";
 import { useStore } from "@/state/store";
 import "./mindmap.css";
 import { useT } from "@/i18n";
@@ -37,7 +37,7 @@ function getTransformer(): Transformer {
 function sanitizeTree<T extends MarkmapNode>(node: T): T {
   return {
     ...node,
-    content: node.content ? sanitizeHtml(node.content) : "",
+    content: node.content ? sanitizeMindmapHtml(node.content) : "",
     ...(node.children ? { children: node.children.map(sanitizeTree) } : null),
   };
 }

@@ -61,7 +61,9 @@ pub(crate) fn secret_file_in(dir: &Path, name: &str) -> PathBuf {
   let target = secrets_dir.join(name);
   let legacy = dir.join(name);
   if !target.exists() && legacy.is_file() {
-    let _guard = SECRET_MIGRATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = SECRET_MIGRATE_LOCK
+      .lock()
+      .unwrap_or_else(|e| e.into_inner());
     if !target.exists()
       && legacy.is_file()
       && let Ok(bytes) = fs::read(&legacy)
@@ -70,10 +72,7 @@ pub(crate) fn secret_file_in(dir: &Path, name: &str) -> PathBuf {
       #[cfg(unix)]
       {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(
-          &secrets_dir,
-          fs::Permissions::from_mode(0o700),
-        );
+        let _ = fs::set_permissions(&secrets_dir, fs::Permissions::from_mode(0o700));
       }
       if write_atomic_private(&target, &bytes).is_ok() {
         let _ = fs::remove_file(&legacy);

@@ -223,8 +223,9 @@ export default class Image extends Node {
   };
 
   toMarkdown(state: MarkdownSerializerState, node: ProsemirrorNode) {
+    // no space before: the image is inline, a space would be added on each save
     let markdown =
-      " ![" +
+      "![" +
       state.esc((node.attrs.alt || "").replace(/\r?\n/g, " ") || "", false) +
       "](" +
       state.esc(node.attrs.src || "", false);

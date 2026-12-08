@@ -6,7 +6,7 @@ import { withDefaults } from "@/reader/settings";
 import { stopTTS, ttsView, useTTS } from "@/reader/tts/tts";
 import { readerAloud, ttsEngine } from "@/reader/tts/readAloud";
 import { getView } from "@/reader/view";
-import { t, useT } from "@/i18n";
+import { useT } from "@/i18n";
 import MediaControls from "./MediaControls";
 import { usePlayer } from "./playerStore";
 

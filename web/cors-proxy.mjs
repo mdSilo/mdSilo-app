@@ -14,7 +14,10 @@
  * those of RELAY_HOSTS=host1,host2), see handleRelay in cors-proxy-core.mjs.
  */
 import http from 'node:http';
+import https from 'node:https';
 import dns from 'node:dns/promises';
+import { lookup as dnsLookup } from 'node:dns';
+import zlib from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 import { Readable } from 'node:stream';
 import { corsHeaders, handleProxy, handleRelay, isPrivateIp, MAX_RELAY_BYTES, relayHostsOf } from './cors-proxy-core.mjs';
@@ -24,12 +27,79 @@ export { isPrivateIp };
 const resolve = async (host) => (await dns.lookup(host, { all: true })).map((a) => a.address);
 
 /**
+ * The lookup of the connections of the proxy: the addresses a host resolves
+ * to, refused if any is private. Checked as it connects, to the addresses it
+ * connects to: a DNS answer changed since the URL was checked (rebinding)
+ * can not lead it to a private one.
+ */
+export function publicLookup(hostname, options, callback) {
+  dnsLookup(hostname, { ...options, all: true }, (err, addrs) => {
+    if (err) return callback(err);
+    if (addrs.length === 0 || addrs.some((a) => isPrivateIp(a.address))) {
+      const e = new Error(`Private address blocked: ${hostname}`);
+      e.code = 'EPRIVATE';
+      return callback(e);
+    }
+    if (options?.all) return callback(null, addrs);
+    callback(null, addrs[0].address, addrs[0].family);
+  });
+}
+
+const DECODERS = {
+  gzip: () => zlib.createGunzip(),
+  'x-gzip': () => zlib.createGunzip(),
+  deflate: () => zlib.createInflate(),
+  br: () => zlib.createBrotliDecompress(),
+};
+
+/**
+ * `fetch` over node:http(s), connected by publicLookup; redirects not
+ * followed (the proxy checks each), the body decoded as fetch does.
+ * @type {typeof fetch}
+ */
+export function pinnedFetch(input, init = {}) {
+  const url = new URL(String(input));
+  const client = url.protocol === 'https:' ? https : http;
+  const headers = { 'accept-encoding': 'gzip, deflate, br', ...(init.headers ?? {}) };
+  return new Promise((resolvePromise, reject) => {
+    const req = client.request(url, { method: init.method ?? 'GET', headers, lookup: publicLookup, signal: init.signal }, (res) => {
+      const out = new Headers();
+      for (const [name, value] of Object.entries(res.headers)) {
+        if (value === undefined) continue;
+        for (const v of Array.isArray(value) ? value : [value]) out.append(name, v);
+      }
+      const status = res.statusCode ?? 502;
+      const encoding = String(res.headers['content-encoding'] ?? '').trim().toLowerCase();
+      const decoder = DECODERS[encoding]?.();
+      let stream = res;
+      if (decoder) {
+        res.on('error', (e) => decoder.destroy(e));
+        stream = res.pipe(decoder);
+        out.delete('content-encoding');
+        out.delete('content-length');
+      }
+      const noBody = init.method === 'HEAD' || status === 204 || status === 304 || (status >= 100 && status < 200);
+      if (noBody) res.resume();
+      resolvePromise(new Response(noBody ? null : Readable.toWeb(stream), { status, statusText: res.statusMessage, headers: out }));
+    });
+    req.on('error', reject);
+    const body = init.body;
+    if (body === undefined || body === null) req.end();
+    else if (typeof body === 'object' && 'getReader' in body) Readable.fromWeb(body).on('error', (e) => req.destroy(e)).pipe(req);
+    else req.end(typeof body === 'string' || body instanceof Uint8Array ? body : Buffer.from(body));
+  });
+}
+
+/**
  * Connect/Express style middleware: `GET <mount>?url=<encoded url>`
- * @param {{ allowOrigin?: string, relayHosts?: string, resolve?: (host: string) => Promise<string[]> }} options
+ * @param {{ allowOrigin?: string, relayHosts?: string, resolve?: (host: string) => Promise<string[]>, fetch?: typeof fetch }} options
  */
 export function createCorsProxyHandler(options = {}) {
   // the addresses of a host, checked not private; given for tests
   const lookup = options.resolve ?? resolve;
+  // connected only to public addresses, as resolved when connecting; with
+  // addresses given (tests), the fetch of the platform
+  const doFetch = options.fetch ?? (options.resolve ? undefined : pinnedFetch);
   return async function corsProxy(req, res) {
     const controller = new AbortController();
     const onClose = () => controller.abort();
@@ -58,12 +128,13 @@ export function createCorsProxyHandler(options = {}) {
             resolve: lookup,
             relayHosts: relayHostsOf(options.relayHosts),
             signal: controller.signal,
+            fetch: doFetch,
           },
         );
       } else {
         result = await handleProxy(
           { method: req.method || 'GET', url: req.url || '/' },
-          { allowOrigin: options.allowOrigin, resolve: lookup },
+          { allowOrigin: options.allowOrigin, resolve: lookup, fetch: doFetch },
         );
       }
       if (res.writableEnded) return;

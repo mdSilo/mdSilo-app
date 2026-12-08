@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { createRef, useState, type ReactNode } from "react";
 import { VirtuosoMockContext } from "react-virtuoso";
 import { render, screen, fireEvent } from "@testing-library/react";

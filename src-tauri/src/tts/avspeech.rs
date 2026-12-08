@@ -175,11 +175,12 @@ impl Engine for AvSpeech {
     });
     let mut rate = 22050.0;
     let mut samples = Vec::new();
-    let release_synth = |alive: &Arc<Mutex<Option<objc2::rc::Retained<AVSpeechSynthesizer>>>>| {
-      if let Ok(mut guard) = alive.lock() {
-        guard.take();
-      }
-    };
+    let release_synth =
+      |alive: &Arc<Mutex<Option<objc2::rc::Retained<AVSpeechSynthesizer>>>>| {
+        if let Ok(mut guard) = alive.lock() {
+          guard.take();
+        }
+      };
     loop {
       match buffers.recv_timeout(BUFFER_TIMEOUT) {
         Ok(BufferEvent::Samples(r, s)) => {

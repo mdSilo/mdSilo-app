@@ -183,7 +183,10 @@ fn spd_rate(rate: f32) -> i32 {
 
 /// The settings of the speech, then the text: the id of the message.
 fn sanitize_ssip_param(value: &str) -> Result<String> {
-  if value.chars().any(|c| c.is_control() || c == '\r' || c == '\n') {
+  if value
+    .chars()
+    .any(|c| c.is_control() || c == '\r' || c == '\n')
+  {
     return Err("Invalid speech parameter".into());
   }
   Ok(value.trim().to_string())

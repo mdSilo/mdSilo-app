@@ -3,6 +3,13 @@ import { parser, schema, serializer } from "./server";
 const roundTrip = (md: string) => serializer.serialize(parser.parse(md));
 
 describe("markdown round trip", () => {
+  test("an image in a line keeps its spaces, save after save", () => {
+    for (const md of ["a ![x](y.png) b", "![x](y.png)", "see![x](y.png)"]) {
+      expect(roundTrip(md)).toBe(md);
+      expect(roundTrip(roundTrip(md))).toBe(md);
+    }
+  });
+
   // https://github.com/mdSilo/mdSilo-app/issues/781
   test("keeps a correct file as is", () => {
     const md = [

@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { vi } from "vitest";
 import { IDBFactory } from "fake-indexeddb";
-import { closeDB } from "./idb";
+import { closeDB, KV, get, isQuotaError, put } from "./idb";
 import { isDir, resetFsInit } from "./fs";
 import { invoke, convertFileSrc } from "./core";
 import { getCurrentWindow } from "./window";
@@ -23,7 +23,6 @@ import {
 } from "./backup";
 import { crc32, crc32Blob, createZipOfBlobs } from "./zip";
 import * as fs from "./fs";
-import { KV, get, isQuotaError, put } from "./idb";
 import {
   BACKUP_SNOOZE_KEY,
   backupReminderDue,

@@ -17,6 +17,19 @@ type Props = {
   className?: string;
 };
 
+/** Scroll to the heading of an id nearest to an element: in its pane. */
+export function scrollToHeading(from: Element, id: string): boolean {
+  const selector = `[id="${CSS.escape(id)}"]`;
+  for (let el = from.parentElement; el; el = el.parentElement) {
+    const found = el.querySelector(selector);
+    if (found) {
+      found.scrollIntoView({ block: "start" });
+      return true;
+    }
+  }
+  return false;
+}
+
 export default function Toc(props: Props) {
   const t = useT();
   const { headings, metaInfo = "", className = "" } = props;
@@ -50,7 +63,17 @@ export default function Toc(props: Props) {
               }}
             >
               <IconPoint size={12} className="mr-1" fill="currentColor" />
-              <a href={`#${heading.id}`}>{heading.title}</a>
+              <a
+                href={`#${heading.id}`}
+                onClick={(e) => {
+                  // the heading of this note: with a note beside, the other
+                  // may have a heading of the same id, first in the page
+                  if (scrollToHeading(e.currentTarget, heading.id))
+                    e.preventDefault();
+                }}
+              >
+                {heading.title}
+              </a>
             </div>
           ))}
         </div>

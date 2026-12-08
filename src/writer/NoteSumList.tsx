@@ -1,3 +1,4 @@
+import { memo, useMemo } from "react";
 import { TbPencil as IconPencil } from "react-icons/tb";
 import { parser, serializer } from "mdsmirror";
 import { useCurrentViewContext, DispatchType } from "@/state/useCurrentView";
@@ -62,10 +63,12 @@ export function summaryOf(content: string): string {
 }
 
 /** The summary of a note, its content read on use (see Note.parsed). */
-function NoteSum({ note }: { note: Note }) {
+const NoteSum = memo(function NoteSum({ note }: { note: Note }) {
   const content = useNoteContent(note);
-  return <div>{content ? summaryOf(content) : ""}</div>;
-}
+  // parsed once for its content, not on each render of the list
+  const summary = useMemo(() => (content ? summaryOf(content) : ""), [content]);
+  return <div>{summary}</div>;
+});
 
 const noteToTreeData = (dispatch: DispatchType) => (note: Note) => {
   return {

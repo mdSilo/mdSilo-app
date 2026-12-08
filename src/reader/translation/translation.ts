@@ -180,23 +180,49 @@ export class BookTranslations {
   private data: TranslationsFile["translations"] = {};
   private loaded?: Promise<void>;
   private timer?: ReturnType<typeof setTimeout>;
+  /** translations not saved yet */
+  private dirty = false;
+  /** the file is there but could not be read: never written over blindly */
+  private unread = false;
 
   constructor(
     private ws: string,
     private hash: string,
   ) {}
 
+  /** the translations of the file, undefined if it is there but not readable */
+  private async read(): Promise<TranslationsFile["translations"] | undefined> {
+    const filePath = pathOf(this.ws, this.hash);
+    const text = await invoke<string>("read_file", { filePath }).catch(
+      () => "",
+    );
+    if (!text?.trim()) {
+      const exists = await invoke<boolean>("file_exist", { filePath }).catch(
+        () => true,
+      );
+      return exists ? undefined : {};
+    }
+    try {
+      return (JSON.parse(text) as Partial<TranslationsFile>).translations ?? {};
+    } catch {
+      // not JSON: nothing to keep of it
+      return {};
+    }
+  }
+
+  /** the translations of the file under those made here */
+  private merge(saved: TranslationsFile["translations"]) {
+    const merged: TranslationsFile["translations"] = { ...saved };
+    for (const [scope, texts] of Object.entries(this.data))
+      merged[scope] = { ...(saved[scope] ?? {}), ...texts };
+    this.data = merged;
+  }
+
   load(): Promise<void> {
-    this.loaded ??= invoke<string>("read_file", {
-      filePath: pathOf(this.ws, this.hash),
-    })
-      .then((text) => {
-        const parsed = text?.trim()
-          ? (JSON.parse(text) as Partial<TranslationsFile>)
-          : {};
-        this.data = { ...(parsed.translations ?? {}), ...this.data };
-      })
-      .catch(() => undefined);
+    this.loaded ??= this.read().then((saved) => {
+      if (saved) this.merge(saved);
+      else this.unread = true;
+    });
     return this.loaded;
   }
 
@@ -211,21 +237,41 @@ export class BookTranslations {
 
   set(scope: string, key: string, text: string) {
     (this.data[scope] ??= {})[key] = text;
+    this.dirty = true;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => void this.flush(), SAVE_DELAY_MS);
   }
 
-  async flush() {
+  /** the save in progress: the next one waits for it, a flush waits for both */
+  private saving: Promise<void> = Promise.resolve();
+
+  flush(): Promise<void> {
     clearTimeout(this.timer);
     this.timer = undefined;
-    await this.loaded;
+    this.saving = this.saving.then(() => this.save());
+    return this.saving;
+  }
+
+  private async save() {
+    await this.load();
+    if (!this.dirty) return;
+    // the file was not readable: read again, else keep the changes for later
+    if (this.unread) {
+      const saved = await this.read();
+      if (!saved) return;
+      this.merge(saved);
+      this.unread = false;
+    }
+    this.dirty = false;
     const text = `${JSON.stringify({ version: 1, translations: this.data })}\n`;
-    await invoke("write_file", {
+    const ok = await invoke<boolean>("write_file", {
       filePath: pathOf(this.ws, this.hash),
       text,
-    }).catch((e: unknown) =>
-      console.error("Failed to save the translations", e),
-    );
+    }).catch((e: unknown) => {
+      console.error("Failed to save the translations", e);
+      return false;
+    });
+    if (ok === false) this.dirty = true;
   }
 }
 

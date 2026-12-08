@@ -43,7 +43,7 @@ import { useStore } from "@/state/store";
 import { onAnnounce } from "@/state/windowSync";
 import { READING_DIR } from "@/workspace/layout";
 import { onRenamed } from "@/workspace/renames";
-import { t, tk, tn, useT } from "@/i18n";
+import { tk, tn, useT } from "@/i18n";
 import { BOOK_EXTS, CONVERTIBLE_EXTS } from "../document";
 import {
   breadcrumbs,

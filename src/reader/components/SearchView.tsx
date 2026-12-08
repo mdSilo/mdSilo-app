@@ -1,6 +1,12 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { useT } from "@/i18n";
-import { getView, type SearchMatch } from "../view";
+import {
+  activePane,
+  getView,
+  type FoliateView,
+  type Pane,
+  type SearchMatch,
+} from "../view";
 import { useReaderChrome } from "../chrome";
 
 type Group = { label: string; matches: SearchMatch[] };
@@ -18,18 +24,35 @@ function SearchView() {
   const [progress, setProgress] = useState<number | undefined>();
   const [searched, setSearched] = useState("");
   const runRef = useRef(0);
+  // the book searched, of its pane: in parallel reading the other pane may
+  // be the active one by the time a match is clicked
+  const searchedRef = useRef<{ view: FoliateView; pane: Pane } | null>(null);
 
   // the highlights of the matches go with the panel
   useEffect(
     () => () => {
       runRef.current += 1;
-      getView()?.clearSearch();
+      searchedRef.current?.view.clearSearch();
+      searchedRef.current = null;
     },
     [],
   );
 
+  /** the book searched, if still open in its pane; else the results are of a book gone */
+  const searchedView = () => {
+    const searched = searchedRef.current;
+    if (searched && getView(searched.pane) === searched.view)
+      return searched.view;
+    return undefined;
+  };
+
   const search = async (text = query) => {
-    const view = getView();
+    const pane = activePane();
+    const view = getView(pane);
+    // the highlights of the book searched before, maybe of the other pane
+    const previous = searchedRef.current?.view;
+    if (previous && previous !== view) previous.clearSearch();
+    searchedRef.current = view ? { view, pane } : null;
     const q = text.trim();
     const run = ++runRef.current;
     setGroups([]);
@@ -70,9 +93,16 @@ function SearchView() {
   const request = useReaderChrome((state) => state.searchRequest);
   useEffect(() => {
     if (!request || request.seq === requestRun) return;
-    requestRun = request.seq;
+    const { seq } = request;
+    requestRun = seq;
     setQuery(request.query);
-    void search(request.query);
+    let finished = false;
+    void search(request.query).finally(() => (finished = true));
+    // stopped before it ended (the panel unmounted, or mounted again by
+    // StrictMode): searched again when it mounts, not taken for done
+    return () => {
+      if (!finished && requestRun === seq) requestRun = 0;
+    };
     // a new request only
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request?.seq]);
@@ -140,7 +170,16 @@ function SearchView() {
                 <li key={match.cfi}>
                   <button
                     className="block w-full px-3 py-1 text-left hover:bg-base-content/10"
-                    onClick={() => void getView()?.goTo(match.cfi)}
+                    onClick={() => {
+                      const view = searchedView();
+                      if (view) void view.goTo(match.cfi);
+                      else {
+                        // another book in that pane now: its results are gone
+                        searchedRef.current = null;
+                        setGroups([]);
+                        setSearched("");
+                      }
+                    }}
                   >
                     {match.excerpt.pre}
                     <mark className="bg-warning/60 text-base-content">

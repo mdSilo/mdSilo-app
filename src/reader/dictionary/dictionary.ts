@@ -19,6 +19,7 @@ import {
   merriamWebsterUrl,
   urbanUrl,
   urlOfTemplate,
+  urlWithoutKey,
 } from "./web";
 import { useLocalDictionaries, type LocalDictionary } from "./local";
 import { lookupMdict } from "./mdict";
@@ -170,7 +171,8 @@ export const siteSources = (settings: DictionarySettings): DictionarySource[] =>
     .filter((site) => isUrlTemplate(site.url))
     .map((site) => {
       const key = site.key?.trim();
-      const url = (word: string) => urlOfTemplate(site.url, word, key);
+      // the page of a word, shown and opened in the browser: the key left out
+      const url = (word: string) => urlWithoutKey(site.url, word);
       return {
         id: site.id,
         label: site.name || hostOf(site.url),

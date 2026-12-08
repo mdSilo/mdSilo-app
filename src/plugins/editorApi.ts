@@ -1,8 +1,7 @@
 import type MsEditor from "mdsmirror";
 import { parser, textBlocksOf, type BlockMark } from "mdsmirror";
 import type { MarkColor } from "@mdsilo/plugin-api";
-import { store } from "@/state/store";
-import { editorOf } from "@/writer/editors";
+import { allEditors, editorOf } from "@/writer/editors";
 import { focusedNoteId } from "@/writer/beside";
 import { HIGHLIGHT_COLORS } from "@/reader/annotations/annotations";
 import { HIGHLIGHT_CSS } from "@/reader/styles";
@@ -68,6 +67,12 @@ const marks = new WeakMap<MsEditor, Map<string, BlockMark[]>>();
 
 function drawMarks(editor: MsEditor) {
   editor.setBlockMarks([...(marks.get(editor)?.values() ?? [])].flat());
+}
+
+/** The blocks a plugin marked, in all the editors: gone (it is disabled or uninstalled). */
+export function clearEditorMarks(pluginId: string) {
+  for (const editor of allEditors())
+    if (marks.get(editor)?.delete(pluginId)) drawMarks(editor);
 }
 
 /** a color behind text: of the highlights, light */

@@ -1,6 +1,8 @@
 import { fromRange, parse, toRange } from "foliate-js/epubcfi.js";
+import { invoke } from "@tauri-apps/api/core";
 import { readZip } from "../convert";
 import { makeEpub } from "../testBook";
+import { enterTauri, leaveTauri, mockInvoke } from "../../testUtils";
 import {
   blocksAround,
   blocksOf,
@@ -11,6 +13,7 @@ import {
   translatedCount,
   translatedEpub,
   TRANSLATION_CLASS,
+  translationsOf,
 } from "./translation";
 
 const page = (html: string) => {
@@ -192,5 +195,36 @@ describe("a book translated as it is read", () => {
     expect(whole.get("OEBPS/content.opf")).toContain(
       "<dc:language>fr</dc:language>",
     );
+  });
+});
+
+describe("the translations kept of a book", () => {
+  afterEach(() => leaveTauri());
+
+  test("a file there but not read is never written over", async () => {
+    enterTauri();
+    mockInvoke(invoke, { read_file: "", file_exist: true, write_file: true });
+    const kept = translationsOf("/ws-unread", "a".repeat(32));
+    await kept.load();
+    kept.set("google:fr", "One", "Un");
+    await kept.flush();
+    expect(invoke).not.toHaveBeenCalledWith("write_file", expect.anything());
+    // readable later: merged with what is there, then written
+    mockInvoke(invoke, {
+      read_file: JSON.stringify({
+        version: 1,
+        translations: { "google:fr": { Two: "Deux" } },
+      }),
+      write_file: true,
+    });
+    await kept.flush();
+    const call = vi
+      .mocked(invoke)
+      .mock.calls.find(([cmd]) => cmd === "write_file");
+    const text = (call?.[1] as { text: string }).text;
+    expect(JSON.parse(text).translations["google:fr"]).toEqual({
+      One: "Un",
+      Two: "Deux",
+    });
   });
 });

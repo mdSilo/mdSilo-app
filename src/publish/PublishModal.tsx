@@ -8,7 +8,7 @@ import { Spinner, Toggle } from "@/ui/ui";
 import { checkFileIsMd } from "@/workspace/process";
 import { syncInfo } from "@/sync/api";
 import { useIssueStore } from "@/issue/issueStore";
-import { t, tk, tn, tr, useT } from "@/i18n";
+import { tk, tn, tr, useT } from "@/i18n";
 import {
   buildSiteTo,
   noteFolders,

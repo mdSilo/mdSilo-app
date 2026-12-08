@@ -235,9 +235,7 @@ impl WorkspaceIndex {
           && r.size == entry.size as i64
           && r.modified == entry.modified as i64
       });
-      if !same
-        && let Some(row) = self.row_of(&entry, rel)
-      {
+      if !same && let Some(row) = self.row_of(&entry, rel) {
         changed.push(row);
       }
     }
@@ -299,9 +297,7 @@ impl WorkspaceIndex {
                     && r.size == child.size as i64
                     && r.modified == child.modified as i64
                 });
-                if !same
-                  && let Some(row) = self.row_of(&child, child_rel)
-                {
+                if !same && let Some(row) = self.row_of(&child, child_rel) {
                   rows.push(row);
                 }
               }
@@ -549,10 +545,7 @@ pub async fn index_open(
   app: tauri::AppHandle,
   dir: String,
 ) -> Result<Vec<IndexedNote>, String> {
-  use tauri::Manager;
-  let _ = app
-    .asset_protocol_scope()
-    .allow_directory(Path::new(&dir), true);
+  crate::files::grant_workspace_assets(&app, &dir);
   tauri::async_runtime::spawn_blocking(move || open_index(&dir))
     .await
     .map_err(|e| e.to_string())?

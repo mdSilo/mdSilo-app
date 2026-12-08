@@ -744,8 +744,12 @@ class MsEditor extends React.PureComponent<Props, State> {
         // changing then call our own change handler to let the outside world
         // know
         const docChanged = transactions.some((tr) => tr.docChanged);
+        // a heading folded or unfolded only: the markdown is the same
+        const edited = transactions.some(
+          (tr) => tr.docChanged && !tr.getMeta("viewOnly")
+        );
         if (
-          docChanged &&
+          edited &&
           (!self.props.readOnly ||
             (self.props.readOnlyWriteCheckboxes &&
               transactions.some(isEditingCheckbox)))

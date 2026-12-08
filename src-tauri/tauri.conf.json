@@ -33,7 +33,7 @@
       "devCsp": "default-src blob: data: filesystem: wss: https: tauri: 'unsafe-inline' asset: http://asset.localhost https://asset.localhost ipc: http://ipc.localhost mdsplugin: http://mdsplugin.localhost 'self' ws://localhost:3000; script-src 'self' 'wasm-unsafe-eval' mdsplugin: http://mdsplugin.localhost; object-src 'none'; base-uri 'self'",
       "assetProtocol": {
         "enable": true,
-        "scope": []
+        "scope": ["**/*.png", "**/*.PNG", "**/*.jpg", "**/*.JPG", "**/*.jpeg", "**/*.JPEG", "**/*.gif", "**/*.GIF", "**/*.webp", "**/*.WEBP", "**/*.svg", "**/*.SVG", "**/*.bmp", "**/*.BMP", "**/*.ico", "**/*.ICO", "**/*.avif", "**/*.AVIF", "**/*.apng", "**/*.APNG", "**/*.tif", "**/*.TIF", "**/*.tiff", "**/*.TIFF", "**/*.heic", "**/*.HEIC", "**/*.mp3", "**/*.MP3", "**/*.m4a", "**/*.M4A", "**/*.ogg", "**/*.OGG", "**/*.oga", "**/*.OGA", "**/*.wav", "**/*.WAV", "**/*.flac", "**/*.FLAC", "**/*.opus", "**/*.OPUS", "**/*.mp4", "**/*.MP4", "**/*.m4v", "**/*.M4V", "**/*.webm", "**/*.WEBM", "**/*.mov", "**/*.MOV"]
       }
     },
     "withGlobalTauri": false

@@ -274,7 +274,9 @@ describe("dictionary lookup", () => {
     );
     render(<DictionaryLookup selection={selection("cold")} onKeep={vi.fn()} />);
     fireEvent.click(await screen.findByText("Open in Learner's"));
-    expect(openUrl).toHaveBeenCalledWith("https://x.com/json/cold?key=K");
+    // the key is not shown, nor given to the browser
+    expect(openUrl).toHaveBeenCalledWith("https://x.com/json/cold");
+    expect(document.body.textContent).not.toContain("key=K");
   });
 
   test("all failing: the error", async () => {

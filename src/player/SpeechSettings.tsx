@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { BaseModal } from "@/ui/BaseModal";
 import { configureEngine, useEngines, type Engine } from "@/speech/speech";
-import { t, useT } from "@/i18n";
+import { useT } from "@/i18n";
 
 type Props = {
   isOpen: boolean;
@@ -95,6 +95,12 @@ export default function SpeechSettings({ isOpen, handleClose }: Props) {
   const t = useT();
   const engines = useEngines((state) => state.engines);
   const [cleared, setCleared] = useState(false);
+  // opened again: the audio may have been made since
+  const [wasOpen, setWasOpen] = useState(isOpen);
+  if (wasOpen !== isOpen) {
+    setWasOpen(isOpen);
+    if (isOpen) setCleared(false);
+  }
   return (
     <BaseModal
       title={t("Speech engines")}
@@ -120,7 +126,9 @@ export default function SpeechSettings({ isOpen, handleClose }: Props) {
           <button
             className="self-start btn btn-ghost btn-xs"
             onClick={() =>
-              void invoke("tts_clear_cache").then(() => setCleared(true))
+              void invoke("tts_clear_cache")
+                .then(() => setCleared(true))
+                .catch((e) => console.error("Failed to clear the audio:", e))
             }
           >
             {cleared ? t("Audio made cleared") : t("Clear the audio made")}

@@ -297,7 +297,8 @@ export default function ReadingRuler({
       const docs = (view()?.renderer.getContents() ?? [])
         .map((c) => c.doc)
         .filter(Boolean);
-      const primary = range()?.startContainer?.ownerDocument;
+      const primary =
+        view()?.lastLocation?.range?.startContainer?.ownerDocument;
       if (primary && !docs.includes(primary)) docs.push(primary);
       // the middle of the line first, then off it, the line short
       for (const frac of [0.5, 0.3, 0.7]) {
@@ -310,7 +311,6 @@ export default function ReadingRuler({
           return;
         }
       }
-      // eslint-disable-next-line react-hooks/exhaustive-deps
     },
     [multiColumn, vertical, rtl, view],
   );

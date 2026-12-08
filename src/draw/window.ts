@@ -12,6 +12,31 @@ export const canOpenDrawingWindow = hasWindows;
 const SAVED_EVENT = "mdsilo://drawing-saved";
 type SavedPayload = { from: string; svgPath: string };
 
+/** the path a window of a drawing shows now: renamed, its label stays */
+const PATH_EVENT = "mdsilo://drawing-window-path";
+type PathPayload = { label: string; path: string };
+
+/** the drawing of each window of a drawing, by label, as they tell */
+const windowPaths = new Map<string, string>();
+let tracking = false;
+function trackDrawingWindows() {
+  if (tracking || !hasWindows) return;
+  tracking = true;
+  void listen<PathPayload>(PATH_EVENT, ({ payload }) => {
+    windowPaths.set(payload.label, payload.path);
+  }).catch((e) => console.error("Failed to follow the drawing windows:", e));
+}
+trackDrawingWindows();
+
+/** Tell the other windows the drawing this window shows (again after a rename). */
+export function announceDrawingPath(path: string) {
+  if (!hasWindows) return;
+  const payload: PathPayload = { label: getCurrentWindow().label, path };
+  void emit(PATH_EVENT, payload).catch((e) =>
+    console.error("Failed to tell the drawing of the window:", e),
+  );
+}
+
 /** The label of the window of a drawing, the same for the same drawing. */
 export function drawingWindowLabel(path: string) {
   // FNV-1a: a label takes letters, digits, -, /, :, _ only
@@ -27,8 +52,7 @@ export function drawingWindowLabel(path: string) {
 export function openDrawingWindow(path: string) {
   const ws = store.getState().initDir;
   if (!ws) return;
-  const label = drawingWindowLabel(path);
-  void WebviewWindow.getByLabel(label).then((open) => {
+  void windowOfDrawing(path).then(({ label, open }) => {
     if (open) {
       void open
         .unminimize()
@@ -50,6 +74,28 @@ export function openDrawingWindow(path: string) {
       console.error("Failed to open the drawing window:", e.payload),
     );
   });
+}
+
+/**
+ * The window of a drawing: the one showing it now (maybe opened before a
+ * rename, under the label of its old path), else a label for a new one.
+ */
+async function windowOfDrawing(
+  path: string,
+): Promise<{ label: string; open: WebviewWindow | null }> {
+  for (const [label, shown] of windowPaths) {
+    if (shown !== path) continue;
+    const open = await WebviewWindow.getByLabel(label);
+    if (open) return { label, open };
+    windowPaths.delete(label);
+  }
+  const label = drawingWindowLabel(path);
+  const open = await WebviewWindow.getByLabel(label);
+  const shown = windowPaths.get(label);
+  // the window of this label shows another drawing now (renamed): a new one
+  if (open && shown !== undefined && shown !== path)
+    return { label: `${label}-${Date.now().toString(36)}`, open: null };
+  return { label, open };
 }
 
 /** Tell the other windows the picture of a drawing was written. */

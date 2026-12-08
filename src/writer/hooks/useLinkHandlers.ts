@@ -8,6 +8,26 @@ import { isUrl } from "@/lib/helper";
 import { encodeHref, hrefToTitle, legacyLinkTitle } from "@/lib/mdlink";
 import useNoteSearch from "../../lib/hooks/useNoteSearch";
 
+/** the schemes of the app itself, and those never opened */
+const APP_SCHEMES = new Set(["issue", "book", "podcast"]);
+const UNSAFE_SCHEMES = new Set([
+  "javascript",
+  "vbscript",
+  "data",
+  "blob",
+  "file",
+]);
+
+/** `scheme://...` of another app (not a Windows drive `C:\`, not the app's own) */
+export function isExternalScheme(href: string): boolean {
+  const m = /^([a-z][a-z0-9+.-]*):(\/\/)?/i.exec(href.trim());
+  if (!m || m[1].length < 2) return false;
+  const scheme = m[1].toLowerCase();
+  // `todo:list` may be the title of a note: only `scheme://..` and a few others
+  if (!m[2] && !["mailto", "tel", "sms"].includes(scheme)) return false;
+  return !APP_SCHEMES.has(scheme) && !UNSAFE_SCHEMES.has(scheme);
+}
+
 export type LinkSearchResult = {
   title: string;
   subtitle?: string;
@@ -132,6 +152,12 @@ export default function useLinkHandlers({
         (title.includes("_")
           ? notes.find((n) => legacyLinkTitle(n.title) === title)
           : undefined);
+      // a link to another app, e.g. `zotero://select/..`, `mailto:`: not a
+      // note to create (a note of that title wins)
+      if (!toNote && isExternalScheme(href)) {
+        await openUrl(href.trim());
+        return;
+      }
       const noteId = toNote ? toNote.id : await onMissingNote?.(title);
       if (!noteId) return;
       await openFilePath(noteId, true);

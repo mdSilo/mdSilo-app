@@ -110,8 +110,7 @@ export async function backupReminderDue(now = Date.now()): Promise<boolean> {
   const since = last ?? (await fs.stat(ROOT))?.created ?? now;
   if (now - since < BACKUP_REMIND_DAYS * DAY) return false;
   // the files changed since, the demo of the first run not counted
-  const entries = await fs.walk(ROOT);
-  return entries.some((e) => !e.is_dir && e.modified > since + 60_000);
+  return fs.someEntry(ROOT, (e) => !e.is_dir && e.modified > since + 60_000);
 }
 
 /** Put the reminder off for some days. */

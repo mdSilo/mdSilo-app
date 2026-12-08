@@ -31,7 +31,7 @@ import {
 import type { IssueState } from "@/issue/types";
 
 import type { IssuesTab as Tab } from "@/state/viewReducer";
-import { t, useT } from "@/i18n";
+import { useT } from "@/i18n";
 
 const selectClass =
   "py-1 pl-2 pr-8 text-sm bg-transparent border-base-300 rounded-sm";

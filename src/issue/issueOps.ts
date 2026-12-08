@@ -173,7 +173,39 @@ function applyState(
     delete issue.closedAt;
   }
   pushEvent(issue, state === "closed" ? "closed" : "reopened", undefined, at);
+  syncBoards(d, issue, state);
   return true;
+}
+
+/**
+ * The boards of an issue closed or reopened, as one: closed, it goes to the
+ * closing column of each board that has one; reopened, out of it, to the
+ * first column. A board where it is already in place is left as it is.
+ */
+function syncBoards(
+  d: Draft<IssueData>,
+  issue: Draft<Issue>,
+  state: IssueState,
+) {
+  for (const p of d.projects) {
+    const item = p.items.find((it) => it.issue === issue.number);
+    if (!item) continue;
+    const inClosing = Boolean(
+      p.statuses.find((s) => s.id === item.status)?.closes,
+    );
+    const to =
+      state === "closed"
+        ? inClosing
+          ? undefined
+          : p.statuses.find((s) => s.closes)
+        : inClosing
+          ? p.statuses.find((s) => !s.closes)
+          : undefined;
+    if (!to) continue;
+    item.order = nextOrder(p, to.id);
+    item.status = to.id;
+    pushEvent(issue, "status", `${p.title}: ${to.name}`);
+  }
 }
 
 const nextOrder = (p: Draft<Project> | Project, status: string) =>

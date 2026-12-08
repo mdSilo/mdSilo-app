@@ -50,9 +50,7 @@ fn has_symlink_component(root: &Path, rel: &str) -> bool {
   for c in Path::new(rel).components() {
     if let Component::Normal(part) = c {
       cur.push(part);
-      if fs::symlink_metadata(&cur)
-        .is_ok_and(|m| m.file_type().is_symlink())
-      {
+      if fs::symlink_metadata(&cur).is_ok_and(|m| m.file_type().is_symlink()) {
         return true;
       }
     }

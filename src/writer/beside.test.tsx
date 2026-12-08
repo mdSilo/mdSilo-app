@@ -331,7 +331,7 @@ describe("the note beside", () => {
 
   test("the menu opens a drawing beside, in place of the note beside", async () => {
     await renderApp();
-    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === "list_directory")
         return [
           makeFileMeta({

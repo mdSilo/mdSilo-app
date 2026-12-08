@@ -182,9 +182,17 @@ export function matchesIn(text: string, lexicon: Lexicon): Match[] {
   return found.sort((a, b) => a.start - b.start);
 }
 
-/** The glosses of a page taken away; the text as it was (its text nodes split, which is the same). */
+/**
+ * The glosses of a page taken away; the text as it was: the text nodes split
+ * at the words joined again, so that a phrase over them is found next time.
+ */
 export function removeLens(doc: Document) {
-  doc.querySelectorAll(`.${LENS_CLASS}`).forEach((el) => el.remove());
+  const parents = new Set<Node>();
+  doc.querySelectorAll(`.${LENS_CLASS}`).forEach((el) => {
+    if (el.parentNode) parents.add(el.parentNode);
+    el.remove();
+  });
+  parents.forEach((parent) => parent.normalize());
 }
 
 /**

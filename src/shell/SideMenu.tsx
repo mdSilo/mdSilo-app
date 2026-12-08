@@ -53,7 +53,7 @@ import {
 } from "@/workspace/useOpen";
 import { isTauri, isWeb } from "@/workspace/util";
 import { flushAll } from "@/shell/flushAll";
-import { store, useStore } from "@/state/store";
+import { useStore } from "@/state/store";
 import type { SideMenuOrientation } from "@/state/userSettings";
 import useIsMobile, { isMobileWidth } from "@/lib/hooks/useIsMobile";
 import { ViewAction } from "@/state/viewReducer";
@@ -71,7 +71,7 @@ import { useTrustedVersion } from "@/plugins/trusted";
 import { installApp, isIos, isStandalone, usePwa } from "@/host/web/pwa";
 import { showMessage } from "@/host/web/browser";
 import { chooseAndRestoreBackup } from "@/host/web/backup";
-import { t, useT } from "@/i18n";
+import { useT } from "@/i18n";
 import { newDrawing } from "@/draw/open";
 import { canOpenDrawingWindow } from "@/draw/window";
 
@@ -234,7 +234,6 @@ export default function SideMenu() {
 }
 
 const LogoMenu = () => {
-  const t = useT();
   const isHorizontal = useIsHorizontalMenu();
   const tooltipPlacement = useTooltipPlacement();
 

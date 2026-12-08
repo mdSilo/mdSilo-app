@@ -11,8 +11,15 @@ import type { PublishOptions, Renderers, SiteBook, SiteFile, SiteInput, SiteIssu
 const WRITING = 'writing/';
 const DATE_TITLE = /^([0-9]{4})-(0?[1-9]|1[0-2])-(0?[1-9]|[12][0-9]|3[01])$/;
 const BOOK_ID = /^[0-9a-f]{32}$/i;
-/** never published, whatever links to them (dotfiles & dotdirs, case-insensitive) */
+/** notes never published: those in hidden folders, as `.mdsilo/`, `.git/` */
 const PRIVATE_DIRS = /(^|\/)\./;
+/**
+ * files never published, whatever links to them (case-insensitive): the data
+ * of the app, of git and of other tools, credentials. An image in another
+ * hidden folder, e.g. `.attachments/`, is published.
+ */
+const PRIVATE_FILES =
+  /(^|\/)\.(mdsilo|git[^/]*|obsidian|trash|ssh|gnupg|aws|azure|kube|docker|config|npmrc|netrc|pypirc|env[^/]*|htpasswd|DS_Store)(\/|$)/i;
 
 const safeDecode = (text: string) => {
   try {
@@ -65,11 +72,17 @@ export function publishedIssues(issues: SiteIssue[], options: PublishOptions): S
 }
 
 /** Defensive scrub for diagram HTML/SVG returned by renderers. */
+const START_TAG = /<[A-Za-z][\w:.-]*(?:\s+[^\s"'<>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/g;
+/** attributes are scrubbed inside tags only: the labels of a diagram are kept */
+const scrubTag = (tag: string) =>
+  tag
+    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)/gi, '')
+    .replace(
+      /(\s)(href|xlink:href|src)\s*=\s*(?:"\s*(?:javascript|vbscript):[^"]*"|'\s*(?:javascript|vbscript):[^']*'|(?:javascript|vbscript):[^\s"'=<>`]*)/gi,
+      '$1',
+    );
 function scrubDiagramHtml(html: string): string {
-  return html
-    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
-    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/\b(href|xlink:href|src)\s*=\s*(?:"\s*(?:javascript|vbscript):[^"]*"|'\s*(?:javascript|vbscript):[^']*')/gi, '');
+  return html.replace(/<script\b[\s\S]*?<\/script\s*>/gi, '').replace(START_TAG, scrubTag);
 }
 
 /**
@@ -192,7 +205,7 @@ export async function buildSite(
       const target = safeDecode(src.split(/[?#]/)[0]).trim();
       if (!target || /^[a-z][\w+.-]*:/i.test(target) || target.startsWith('/')) return undefined;
       const path = normalizePath(page.dir ? `${page.dir}/${target}` : target);
-      if (!path || PRIVATE_DIRS.test(path)) return undefined;
+      if (!path || PRIVATE_FILES.test(path)) return undefined;
       let file = assetBySrc.get(path);
       if (!file) {
         const parts = path.split('/');

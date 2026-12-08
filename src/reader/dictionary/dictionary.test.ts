@@ -130,7 +130,8 @@ describe("dictionary sources", () => {
     expect(site).toMatchObject({ label: "Learner's", kind: "web" });
     expect(site.lookup).toBeDefined();
     expect(site.description).not.toContain("secret");
-    expect(site.url!("cold")).toBe("https://x.com/json/cold?key=secret");
+    // the page shown and opened in the browser: without the key
+    expect(site.url!("cold")).toBe("https://x.com/json/cold");
     // no key: a link, its place for the key left empty
     const noKey = addSite(
       DEFAULT_DICTIONARY_SETTINGS,
@@ -141,7 +142,7 @@ describe("dictionary sources", () => {
     expect(noKey.sites[0].key).toBeUndefined();
     const link = enabledSources(noKey).at(-1)!;
     expect(link).toMatchObject({ label: "x.com", kind: "link" });
-    expect(link.url!("cold")).toBe("https://x.com/cold?key=");
+    expect(link.url!("cold")).toBe("https://x.com/cold");
   });
 
   test("url templates", () => {

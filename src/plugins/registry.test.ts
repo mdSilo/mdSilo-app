@@ -313,6 +313,32 @@ describe("in the workspace", () => {
     expect(isEnabled(plugin())).toBe(true);
   });
 
+  it("asks again when a plugin enabled sandboxed turns trusted", async () => {
+    folders = [{ id: "csv", dir: "/data/csv", manifest: manifest() }];
+    await loadPlugins();
+    enablePlugin(plugin());
+    expect(store.getState().pluginStates.csv.trusted).toBe(false);
+    // e.g. reinstalled in development, the manifest now trusted
+    folders = [
+      { id: "csv", dir: "/data/csv", manifest: manifest({ mode: "trusted" }) },
+    ];
+    await loadPlugins();
+    expect(isChanged(plugin())).toBe(true);
+    expect(isEnabled(plugin())).toBe(false);
+    enablePlugin(plugin());
+    expect(isEnabled(plugin())).toBe(true);
+  });
+
+  it("keeps the mode of a plugin enabled before the mode was kept", async () => {
+    folders = [
+      { id: "csv", dir: "/data/csv", manifest: manifest({ mode: "trusted" }) },
+    ];
+    store.setState({ pluginStates: { csv: { enabled: true, granted: [] } } });
+    await loadPlugins();
+    expect(store.getState().pluginStates.csv.trusted).toBe(true);
+    expect(isEnabled(plugin())).toBe(true);
+  });
+
   it("moves to the workspace and back, enabled as it was", async () => {
     await installPlugin("/src/csv");
     enablePlugin(plugin());

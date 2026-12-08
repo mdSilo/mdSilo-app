@@ -298,6 +298,18 @@ export function quietMedia(markup: string): string {
   );
 }
 
+/** a start tag with its attributes, quoted values may hold `>` */
+const START_TAG =
+  /<[A-Za-z][\w:.-]*(?:\s+[^\s"'<>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/g;
+const EVENT_ATTR = /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)/gi;
+const SCRIPT_URL_ATTR =
+  /(\s)(href|xlink:href|src|action|formaction)\s*=\s*(?:"\s*(?:javascript|vbscript):[^"]*"|'\s*(?:javascript|vbscript):[^']*'|(?:javascript|vbscript):[^\s"'=<>`]*)/gi;
+
+/** a start tag without event handlers nor script URLs */
+export function scrubTagAttrs(tag: string): string {
+  return tag.replace(EVENT_ATTR, "").replace(SCRIPT_URL_ATTR, '$1$2="#"');
+}
+
 const BOOK_CSP_META =
   '<meta http-equiv="Content-Security-Policy" content="script-src \'none\'; object-src \'none\'; base-uri \'none\';" />';
 
@@ -317,14 +329,8 @@ export function sanitizeBookMarkup(markup: string): string {
       /<meta\b[^>]*http-equiv\s*=\s*(?:"(?:refresh|content-security-policy)"|'(?:refresh|content-security-policy)'|(?:refresh|content-security-policy))\b[^>]*\/?\s*>/gi,
       "",
     )
-    .replace(
-      /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)/gi,
-      "",
-    )
-    .replace(
-      /\b(href|xlink:href|src|action|formaction)\s*=\s*(?:"\s*(?:javascript|vbscript):[^"]*"|'\s*(?:javascript|vbscript):[^']*')/gi,
-      '$1="#"',
-    );
+    // attributes only inside tags: the text of the book is never touched
+    .replace(START_TAG, scrubTagAttrs);
   if (/<head\b[^>]*>/i.test(out)) {
     out = out.replace(/<head\b[^>]*>/i, (m) => `${m}${BOOK_CSP_META}`);
   } else if (/<html\b[^>]*>/i.test(out)) {

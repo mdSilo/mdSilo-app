@@ -163,6 +163,7 @@ describe("PluginManager", () => {
     await userEvent.click(item("csv").getByRole("button", { name: "Enable" }));
     expect(store.getState().pluginStates.csv).toEqual({
       enabled: true,
+      trusted: false,
       granted: ["file:read"],
     });
     expect(item("csv").getByText("Allowed to:")).toBeInTheDocument();
@@ -174,6 +175,16 @@ describe("PluginManager", () => {
     await userEvent.click(item("csv").getByRole("button", { name: "Cancel" }));
     expect(store.getState().pluginStates.csv).toBeUndefined();
     expect(screen.getByLabelText("Enable CSV Viewer")).not.toBeChecked();
+  });
+
+  it("enabling is cancelled by its switch too", async () => {
+    render(<PluginManager />);
+    await userEvent.click(screen.getByLabelText("Enable CSV Viewer"));
+    expect(screen.getByLabelText("Enable CSV Viewer")).toBeChecked();
+    await userEvent.click(screen.getByLabelText("Enable CSV Viewer"));
+    expect(store.getState().pluginStates.csv).toBeUndefined();
+    expect(screen.getByLabelText("Enable CSV Viewer")).not.toBeChecked();
+    expect(item("csv").queryByText("CSV Viewer asks to:")).toBeNull();
   });
 
   it("changes the permissions of an enabled plugin, and disables it", async () => {
@@ -202,6 +213,7 @@ describe("PluginManager", () => {
     await userEvent.click(screen.getByLabelText("Enable Clock"));
     expect(store.getState().pluginStates.clock).toEqual({
       enabled: true,
+      trusted: false,
       granted: [],
     });
   });
@@ -327,9 +339,7 @@ describe("PluginManager", () => {
       forget_unpacked: undefined,
     });
     render(<PluginManager />);
-    await userEvent.click(
-      screen.getByRole("button", { name: "Install .zip" }),
-    );
+    await userEvent.click(screen.getByRole("button", { name: "Install .zip" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("forget_unpacked"));
     expect(invoke).toHaveBeenCalledWith("unpack_plugin", {
       zip: "/dl/clock.zip",
@@ -348,9 +358,7 @@ describe("PluginManager", () => {
       forget_unpacked: undefined,
     });
     render(<PluginManager />);
-    await userEvent.click(
-      screen.getByRole("button", { name: "Install .zip" }),
-    );
+    await userEvent.click(screen.getByRole("button", { name: "Install .zip" }));
     expect(await screen.findByText(/No manifest.json/)).toBeInTheDocument();
     expect(invoke).toHaveBeenCalledWith("forget_unpacked");
   });

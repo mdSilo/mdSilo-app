@@ -9,7 +9,7 @@ import {
 import Dropdown, { DropdownItem } from "@/ui/Dropdown";
 import { useStore } from "@/state/store";
 import { canOpenBookWindow } from "@/shell/windows";
-import { t, tk, useT } from "@/i18n";
+import { tk, useT } from "@/i18n";
 import {
   withLibraryDefaults,
   type GroupBy,

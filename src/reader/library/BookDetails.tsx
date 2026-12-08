@@ -454,11 +454,20 @@ function EditMeta({
   useEffect(() => {
     if (coverEdit.kind !== "book") return;
     let url: string | undefined;
-    void coverUrl(ws, book.hash).then((u) => {
-      url = u;
-      setBookCover(u);
-    });
+    let gone = false;
+    void coverUrl(ws, book.hash)
+      .then((u) => {
+        // left before it came: not shown, freed at once
+        if (gone) {
+          if (u) URL.revokeObjectURL(u);
+          return;
+        }
+        url = u;
+        setBookCover(u);
+      })
+      .catch(() => undefined);
     return () => {
+      gone = true;
       if (url) URL.revokeObjectURL(url);
     };
   }, [coverEdit.kind, ws, book.hash]);

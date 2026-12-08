@@ -357,6 +357,26 @@ describe("labels, milestones, projects", () => {
     expect(events(d, 4)).toEqual(["opened", "status"]);
     expect(ops.moveProjectItem(d, p.id, 99, doing.id, 0)).toBe(d);
   });
+
+  test("an issue closed or reopened moves on all its boards", () => {
+    let d = ops.createProject(base(), "Other");
+    const [first, other] = d.projects;
+    d = ops.createIssue(d, { title: "a", project: { id: first.id } });
+    d = ops.addProjectItem(d, other.id, 1);
+    const statusOn = (i: number) => {
+      const p = d.projects[i];
+      const item = p.items.find((it) => it.issue === 1)!;
+      return p.statuses.find((s) => s.id === item.status)!;
+    };
+    // closed on the first board: done on the other too
+    const done = first.statuses.find((s) => s.closes)!;
+    d = ops.moveProjectItem(d, first.id, 1, done.id, 0);
+    expect(statusOn(1).closes).toBe(true);
+    // reopened: out of the closing column of both
+    d = ops.setState(d, 1, "open");
+    expect(statusOn(0).closes).toBeFalsy();
+    expect(statusOn(1).closes).toBeFalsy();
+  });
 });
 
 describe("due dates and sub-tasks", () => {

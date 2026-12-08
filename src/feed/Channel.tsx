@@ -8,7 +8,7 @@ import {
 import { Spinner, Tooltip } from "@/ui/ui";
 import { fmtDatetime, dateCompare } from "@/lib/helper";
 import { ArticleType, ChannelType } from "@/types/model";
-import { t, useT } from "@/i18n";
+import { useT } from "@/i18n";
 import { MakeBook } from "./MakeBook";
 
 type Props = {

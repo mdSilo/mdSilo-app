@@ -4,7 +4,6 @@ import {
   TbTable as IconTable,
   TbPlus as IconPlus,
 } from "react-icons/tb";
-import { useStore } from "@/state/store";
 import ErrorBoundary from "@/ui/ErrorBoundary";
 import { BaseModal } from "@/ui/BaseModal";
 import { ConfirmModal, PromptModal } from "@/ui/Dialogs";

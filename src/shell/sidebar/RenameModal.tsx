@@ -5,7 +5,7 @@ import {
   splitName,
   type RenameOptions,
 } from "@/workspace/renamePath";
-import { t, useT } from "@/i18n";
+import { useT } from "@/i18n";
 
 type Props = {
   path: string;

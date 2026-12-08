@@ -58,24 +58,26 @@ static HTTP: LazyLock<reqwest::Result<reqwest::Client>> = LazyLock::new(|| {
     .build()
 });
 
-/// A client that never follows redirects automatically, used for public-only
-/// fetches (e.g. AI `fetch_page`) so every redirect hop is checked against
-/// private/loopback/link-local ranges.
-static HTTP_NO_REDIRECT: LazyLock<reqwest::Result<reqwest::Client>> =
-  LazyLock::new(|| {
-    reqwest::Client::builder()
-      .connect_timeout(Duration::from_secs(15))
-      .pool_idle_timeout(Duration::from_secs(60))
-      .redirect(reqwest::redirect::Policy::none())
-      .build()
-  });
+/// A client for a public-only fetch (e.g. AI `fetch_page`): no redirect
+/// followed by itself, so that each hop is checked against private ranges,
+/// and a domain connected only to the addresses checked (`pinned`): a DNS
+/// answer changed in between (rebinding) can not lead it to a private one.
+/// Through a proxy, the proxy resolves the host, as it would anyway.
+fn http_public(
+  pinned: Option<(&str, &[std::net::SocketAddr])>,
+) -> Result<reqwest::Client, String> {
+  let builder = reqwest::Client::builder()
+    .connect_timeout(Duration::from_secs(15))
+    .redirect(reqwest::redirect::Policy::none());
+  let builder = match pinned {
+    Some((domain, addrs)) => builder.resolve_to_addrs(domain, addrs),
+    None => builder,
+  };
+  builder.build().map_err(|e| e.to_string())
+}
 
 fn http() -> Result<&'static reqwest::Client, String> {
   HTTP.as_ref().map_err(|e| e.to_string())
-}
-
-fn http_no_redirect() -> Result<&'static reqwest::Client, String> {
-  HTTP_NO_REDIRECT.as_ref().map_err(|e| e.to_string())
 }
 
 fn is_public_ipv4(ip: std::net::Ipv4Addr) -> bool {
@@ -136,7 +138,11 @@ fn is_public_ip(ip: std::net::IpAddr) -> bool {
   }
 }
 
-async fn check_public_url(parsed: &reqwest::Url) -> Result<(), String> {
+/// Checks a URL leads to a public address only; of a domain, the addresses
+/// it resolves to now, to connect to those (see http_public).
+async fn check_public_url(
+  parsed: &reqwest::Url,
+) -> Result<Option<(String, Vec<std::net::SocketAddr>)>, String> {
   if !matches!(parsed.scheme(), "http" | "https") {
     return Err(format!("not a web url: {parsed}"));
   }
@@ -151,13 +157,13 @@ async fn check_public_url(parsed: &reqwest::Url) -> Result<(), String> {
       if !is_public_ipv4(v4) {
         return Err(format!("private address blocked: {v4}"));
       }
-      Ok(())
+      Ok(None)
     }
     url::Host::Ipv6(v6) => {
       if !is_public_ip(std::net::IpAddr::V6(v6)) {
         return Err(format!("private address blocked: {v6}"));
       }
-      Ok(())
+      Ok(None)
     }
     url::Host::Domain(domain) => {
       let lower = domain.trim_end_matches('.').to_ascii_lowercase();
@@ -173,9 +179,7 @@ async fn check_public_url(parsed: &reqwest::Url) -> Result<(), String> {
       let lookup = format!("{lower}:{port}");
       let addrs = tauri::async_runtime::spawn_blocking(move || {
         use std::net::ToSocketAddrs;
-        lookup
-          .to_socket_addrs()
-          .map(|it| it.map(|sa| sa.ip()).collect::<Vec<_>>())
+        lookup.to_socket_addrs().map(|it| it.collect::<Vec<_>>())
       })
       .await
       .map_err(|e| e.to_string())?
@@ -183,12 +187,13 @@ async fn check_public_url(parsed: &reqwest::Url) -> Result<(), String> {
       if addrs.is_empty() {
         return Err(format!("no address resolved for {domain}"));
       }
-      for ip in addrs {
+      for addr in &addrs {
+        let ip = addr.ip();
         if !is_public_ip(ip) {
           return Err(format!("private address blocked: {domain} -> {ip}"));
         }
       }
-      Ok(())
+      Ok(Some((domain.to_string(), addrs)))
     }
   }
 }
@@ -673,9 +678,13 @@ async fn fetch_bytes(
     return read_bytes_limited(response, max, url).await;
   }
 
-  let client = http_no_redirect()?;
   for _ in 0..=5 {
-    check_public_url(&current).await?;
+    let pinned = check_public_url(&current).await?;
+    let client = http_public(
+      pinned
+        .as_ref()
+        .map(|(domain, addrs)| (domain.as_str(), addrs.as_slice())),
+    )?;
     let response = client
       .get(current.clone())
       .header(reqwest::header::USER_AGENT, PAGE_USER_AGENT)
@@ -700,7 +709,9 @@ async fn fetch_bytes(
   Err(format!("{url}: too many redirects"))
 }
 
-async fn blocking_db<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+async fn blocking_db<T: Send + 'static>(
+  f: impl FnOnce() -> T + Send + 'static,
+) -> T {
   tauri::async_runtime::spawn_blocking(f)
     .await
     .expect("db task failed")

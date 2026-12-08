@@ -68,6 +68,7 @@ describe("plugins in development", () => {
     // updated from the folder from now on, by its button
     expect(store.getState().pluginStates.clock).toEqual({
       enabled: true,
+      trusted: false,
       granted: [],
       source,
     });

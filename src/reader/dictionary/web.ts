@@ -328,6 +328,23 @@ export const urlOfTemplate = (template: string, word: string, key = "") => {
     .replace(/%KEY%/gi, code);
 };
 
+/** The url of a template for a word, its key (and the parameter of it) left out. */
+export const urlWithoutKey = (template: string, word: string) => {
+  const url = urlOfTemplate(template, word);
+  try {
+    const parsed = new URL(url);
+    for (const [name, value] of [...parsed.searchParams])
+      if (!value && /%(25)?KEY%(25)?/i.test(template)) {
+        const raw = new URL(template.replace(/%(25)?WORD%(25)?/gi, "w"));
+        if (/%(25)?KEY%(25)?/i.test(raw.searchParams.get(name) ?? ""))
+          parsed.searchParams.delete(name);
+      }
+    return parsed.href;
+  } catch {
+    return url;
+  }
+};
+
 /** The template has a place for an API key. */
 export const hasKeyPlace = (template: string) =>
   /%(25)?KEY%(25)?/i.test(template);
@@ -348,10 +365,13 @@ export async function lookupSite(
   word: string,
 ): Promise<DictionaryResult> {
   const term = word.trim();
-  const url = urlOfTemplate(template, term, key);
+  const fetchUrl = urlOfTemplate(template, term, key);
+  // the url shown and opened in the browser: without the key, which would be
+  // on the screen and in the history of the browser
+  const url = urlWithoutKey(template, term);
   let data: unknown;
   try {
-    data = await getJsonByHost<unknown>(url);
+    data = await getJsonByHost<unknown>(fetchUrl);
   } catch (e) {
     // not JSON: a page, to open
     if (e instanceof SyntaxError)

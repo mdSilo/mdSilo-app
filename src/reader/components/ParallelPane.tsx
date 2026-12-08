@@ -8,7 +8,7 @@ import {
 import { IconButton, Spinner } from "@/ui/ui";
 import { besideStyle, useBesideWidth } from "@/ui/SplitHandle";
 import { useStore } from "@/state/store";
-import { t, useT } from "@/i18n";
+import { useT } from "@/i18n";
 import FindOrCreateInput from "@/writer/NoteNewInput";
 import { useCurrentViewContext } from "@/state/useCurrentView";
 import DrawingChoices from "@/draw/DrawingChoices";

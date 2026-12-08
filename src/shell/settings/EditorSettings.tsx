@@ -1,7 +1,7 @@
 import { useStore } from "@/state/store";
 import { Range, Toggle } from "@/ui/ui";
 import FontSelect from "@/ui/FontSelect";
-import { t, useT } from "@/i18n";
+import { useT } from "@/i18n";
 
 /** How notes are written and shown: font, spacing, direction, assets, spelling. */
 export default function EditorSettings() {

@@ -109,6 +109,19 @@ describe("word lens: the pages", () => {
     );
   const lexicon = lexiconOf([word("cold", "chilly")]);
 
+  test("a phrase over the words marked before is found when marked again", () => {
+    const doc = new DOMParser().parseFromString(
+      "<html><body><p>a cold day here</p></body></html>",
+      "text/html",
+    );
+    // split inside the phrase, at "day"
+    expect(applyLens(doc, lexiconOf([word("day", "jour")]))).toBe(1);
+    removeLens(doc);
+    // the text nodes joined again: one, as it was
+    expect(doc.querySelector("p")?.childNodes).toHaveLength(1);
+    expect(applyLens(doc, lexiconOf([word("cold day", "x")]))).toBe(1);
+  });
+
   test("markers before the words, glossed; the text as it was", () => {
     const doc = html();
     const text = doc.body.textContent;

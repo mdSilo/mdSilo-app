@@ -114,7 +114,9 @@ impl Engine for Piper {
           .iter()
           .find(|v| v.id == *requested)
           .map(|v| v.id.clone())
-          .ok_or_else(|| "Requested Piper voice not found in voices folder".to_string())?
+          .ok_or_else(|| {
+            "Requested Piper voice not found in voices folder".to_string()
+          })?
       }
       None => voices
         .iter()

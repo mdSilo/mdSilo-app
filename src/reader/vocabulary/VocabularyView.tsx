@@ -19,7 +19,7 @@ import { Spinner } from "@/ui/ui";
 import { useCurrentViewContext } from "@/state/useCurrentView";
 import { useStore } from "@/state/store";
 import { sanitizeHtml } from "@/lib/sanitize";
-import { t, useT } from "@/i18n";
+import { useT } from "@/i18n";
 import { findBookPath } from "../library/library";
 import { openLinkOutside, targetLanguage } from "../lookup/lookup";
 import Pronunciations from "../dictionary/Pronunciations";

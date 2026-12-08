@@ -95,9 +95,12 @@ const storage: PersistStorage<PersistedState> = {
     };
     const prev = writeQueues[name];
     const next = prev ? prev.catch(() => undefined).then(write) : write();
-    const settled = next.finally(() => {
-      if (writeQueues[name] === settled) delete writeQueues[name];
-    });
+    // the error is the caller's (awaits next): the queue itself never rejects
+    const settled: Promise<void> = next
+      .catch(() => undefined)
+      .finally(() => {
+        if (writeQueues[name] === settled) delete writeQueues[name];
+      });
     writeQueues[name] = settled;
     await next;
   },

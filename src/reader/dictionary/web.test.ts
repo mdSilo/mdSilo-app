@@ -294,9 +294,10 @@ describe("web dictionaries", () => {
     expect(invoke).toHaveBeenCalledWith("fetch_url", {
       url: "https://x.com/json/cold?key=K",
     });
+    // shown and opened without the key
     expect(res).toMatchObject({
       word: "cold",
-      url: "https://x.com/json/cold?key=K",
+      url: "https://x.com/json/cold",
     });
     expect(res.linkOnly).toBeUndefined();
     expect(res.entries[0].meanings[0].definitions).toEqual(["a &lt;chill&gt;"]);

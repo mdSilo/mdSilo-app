@@ -218,6 +218,31 @@ export async function walk(
   return getMany<FsEntry>(FILES, visible);
 }
 
+/**
+ * Whether a descendant of dir is as asked: the records read one by one, up to
+ * the first found, not all at once (their content with them).
+ */
+export async function someEntry(
+  dir: string,
+  test: (entry: FsEntry) => boolean,
+): Promise<boolean> {
+  await initFs();
+  return tx(FILES, "readonly", (t) => {
+    const req = t
+      .objectStore(FILES)
+      .openCursor(descendantsRange(normalize(dir)));
+    return new Promise<boolean>((resolve, reject) => {
+      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return resolve(false);
+        if (test(cursor.value as FsEntry)) return resolve(true);
+        cursor.continue();
+      };
+    });
+  });
+}
+
 export async function readText(path: string): Promise<string> {
   const entry = await stat(path);
   if (!entry || entry.is_dir) throw new Error(`No such file: ${path}`);

@@ -115,6 +115,23 @@ describe('the site', () => {
     expect(hello).not.toContain('passwd');
   });
 
+  test('images of hidden folders published, data of git and the app never', async () => {
+    const md = '![a](.attachments/a.png) ![g](../../.GIT/config) ![b](..\\\\..\\\\.git\\\\HEAD) ![m](../../.mdsilo/x.png)';
+    const files = await buildSite(input([note('writing/Blog/Pics.md', md)]));
+    expect(files.some((f) => 'copy' in f && f.copy === 'writing/Blog/.attachments/a.png')).toBe(true);
+    expect(files.some((f) => 'copy' in f && /(^|\/)\.(git|mdsilo)/i.test(f.copy ?? ''))).toBe(false);
+  });
+
+  test('a diagram keeps its labels, loses its handlers', async () => {
+    const render = async () => '<svg onload="x()"><a href="javascript:x()"><text>let one = 1</text></a></svg>';
+    const md = '```mermaid\ngraph TD\n```';
+    const files = await buildSite(input([note('writing/Blog/D.md', md)]), { mermaid: render });
+    const html = text(files, 'notes/Blog/D.html');
+    expect(html).toContain('let one = 1');
+    expect(html).not.toContain('onload');
+    expect(html).not.toContain('javascript:');
+  });
+
   test('the picture of a drawing, in drawing/ at the root, copied', async () => {
     const drawn = [note('writing/Blog/Drawn.md', '![Plan](../../drawing/Plan%20A.svg)')];
     const files = await buildSite(input(drawn));

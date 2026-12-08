@@ -9,7 +9,6 @@ import * as feed from "./feed";
 import { KV, del, get, put } from "./idb";
 import {
   basename,
-  fileStem,
   isTextNote,
   join,
   normalize,
@@ -103,9 +102,12 @@ async function openUrl(url: string): Promise<boolean> {
   if (/^(https?|mailto|tel):/i.test(trimmed)) {
     return Boolean(window.open(trimmed, "_blank", "noopener,noreferrer"));
   }
-  // Reject other URI schemes (e.g. javascript:, data:, vbscript:)
-  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) && !/^file:/i.test(trimmed)) {
-    return false;
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(trimmed)?.[1].toLowerCase();
+  if (scheme && scheme !== "file") {
+    // never script or data URLs; a link to another app (zotero://..) is
+    // handed to the browser, which asks before opening it
+    if (/^(javascript|vbscript|data|blob)$/.test(scheme)) return false;
+    return Boolean(window.open(trimmed, "_blank", "noopener,noreferrer"));
   }
   // a path in the virtual file system
   const path = normalize(decodeURI(trimmed.replace(/^file:\/\//i, "")));

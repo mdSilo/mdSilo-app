@@ -164,10 +164,14 @@ export default class Heading extends Node {
           tr.setSelection(Selection.near($pos, -1));
         }
 
-        const transaction = tr.setNodeMarkup(result.inside, undefined, {
-          ...node.attrs,
-          collapsed,
-        });
+        // folding is a view of the note, not an edit: not undone, not saved
+        const transaction = tr
+          .setNodeMarkup(result.inside, undefined, {
+            ...node.attrs,
+            collapsed,
+          })
+          .setMeta("addToHistory", false)
+          .setMeta("viewOnly", true);
 
         view.dispatch(transaction);
 

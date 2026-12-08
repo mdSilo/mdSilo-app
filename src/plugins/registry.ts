@@ -109,9 +109,28 @@ const appVersion = () => getVersion().catch(() => "");
 
 let loadSeq = 0;
 
+/**
+ * The plugins enabled before the mode they were enabled in was kept: their
+ * mode now, once, so that a later change to trusted asks the user again.
+ */
+function rememberTrust(plugins: InstalledPlugin[]) {
+  const { pluginStates, setPluginStates } = store.getState();
+  let next: Record<string, PluginState> | undefined;
+  for (const plugin of plugins) {
+    const state = pluginStates[plugin.id];
+    if (!state?.enabled || state.trusted !== undefined || !plugin.manifest)
+      continue;
+    next ??= { ...pluginStates };
+    next[plugin.id] = { ...state, trusted: plugin.manifest.mode === "trusted" };
+  }
+  if (next) setPluginStates(next);
+}
+
 /** Reads the plugins installed, of this device and of the workspace, into the store. */
 export async function loadPlugins(
   workspace = dataRoot(),
+  /** the states to change with the plugins read, in the same update */
+  withPlugins?: (plugins: InstalledPlugin[]) => void,
 ): Promise<InstalledPlugin[]> {
   const seq = ++loadSeq;
   const folders = await invoke<PluginFolder[]>("list_plugins", {
@@ -119,7 +138,11 @@ export async function loadPlugins(
   });
   const version = await appVersion();
   const plugins = folders.map((folder) => readPlugin(folder, version));
-  if (seq === loadSeq) store.getState().setInstalledPlugins(plugins);
+  if (seq === loadSeq) {
+    withPlugins?.(plugins);
+    rememberTrust(plugins);
+    store.getState().setInstalledPlugins(plugins);
+  }
   return plugins;
 }
 
@@ -218,17 +241,20 @@ export const plugins = defineKind<InstalledPlugin>({
  * enabled here: what is in the workspace now is what the user enabled.
  */
 export async function movePlugin(plugin: InstalledPlugin, to: Where) {
+  // its state changed with the plugins read: not taken for changed (and
+  // unloaded) in between, to be loaded again a moment after
+  const keepEnabled = (list: InstalledPlugin[]) => {
+    const state = store.getState().pluginStates[plugin.id];
+    const moved = list.find((p) => p.id === plugin.id && p.where === to);
+    if (state?.enabled && moved && state.hash !== moved.hash)
+      setState(plugin.id, { ...state, hash: moved.hash });
+  };
   try {
     await moveTo(plugins, plugin, to);
   } finally {
-    await loadPlugins();
+    await loadPlugins(undefined, keepEnabled);
   }
   const state = store.getState().pluginStates[plugin.id];
-  const moved = store
-    .getState()
-    .installedPlugins.find((p) => p.id === plugin.id && p.where === to);
-  if (state?.enabled && moved)
-    setState(plugin.id, { ...state, hash: moved.hash });
   // developed on this device only: installed again there
   if (to === "workspace" && state?.devSource) stopDeveloping(plugin.id);
 }
@@ -282,6 +308,7 @@ export function enablePlugin(
   const { devSource, source } = store.getState().pluginStates[plugin.id] ?? {};
   setState(plugin.id, {
     enabled: true,
+    trusted: plugin.manifest.mode === "trusted",
     granted: [...new Set(granted.filter((p) => asked.includes(p)))],
     ...(plugin.where === "workspace" ? { hash: plugin.hash } : {}),
     ...(devSource ? { devSource } : {}),
@@ -303,14 +330,20 @@ export function grantedPermissions(
   return (states[plugin.id]?.granted ?? []).filter((p) => asked.includes(p));
 }
 
-/** A plugin of the workspace enabled here, then changed (by a sync): to be enabled again. */
+/**
+ * A plugin enabled here, then changed: to be enabled again. A plugin of the
+ * workspace changed by a sync, or any plugin now trusted (full access to the
+ * app) while the user enabled it sandboxed, e.g. updated or in development.
+ */
 export const isChanged = (
   plugin: InstalledPlugin,
   states = store.getState().pluginStates,
-) =>
-  plugin.where === "workspace" &&
-  Boolean(states[plugin.id]?.enabled) &&
-  states[plugin.id]?.hash !== plugin.hash;
+) => {
+  const state = states[plugin.id];
+  if (!state?.enabled) return false;
+  if (plugin.where === "workspace" && state.hash !== plugin.hash) return true;
+  return plugin.manifest?.mode === "trusted" && state.trusted === false;
+};
 
 export const isEnabled = (
   plugin: InstalledPlugin,

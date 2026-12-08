@@ -15,7 +15,7 @@ import { moveIntoDir } from "@/shell/sidebar/treeMove";
 import useLoadNotes from "@/lib/hooks/useLoadNotes";
 import { createDirRecursive, joinPaths } from "@/workspace/util";
 import { addToListedDir } from "@/workspace/open";
-import { t, useT } from "@/i18n";
+import { useT } from "@/i18n";
 
 enum OptionType {
   DIR,

@@ -6,13 +6,7 @@ import {
   useCallback,
 } from "react";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
-import {
-  TbBrush,
-  TbCaretRight,
-  TbMarkdown,
-  TbNote,
-  TbPhoto,
-} from "react-icons/tb";
+import { TbBrush, TbCaretRight, TbNote, TbPhoto } from "react-icons/tb";
 import { NoteTreeItem, store, useStore } from "@/state/store";
 import { isMobileWidth } from "@/lib/hooks/useIsMobile";
 import { imageExtensions } from "@/lib/file-extensions";
@@ -30,7 +24,7 @@ import BookIcon, { bookIconOf } from "@/reader/components/BookIcon";
 import { bookPathOfAnnotations } from "@/reader/annotations/annotations";
 import { useCurrentViewContext } from "@/state/useCurrentView";
 import { viewersOf } from "@/plugins/registry";
-import { t, useT } from "@/i18n";
+import { useT } from "@/i18n";
 import SidebarItem from "./SidebarItem";
 import {
   SidebarBookDropdown,
@@ -263,29 +257,24 @@ const SidebarNoteLink = (
       {/* stick to the visible right edge when the tree scrolls horizontally */}
       <div className="sticky right-0 flex-none bg-inherit">
         {isDir ? (
-          <SidebarDirDropdown
-            dirPath={node.id}
-            className="opacity-[0.001] group-hover:opacity-100"
-          />
+          <SidebarDirDropdown dirPath={node.id} className={ACTIONS_CLASS} />
         ) : isBook ? (
-          <SidebarBookDropdown
-            bookPath={node.id}
-            className="opacity-[0.001] group-hover:opacity-100"
-          />
+          <SidebarBookDropdown bookPath={node.id} className={ACTIONS_CLASS} />
         ) : isDrawing || isDrawingPicture ? (
-          <SidebarDrawingDropdown
-            path={node.id}
-            className="opacity-[0.001] group-hover:opacity-100"
-          />
+          <SidebarDrawingDropdown path={node.id} className={ACTIONS_CLASS} />
         ) : !isNonMd ? (
-          <SidebarNoteDropdown
-            noteId={node.id}
-            className="opacity-[0.001] group-hover:opacity-100"
-          />
+          <SidebarNoteDropdown noteId={node.id} className={ACTIONS_CLASS} />
         ) : null}
       </div>
     </SidebarItem>
   );
 };
+
+/**
+ * the actions of an item: shown on a touch screen (no hover), else on hover,
+ * and while focused by the keyboard (the item or its menu)
+ */
+const ACTIONS_CLASS =
+  "[@media(hover:hover)]:opacity-[0.001] group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100";
 
 export default memo(forwardRef(SidebarNoteLink));

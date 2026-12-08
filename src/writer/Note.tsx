@@ -438,6 +438,11 @@ function Note(props: Props) {
         await openUrl(decoded);
         return;
       }
+      // an absolute path, as chosen by the user (executables are refused in Rust)
+      if (/^(file:\/\/|\/(?!\/)|[a-zA-Z]:[\\/])/.test(decoded)) {
+        await openUrl(decoded);
+        return;
+      }
       if (!notesRoot || !decoded.startsWith("./")) return;
       const rel = decoded.slice(2).replace(/\\/g, "/");
       const parts: string[] = [];

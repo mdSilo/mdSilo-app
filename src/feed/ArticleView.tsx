@@ -11,7 +11,7 @@ import { getFavicon, fmtDatetime } from "@/lib/helper";
 import { sanitizeHtml } from "@/lib/sanitize";
 import { ArticleType } from "@/types/model";
 import { Tooltip } from "@/ui/ui";
-import { t, useT } from "@/i18n";
+import { useT } from "@/i18n";
 import { clipArticle } from "./clip";
 
 type ViewProps = {

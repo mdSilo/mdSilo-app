@@ -2,7 +2,7 @@ import { useState } from "react";
 import { TbRefresh } from "react-icons/tb";
 import { useStore } from "@/state/store";
 import { Tooltip } from "@/ui/ui";
-import { t, useT } from "@/i18n";
+import { useT } from "@/i18n";
 import { isSyncAvailable } from "./api";
 import { useSyncState } from "./syncWorkspace";
 import SyncModal from "./SyncModal";

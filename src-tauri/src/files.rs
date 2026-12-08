@@ -605,6 +605,36 @@ fn log_watch_err(info: String) {
   log_error(info);
 }
 
+/// A folder broad enough to hold everything: the root of a drive, the home.
+fn is_too_broad(dir: &Path) -> bool {
+  use std::path::Component;
+  let named = dir
+    .components()
+    .filter(|c| matches!(c, Component::Normal(_)))
+    .count();
+  if !dir.is_absolute() || named == 0 {
+    return true;
+  }
+  dirs::home_dir().is_some_and(|home| {
+    let a = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let b = home.canonicalize().unwrap_or(home);
+    a == b || b.starts_with(&a)
+  })
+}
+
+/// Let the webview load the files of the workspace by `asset:` URLs; never a
+/// whole drive or the home folder (media files load anywhere, see tauri.conf.json).
+pub fn grant_workspace_assets(app: &AppHandle, dir: &str) {
+  let path = Path::new(dir);
+  if is_too_broad(path) {
+    log_error(format!(
+      "Not granting asset access to a broad folder: {dir}"
+    ));
+    return;
+  }
+  let _ = app.asset_protocol_scope().allow_directory(path, true);
+}
+
 // Listen to change events in a directory, emit them to the window.
 // It returns once watching: the events are handled on the watcher's thread,
 // never block a thread of the async runtime, otherwise the commands
@@ -616,10 +646,7 @@ pub async fn listen_dir(
 ) -> Result<String, String> {
   // stop the previous watcher first
   unlisten_dir();
-  let _ = window
-    .app_handle()
-    .asset_protocol_scope()
-    .allow_directory(Path::new(&dir), true);
+  grant_workspace_assets(window.app_handle(), &dir);
 
   // FSEvents (macOS) reports the resolved paths, e.g. /private/var/.. for
   // /var/.., map them back to the dir as opened, which the notes are keyed by.
@@ -629,11 +656,8 @@ pub async fn listen_dir(
     .flatten()
     .filter(|real| real.as_path() != Path::new(&dir));
   let dir_path = Path::new(&dir).to_path_buf();
-  let watched = PathBuf::from(
-    dir_path
-      .normalize_slash()
-      .unwrap_or_else(|| dir.clone()),
-  );
+  let watched =
+    PathBuf::from(dir_path.normalize_slash().unwrap_or_else(|| dir.clone()));
   let to_dir_path = move |path: &Path| -> String {
     let path = match &real_dir {
       Some(real) => match path.strip_prefix(real) {
@@ -843,10 +867,9 @@ pub fn unlisten_dir() {
 }
 
 const BLOCKED_OPEN_EXTS: &[&str] = &[
-  "exe", "bat", "cmd", "com", "msi", "msp", "scr", "pif", "ps1", "vbs", "vbe",
-  "js", "jse", "wsf", "wsh", "hta", "lnk", "reg", "inf", "cpl", "msc", "sh",
-  "bash", "zsh", "csh", "ksh", "command", "app", "pkg", "dmg", "desktop",
-  "appimage", "run",
+  "exe", "bat", "cmd", "com", "msi", "msp", "scr", "pif", "ps1", "vbs", "vbe", "js",
+  "jse", "wsf", "wsh", "hta", "lnk", "reg", "inf", "cpl", "msc", "sh", "bash",
+  "zsh", "csh", "ksh", "command", "app", "pkg", "dmg", "desktop", "appimage", "run",
 ];
 
 fn is_safe_web_link(url: &str) -> bool {
@@ -855,6 +878,68 @@ fn is_safe_web_link(url: &str) -> bool {
   lower.starts_with("https://")
     || lower.starts_with("http://")
     || lower.starts_with("mailto:")
+}
+
+/// URI schemes never handed to the system: scripts, network shares (they
+/// leak credentials or run remote files), and Windows handlers of attacks.
+const BLOCKED_SCHEMES: &[&str] = &[
+  "javascript",
+  "vbscript",
+  "data",
+  "blob",
+  "jar",
+  "smb",
+  "cifs",
+  "nfs",
+  "afp",
+  "webdav",
+  "dav",
+  "ftp",
+  "sftp",
+  "ldap",
+  "ldaps",
+  "telnet",
+  "shell",
+  "hcp",
+  "its",
+  "mk",
+  "mhtml",
+  "search",
+  "search-ms",
+  "res",
+  "about",
+  "chrome",
+  "tauri",
+  "asset",
+  "ipc",
+  "mdsplugin",
+  "x-apple-systempreferences",
+];
+
+/// A link to another app, e.g. `zotero://select/..`, `tel:`, not a dangerous one.
+fn is_safe_app_scheme(scheme: &str) -> bool {
+  let scheme = scheme.to_ascii_lowercase();
+  !scheme.is_empty()
+    && scheme.len() > 1
+    && scheme
+      .chars()
+      .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    && !scheme.starts_with("ms-")
+    && !BLOCKED_SCHEMES.contains(&scheme.as_str())
+}
+
+/// A web link, or a link to another app (no local file).
+fn is_safe_link(url: &str) -> bool {
+  let trimmed = url.trim();
+  if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+    return false;
+  }
+  if is_safe_web_link(trimmed) {
+    return true;
+  }
+  trimmed
+    .split_once(':')
+    .is_some_and(|(scheme, _)| scheme != "file" && is_safe_app_scheme(scheme))
 }
 
 fn is_safe_open_target(target: &str) -> bool {
@@ -873,10 +958,10 @@ fn is_safe_open_target(target: &str) -> bool {
     let is_windows_drive = prefix.len() == 1
       && prefix.as_bytes()[0].is_ascii_alphabetic()
       && matches!(trimmed.as_bytes().get(colon + 1), Some(b'\\' | b'/'));
-    let is_file_uri = prefix.eq_ignore_ascii_case("file")
-      && trimmed[colon + 1..].starts_with("//");
+    let is_file_uri =
+      prefix.eq_ignore_ascii_case("file") && trimmed[colon + 1..].starts_with("//");
     if !is_windows_drive && !is_file_uri {
-      return false;
+      return is_safe_app_scheme(prefix);
     }
   }
   let path_str = trimmed
@@ -906,7 +991,7 @@ pub fn open_url(url: String) -> bool {
 
 #[tauri::command]
 pub fn open_link(_app: AppHandle, url: String) {
-  if !is_safe_web_link(&url) {
+  if !is_safe_link(&url) {
     log_error(format!("Blocked unsafe open_link URL: {url}"));
     return;
   }
@@ -1113,5 +1198,46 @@ mod tests {
     assert!(!is_file(missing).unwrap());
     let meta = get_simple_meta(file!());
     assert!(meta.is_err() || meta.unwrap().is_file);
+  }
+
+  #[test]
+  fn opens_links_of_other_apps_but_not_dangerous_ones() {
+    for ok in [
+      "https://example.com",
+      "mailto:a@b.c",
+      "tel:+123",
+      "zotero://select/items/ABC",
+      "obsidian://open?vault=x",
+      "/home/me/doc.pdf",
+      "C:\\docs\\a.pdf",
+      "file:///home/me/a.pdf",
+    ] {
+      assert!(is_safe_open_target(ok), "{ok}");
+    }
+    for bad in [
+      "javascript:alert(1)",
+      "smb://host/share",
+      "ms-msdt:/id",
+      "search-ms:query=x",
+      "/home/me/run.sh",
+      "C:\\x\\evil.exe",
+      "",
+    ] {
+      assert!(!is_safe_open_target(bad), "{bad}");
+    }
+    assert!(is_safe_link("zotero://select/items/ABC"));
+    assert!(!is_safe_link("file:///etc/passwd"));
+    assert!(!is_safe_link("/etc/passwd"));
+    assert!(!is_safe_link("vbscript:x"));
+  }
+
+  #[test]
+  fn never_grants_a_whole_drive_or_home() {
+    assert!(is_too_broad(Path::new("/")));
+    assert!(is_too_broad(Path::new("relative/dir")));
+    if let Some(home) = dirs::home_dir() {
+      assert!(is_too_broad(&home));
+      assert!(!is_too_broad(&home.join("notes-workspace")));
+    }
   }
 }

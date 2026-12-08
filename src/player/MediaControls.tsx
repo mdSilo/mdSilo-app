@@ -8,7 +8,7 @@ import {
   TbX,
 } from "react-icons/tb";
 import { MdMinimize } from "react-icons/md";
-import { t, useT } from "@/i18n";
+import { useT } from "@/i18n";
 import { usePlayer } from "./playerStore";
 
 export const RATES = [0.75, 1, 1.25, 1.5, 2];

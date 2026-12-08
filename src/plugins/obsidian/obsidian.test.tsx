@@ -420,6 +420,34 @@ describe("more of Obsidian's API", () => {
     expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
   });
 
+  it("leaves no listener of a menu hidden at once", async () => {
+    vi.useFakeTimers();
+    try {
+      const { Menu } = await import(".");
+      const add = vi.spyOn(document, "addEventListener");
+      const menu = new Menu().addItem((item) => item.setTitle("Copy"));
+      menu.showAtPosition({ x: 0, y: 0 });
+      menu.hide();
+      vi.runAllTimers();
+      expect(add).not.toHaveBeenCalledWith("click", expect.anything());
+      add.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("runs a save waiting, not dropped, when asked", async () => {
+    const { debounce } = await import(".");
+    const fn = vi.fn();
+    const save = debounce(fn, 2000, true);
+    save("a");
+    save("b");
+    expect(save.run()).toBeUndefined();
+    expect(fn).toHaveBeenCalledExactlyOnceWith("b");
+    save.run();
+    expect(fn).toHaveBeenCalledOnce();
+  });
+
   it("lets a plugin register what mdSilo has not, without failing", async () => {
     const o = await import(".");
     class Suggest extends o.EditorSuggest<string> {}

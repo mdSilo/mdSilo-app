@@ -3,7 +3,7 @@ import { useStore } from "@/state/store";
 import { Range, Segmented, Select, Toggle } from "@/ui/ui";
 import FontSelect from "@/ui/FontSelect";
 import { CODE_LANGUAGES, HUMAN_LANGUAGES } from "@/lib/constants";
-import { t, tk, useT } from "@/i18n";
+import { tk, useT } from "@/i18n";
 import {
   DEFAULT_READER_SETTINGS,
   KEPT_ON_RESET,

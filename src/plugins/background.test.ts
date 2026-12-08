@@ -1,8 +1,9 @@
 import { store } from "@/state/store";
+import { addMark, useMarks } from "@/reader/marks";
 import { askPlugin } from "./background";
 import { createHost, type PluginMethods } from "./host";
 import { parseManifest } from "./manifest";
-import { enablePlugin, type InstalledPlugin } from "./registry";
+import { disablePlugin, enablePlugin, type InstalledPlugin } from "./registry";
 
 vi.mock("./host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./host")>()),
@@ -36,5 +37,24 @@ describe("background", () => {
       "books.list": { permission: "books:read" },
       "app.open": {},
     });
+  });
+
+  it("takes away the marks of a plugin disabled", () => {
+    store.setState({ installedPlugins: [plugin], pluginStates: {} });
+    enablePlugin(plugin);
+    addMark({
+      cfi: "epubcfi(/6/2!/4/2)",
+      color: "yellow",
+      owner: "card",
+      pane: "main",
+    });
+    addMark({
+      cfi: "epubcfi(/6/2!/4/4)",
+      color: "yellow",
+      owner: "other",
+      pane: "main",
+    });
+    disablePlugin("card");
+    expect(useMarks.getState().marks.map((m) => m.owner)).toEqual(["other"]);
   });
 });

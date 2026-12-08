@@ -249,10 +249,7 @@ impl SearchIndex {
       None => text_query,
     };
     let top = searcher
-      .search(
-        &*combined,
-        &TopDocs::with_limit(limit).order_by_score(),
-      )
+      .search(&*combined, &TopDocs::with_limit(limit).order_by_score())
       .map_err(|e| e.to_string())?;
     let mut hits = Vec::with_capacity(top.len());
     for (score, address) in top {

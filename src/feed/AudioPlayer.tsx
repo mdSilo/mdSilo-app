@@ -11,7 +11,7 @@ import { PodType } from "@/types/model";
 import { computePlaylist } from "@/feed/Playlist";
 import { onPauseRequest, playing, usePlayer } from "@/player/playerStore";
 import MediaControls, { formatTime } from "@/player/MediaControls";
-import { t, useT } from "@/i18n";
+import { useT } from "@/i18n";
 
 type Props = {
   currentPod: PodType | null;

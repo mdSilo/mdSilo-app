@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { BaseModal } from "@/ui/BaseModal";
-import { t, useT } from "@/i18n";
+import { useT } from "@/i18n";
 
 type ConfirmProps = {
   title: string;

@@ -4,6 +4,8 @@ import { vi } from "vitest";
 import {
   createCorsProxyHandler,
   isPrivateIp,
+  pinnedFetch,
+  publicLookup,
 } from "../../../web/cors-proxy.mjs";
 
 describe("cors proxy", () => {
@@ -34,7 +36,12 @@ describe("cors proxy", () => {
   let server: http.Server;
   let base = "";
   beforeAll(async () => {
-    server = http.createServer(createCorsProxyHandler());
+    // the fetch of the platform, mocked by a test; the DNS checks real
+    server = http.createServer(
+      createCorsProxyHandler({
+        fetch: (input, init) => globalThis.fetch(input, init),
+      }),
+    );
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   });
@@ -68,9 +75,9 @@ describe("cors proxy", () => {
     expect((await get("?url=http%3A%2F%2F169.254.169.254%2F")).status).toBe(
       403,
     );
-    expect((await get("?url=http%3A%2F%2F%5B%3A%3Affff%3A127.0.0.1%5D%2F")).status).toBe(
-      403,
-    );
+    expect(
+      (await get("?url=http%3A%2F%2F%5B%3A%3Affff%3A127.0.0.1%5D%2F")).status,
+    ).toBe(403);
   });
 
   it("proxies public urls", async () => {
@@ -92,6 +99,31 @@ describe("cors proxy", () => {
       );
     } finally {
       globalThis.fetch = realFetch;
+    }
+  });
+});
+
+describe("cors proxy connections", () => {
+  it("are refused to a host resolved to a private address", async () => {
+    const err = await new Promise<NodeJS.ErrnoException | null>((resolve) =>
+      publicLookup("localhost", {}, (e: NodeJS.ErrnoException | null) =>
+        resolve(e),
+      ),
+    );
+    expect(err?.code).toBe("EPRIVATE");
+  });
+
+  it("go to the addresses checked as they connect, not to a private one", async () => {
+    // a server on this machine: a name resolved to it (rebound) is refused
+    const local = http.createServer((_req, res) => res.end("secret"));
+    await new Promise<void>((r) => local.listen(0, "127.0.0.1", r));
+    const { port } = local.address() as AddressInfo;
+    try {
+      await expect(
+        pinnedFetch(`http://localhost:${port}/`),
+      ).rejects.toMatchObject({ code: "EPRIVATE" });
+    } finally {
+      await new Promise<void>((r) => local.close(() => r()));
     }
   });
 });
@@ -165,8 +197,12 @@ describe("cors proxy worker", () => {
         new Request("https://w.dev/?url=https%3A%2F%2Fa.com%2Fpage"),
         env,
       );
-      expect(htmlResp.headers.get("content-type")).toBe("text/plain; charset=utf-8");
-      expect(htmlResp.headers.get("content-security-policy")).toContain("sandbox");
+      expect(htmlResp.headers.get("content-type")).toBe(
+        "text/plain; charset=utf-8",
+      );
+      expect(htmlResp.headers.get("content-security-policy")).toContain(
+        "sandbox",
+      );
     } finally {
       globalThis.fetch = realFetch;
     }

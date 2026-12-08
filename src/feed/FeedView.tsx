@@ -14,7 +14,7 @@ import * as dataAgent from "@/feed/dataAgent";
 import ViewMenu, { useMenuInView } from "@/shell/ViewMenu";
 import ResizeHandle, { useResizableWidth } from "@/ui/ResizeHandle";
 import { FEED_ARTICLE_WIDTH, FEED_CHANNEL_WIDTH } from "@/state/userSettings";
-import { t, useT } from "@/i18n";
+import { useT } from "@/i18n";
 
 /** the pane shown on a phone */
 type MobilePane = "channels" | "articles" | "article" | "manager" | "catalog";

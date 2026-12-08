@@ -20,6 +20,7 @@ import { onRenamed } from "@/workspace/renames";
 import { movedPath, normalizeSlash, setWindowTitle } from "@/workspace/util";
 import { flushDrawings } from "./save";
 import { drawingName } from "./drawing";
+import { announceDrawingPath } from "./window";
 
 const DrawCanvas = lazy(() => import("./DrawCanvas"));
 
@@ -40,6 +41,8 @@ export default function DrawWindow(props: DrawingWindowParams) {
   );
   useEffect(() => {
     setWindowTitle(`${drawingName(path)} - mdSilo`);
+    // the drawing of this window, for the others not to open it again
+    announceDrawingPath(path);
   }, [path]);
   useTheme();
   useLanguage();

@@ -3,7 +3,7 @@ import { TbBooks, TbHeadphones, TbPlus, TbRss, TbX } from "react-icons/tb";
 import { Tooltip } from "@/ui/ui";
 import DigestSetting from "@/ai/DigestSetting";
 import { ChannelType } from "@/types/model";
-import { t, useT } from "@/i18n";
+import { useT } from "@/i18n";
 import * as dataAgent from "./dataAgent";
 import { loadCatalog } from "./opds";
 

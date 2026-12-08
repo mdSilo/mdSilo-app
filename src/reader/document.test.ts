@@ -6,6 +6,7 @@ import {
   isBookFile,
   openBook,
   quietMedia,
+  sanitizeBookMarkup,
   type RangeBook,
 } from "./document";
 
@@ -255,5 +256,17 @@ describe("the text of a book for the search", () => {
     } finally {
       leaveTauri();
     }
+  });
+});
+
+describe("sanitizeBookMarkup", () => {
+  test("strips handlers and script URLs from tags, never the text", () => {
+    const markup =
+      '<html><head></head><body><p onclick="x()" class="c">let one = 1; online = "true"</p>' +
+      '<a href="javascript:x()">a</a><img src=x onerror=alert(1)><script>evil()</script></body></html>';
+    const out = sanitizeBookMarkup(markup);
+    expect(out).toContain('let one = 1; online = "true"');
+    expect(out).toContain('class="c"');
+    expect(out).not.toMatch(/onclick|onerror|javascript:|evil/);
   });
 });

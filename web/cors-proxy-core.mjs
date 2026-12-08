@@ -189,10 +189,10 @@ export function corsHeaders(allowOrigin = '*') {
 }
 
 /** fetch with redirects followed manually, so every hop is checked */
-async function proxyFetch(raw, resolve, signal) {
+async function proxyFetch(raw, resolve, signal, doFetch = fetch) {
   let url = await assertPublicUrl(raw, resolve);
   for (let i = 0; i <= MAX_REDIRECTS; i++) {
-    const resp = await fetch(url, {
+    const resp = await doFetch(url, {
       redirect: 'manual',
       signal,
       headers: {
@@ -263,7 +263,8 @@ async function readLimited(resp, maxBytes) {
 /**
  * Handle a proxy request
  * @param {{ method: string, url: string }} req - method and full request url
- * @param {{ allowOrigin?: string, resolve?: (host: string) => Promise<string[]> }} options
+ * @param {{ allowOrigin?: string, resolve?: (host: string) => Promise<string[]>, fetch?: typeof fetch }} options
+ *   `fetch`: to fetch with, e.g. connecting only to addresses checked (see cors-proxy.mjs)
  * @returns {Promise<{ status: number, headers: Record<string, string>, body: ArrayBuffer | string | null }>}
  */
 export async function handleProxy(req, options = {}) {
@@ -281,7 +282,7 @@ export async function handleProxy(req, options = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
-    const resp = await proxyFetch(target, options.resolve, controller.signal);
+    const resp = await proxyFetch(target, options.resolve, controller.signal, options.fetch);
     const body = await readLimited(resp, MAX_BYTES);
     return {
       status: resp.status,
@@ -316,7 +317,7 @@ export const RELAY_TIMEOUT_MS = 300_000;
 /**
  * Relay a request to an AI provider, its answer streamed back.
  * @param {{ url: string, headers: Headers | Record<string, string | string[] | undefined>, body: BodyInit | null }} req
- * @param {{ allowOrigin?: string, relayHosts?: string[], resolve?: (host: string) => Promise<string[]>, signal?: AbortSignal }} options
+ * @param {{ allowOrigin?: string, relayHosts?: string[], resolve?: (host: string) => Promise<string[]>, signal?: AbortSignal, fetch?: typeof fetch }} options
  * @returns {Promise<{ status: number, headers: Record<string, string>, body: ReadableStream | string | null }>}
  */
 export async function handleRelay(req, options = {}) {
@@ -350,7 +351,7 @@ export async function handleRelay(req, options = {}) {
       if (value && name !== 'x-mdsilo-method') sent[name] = value;
     }
     const method = get('x-mdsilo-method') === 'GET' ? 'GET' : 'POST';
-    const resp = await fetch(url, {
+    const resp = await (options.fetch ?? fetch)(url, {
       method,
       headers: sent,
       body: method === 'GET' ? undefined : req.body,

@@ -5,7 +5,7 @@ import { useStore } from "@/state/store";
 import { BaseModal } from "@/ui/BaseModal";
 import { isTauri } from "@/workspace/util";
 import { dataRoot } from "@/workspace/layout";
-import { t, useT } from "@/i18n";
+import { useT } from "@/i18n";
 import { PERMISSION_LABELS, type Permission } from "./manifest";
 import {
   developPlugin,
@@ -225,7 +225,9 @@ function PluginItem({
   const [showSettings, setShowSettings] = useState(false);
 
   const onToggle = async () => {
-    if (enabled) disablePlugin(plugin.id);
+    // choosing what to allow: switched off, not enabled
+    if (choosing !== null) setChoosing(null);
+    else if (enabled) disablePlugin(plugin.id);
     else if (trusted) {
       const ok = await ask(
         t(

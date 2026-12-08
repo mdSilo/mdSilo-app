@@ -19,11 +19,7 @@ import {
   sentenceAround,
   useVocabulary,
 } from "../vocabulary/vocabulary";
-import {
-  openLinkOutside,
-  type DictionaryResult,
-  type Pronunciation,
-} from "../lookup/lookup";
+import { openLinkOutside, type DictionaryResult } from "../lookup/lookup";
 import Pronunciations from "./Pronunciations";
 import {
   enabledSources,

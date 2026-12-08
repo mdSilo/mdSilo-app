@@ -102,13 +102,24 @@ export const usePopups = create<Popups>((set) => ({
  */
 export function boxOfRange(range: Range | Element, area?: Box): Box {
   const node = "startContainer" in range ? range.startContainer : range;
-  const frame = node.ownerDocument?.defaultView?.frameElement;
+  const frame = node.ownerDocument?.defaultView?.frameElement as
+    HTMLElement | null | undefined;
   const offset = frame ? frame.getBoundingClientRect() : { left: 0, top: 0 };
+  // a page zoomed by a transform (fixed layout: PDF, comics): the rects in
+  // the frame are of its own size, the frame is drawn bigger or smaller
+  const scaleX =
+    frame && frame.offsetWidth
+      ? (offset as DOMRect).width / frame.offsetWidth
+      : 1;
+  const scaleY =
+    frame && frame.offsetHeight
+      ? (offset as DOMRect).height / frame.offsetHeight
+      : 1;
   const inWindow = (rect: Box): Box => ({
-    left: rect.left + offset.left,
-    top: rect.top + offset.top,
-    right: rect.right + offset.left,
-    bottom: rect.bottom + offset.top,
+    left: rect.left * scaleX + offset.left,
+    top: rect.top * scaleY + offset.top,
+    right: rect.right * scaleX + offset.left,
+    bottom: rect.bottom * scaleY + offset.top,
   });
   if (area) {
     const lines = Array.from(range.getClientRects())

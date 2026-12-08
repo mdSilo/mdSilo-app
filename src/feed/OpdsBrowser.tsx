@@ -17,6 +17,7 @@ import { Spinner, Tooltip } from "@/ui/ui";
 import { sanitizeHtml } from "@/lib/sanitize";
 import { ChannelType } from "@/types/model";
 import { useT } from "@/i18n";
+import { openUrl } from "@/workspace/open";
 import {
   downloadBook,
   downloadedBooks,
@@ -351,7 +352,11 @@ function BookItem(props: BookProps) {
                 className="btn btn-ghost btn-xs"
                 href={link.href}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  if (/^https?:\/\//i.test(link.href)) void openUrl(link.href);
+                }}
               >
                 <IconExternal size={14} /> {link.title || t("Get it")}
               </a>

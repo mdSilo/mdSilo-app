@@ -1,4 +1,5 @@
 import { store } from "@/state/store";
+import { clearMarks } from "@/reader/marks";
 import { createHost, type PluginHost } from "./host";
 import {
   enabledPlugins,
@@ -10,7 +11,7 @@ import {
 import { askTrusted, dispatchView } from "./trusted";
 import { workspaceMethods } from "./workspaceApi";
 import { readerMethods } from "./readerApi";
-import { editorMethods } from "./editorApi";
+import { clearEditorMarks, editorMethods } from "./editorApi";
 
 /**
  * The main page of a plugin running in the background, in a hidden sandboxed
@@ -106,18 +107,36 @@ export function syncBackgrounds() {
   );
   for (const [id, background] of backgrounds) {
     const current = enabled.get(id);
-    const hasNet = current ? grantedPermissions(current).includes("net") : false;
+    const hasNet = current
+      ? grantedPermissions(current).includes("net")
+      : false;
     if (current !== background.plugin || hasNet !== background.hasNet)
       closeBackground(id);
   }
+}
+
+// the plugins enabled: those no longer, their marks taken away
+let enabledIds = new Set<string>();
+
+/** The marks of the plugins disabled or uninstalled since, in the books and the notes, taken away. */
+export function clearMarksOfDisabled() {
+  const now = new Set(enabledPlugins().map((plugin) => plugin.id));
+  for (const id of enabledIds)
+    if (!now.has(id)) {
+      clearMarks({ owner: id });
+      clearEditorMarks(id);
+    }
+  enabledIds = now;
 }
 
 store.subscribe((state, prev) => {
   if (
     state.installedPlugins !== prev.installedPlugins ||
     state.pluginStates !== prev.pluginStates
-  )
+  ) {
     syncBackgrounds();
+    clearMarksOfDisabled();
+  }
 });
 
 /** Asks the main page of the plugin, loaded in the background if not yet. */

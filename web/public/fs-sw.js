@@ -212,10 +212,15 @@ async function serve(pathname, request) {
   const baseHeaders = {
     'Content-Type': type,
     'Cache-Control': 'no-cache',
-    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
     'X-Content-Type-Options': 'nosniff',
     'Accept-Ranges': 'bytes',
   };
+  // a PDF opened in a tab is shown by the viewer of the browser, which a
+  // sandboxed document can't use; it runs no script of the page anyway
+  if (!/^application\/pdf\b/i.test(type)) {
+    baseHeaders['Content-Security-Policy'] =
+      "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+  }
   const range = request && request.headers && request.headers.get('range');
   if (range && typeof data !== 'string' && typeof data.size === 'number') {
     const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());

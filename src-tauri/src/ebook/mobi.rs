@@ -14,6 +14,13 @@ use std::sync::{LazyLock, Mutex};
 
 const NONE: u32 = 0xffff_ffff;
 
+/// The most text decompressed of a record: 4 KiB by the format, more is a bomb.
+const MAX_RECORD_TEXT: usize = 1 << 20;
+/// The most text of a book, all its records.
+const MAX_TEXT: usize = 256 << 20;
+/// The most of a section put together from its fragments.
+const MAX_SECTION: usize = 64 << 20;
+
 fn uint(buf: &[u8], start: usize, len: usize) -> u32 {
   match buf.get(start..start + len) {
     Some(b) => b.iter().fold(0u32, |v, x| (v << 8) | *x as u32),
@@ -55,7 +62,7 @@ fn var_len_from_end(buf: &[u8]) -> u32 {
 fn decompress_palmdoc(data: &[u8]) -> Vec<u8> {
   let mut out: Vec<u8> = Vec::with_capacity(data.len() * 2);
   let mut i = 0;
-  while i < data.len() {
+  while i < data.len() && out.len() < MAX_RECORD_TEXT {
     let byte = data[i];
     match byte {
       0 => out.push(0),
@@ -159,7 +166,7 @@ impl Huff {
     let mut out = Vec::new();
     let bit_length = data.len() * 8;
     let mut i = 0;
-    while i < bit_length && depth < 32 {
+    while i < bit_length && depth < 32 && out.len() < MAX_RECORD_TEXT {
       let bits = read32_bits(data, i) as u64;
       let (found, mut code_length, mut value) = self.table1[(bits >> 24) as usize];
       if !found {
@@ -187,11 +194,14 @@ impl Huff {
       if done {
         out.extend_from_slice(&result);
       } else {
+        // marked done before: an entry made of itself expands to nothing
+        self.dictionary[code as usize] = (Vec::new(), true);
         let result = self.decompress(&result, depth + 1);
         out.extend_from_slice(&result);
         self.dictionary[code as usize] = (result, true);
       }
     }
+    out.truncate(MAX_RECORD_TEXT);
     out
   }
 }
@@ -238,6 +248,9 @@ fn exth_of(buf: &[u8], encoding: u32) -> Result<Exth, String> {
   let mut exth = Exth::default();
   let mut offset = 12;
   for _ in 0..uint(buf, 8, 4) {
+    if offset + 8 > buf.len() {
+      break;
+    }
     let kind = uint(buf, offset, 4);
     let length = uint(buf, offset + 4, 4) as usize;
     let data = bytes_at(buf, offset + 8, offset + length);
@@ -501,6 +514,10 @@ impl Mobi {
         Ok(text) => out.extend_from_slice(&text),
         Err(_) => break,
       }
+      if out.len() >= MAX_TEXT {
+        out.truncate(MAX_TEXT);
+        break;
+      }
     }
     out
   }
@@ -560,7 +577,9 @@ impl Mobi {
         return Err("Invalid INDX record".into());
       }
       let idxt = uint(record, 20, 4) as usize;
-      for j in 0..uint(record, 24, 4) as usize {
+      // no more entries than offsets the record has room for
+      let room = record.len().saturating_sub(idxt + 4) / 2;
+      for j in 0..(uint(record, 24, 4) as usize).min(room) {
         let offset = uint(record, idxt + 4 + 2 * j, 2) as usize;
         let length = uint(record, offset, 1) as usize;
         let name =
@@ -598,6 +617,9 @@ impl Mobi {
             Some(count) => {
               for _ in 0..count * per {
                 let (v, l) = var_len(record, pos);
+                if l == 0 {
+                  break;
+                }
                 values.push(v);
                 pos += l;
               }
@@ -765,13 +787,17 @@ impl Mobi {
           let text = if frags.is_empty() {
             String::new()
           } else {
-            let total = length + frags.iter().map(|f| f.3).sum::<usize>();
-            let chunk = bytes_at(&raw, *offset, offset + total);
+            let total = frags.iter().fold(*length, |sum, f| sum.saturating_add(f.3));
+            let chunk = bytes_at(&raw, *offset, offset.saturating_add(total));
             let mut skeleton = bytes_at(chunk, 0, *length).to_vec();
             for (insert, _, frag_offset, frag_length) in frags.iter() {
               let at = insert.saturating_sub(*offset).min(skeleton.len());
-              let from = length + frag_offset;
-              let piece = bytes_at(chunk, from, from + frag_length);
+              let from = length.saturating_add(*frag_offset);
+              let piece = bytes_at(chunk, from, from.saturating_add(*frag_length));
+              // the same bytes in fragments over and over: a bomb
+              if skeleton.len() + piece.len() > MAX_SECTION {
+                break;
+              }
               skeleton.splice(at..at, piece.iter().copied());
             }
             let page = self.decode(&skeleton);
@@ -823,16 +849,33 @@ impl Mobi {
     if entries.iter().any(|e| e.fid.is_none()) {
       return Ok(Vec::new());
     }
-    fn item(entries: &[Entry], i: usize, depth: usize) -> TocItem {
+    // the children of each entry, found once (not a scan of all per entry)
+    let mut children: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (j, e) in entries.iter().enumerate() {
+      if let Some(parent) = e.parent {
+        children.entry(parent).or_default().push(j);
+      }
+    }
+    fn item(
+      entries: &[Entry],
+      children: &HashMap<u32, Vec<usize>>,
+      i: usize,
+      depth: usize,
+    ) -> TocItem {
       let e = &entries[i];
       TocItem {
         label: unescape_html(&e.label),
         href: e.fid.unwrap_or_default().to_string(),
         subitems: if e.has_children && depth < 64 {
-          (0..entries.len())
-            .filter(|j| entries[*j].parent == Some(i as u32))
-            .map(|j| item(entries, j, depth + 1))
-            .collect()
+          children
+            .get(&(i as u32))
+            .map(|list| {
+              list
+                .iter()
+                .map(|j| item(entries, children, *j, depth + 1))
+                .collect()
+            })
+            .unwrap_or_default()
         } else {
           Vec::new()
         },
@@ -841,7 +884,7 @@ impl Mobi {
     Ok(
       (0..entries.len())
         .filter(|i| entries[*i].level == Some(0))
-        .map(|i| item(&entries, i, 0))
+        .map(|i| item(&entries, &children, i, 0))
         .collect(),
     )
   }
@@ -1104,6 +1147,29 @@ fn mobi_language(language: u32, region: u32) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn malformed_counts_and_bombs_stay_bounded() {
+    // EXTH claiming 4 billion records in a few bytes
+    let mut exth = b"EXTH".to_vec();
+    exth.extend_from_slice(&20u32.to_be_bytes());
+    exth.extend_from_slice(&u32::MAX.to_be_bytes());
+    exth.extend_from_slice(&[0, 0, 0, 100, 0, 0, 0, 8]);
+    assert!(exth_of(&exth, 65001).is_ok());
+
+    // a HUFF dictionary entry made of itself, over and over
+    let mut huff = Huff {
+      table1: vec![(true, 8, 0); 256],
+      table2: vec![(0, 0); 33],
+      dictionary: vec![(vec![0x00; 64], false)],
+    };
+    let out = huff.decompress(&[0x00; 4096], 0);
+    assert!(out.len() <= MAX_RECORD_TEXT);
+
+    // palmdoc: back references only, to the most text of a record
+    let data = [0x80u8, 0x0f].repeat(1 << 20);
+    assert!(decompress_palmdoc(&data).len() <= MAX_RECORD_TEXT + 10);
+  }
 
   #[test]
   fn decompresses_palmdoc() {
