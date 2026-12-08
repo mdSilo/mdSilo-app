@@ -22,6 +22,24 @@ use super::{
 /// no buffer that long: the synthesizer stuck
 const BUFFER_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The synthesizer, kept alive across threads: made, used and released only
+/// on the main thread; the worker thread only moves it back there.
+struct MainSynth(objc2::rc::Retained<AVSpeechSynthesizer>);
+
+// SAFETY: the inner synthesizer is only touched (cloned, dropped) on the
+// main thread; other threads only move the wrapper, never deref it
+unsafe impl Send for MainSynth {}
+
+type Alive = Arc<Mutex<Option<MainSynth>>>;
+
+/// Lets go of the synthesizer, on the main thread.
+fn release_synth(alive: &Alive) {
+  let synth = alive.lock().ok().and_then(|mut guard| guard.take());
+  if let Some(synth) = synth {
+    DispatchQueue::main().exec_async(move || drop(synth));
+  }
+}
+
 fn all_voices() -> Vec<Voice> {
   // SAFETY: class methods and getters of the voices, from any thread
   unsafe {
@@ -135,8 +153,7 @@ impl Engine for AvSpeech {
     let text = text.to_string();
     let voice = options.voice.clone();
     let lang = options.lang.clone();
-    let alive: Arc<Mutex<Option<objc2::rc::Retained<AVSpeechSynthesizer>>>> =
-      Arc::new(Mutex::new(None));
+    let alive: Alive = Arc::new(Mutex::new(None));
     let alive_main = Arc::clone(&alive);
     // made on the main thread, its run loop delivering the buffers
     DispatchQueue::main().exec_async(move || {
@@ -159,7 +176,7 @@ impl Engine for AvSpeech {
         // the synthesizer alive until the last buffer, then let go (it
         // keeps the block, the block kept it)
         if let Ok(mut guard) = alive_main.lock() {
-          *guard = Some(synth.clone());
+          *guard = Some(MainSynth(synth.clone()));
         }
         let alive_cb = Arc::clone(&alive_main);
         let block = RcBlock::new(move |buffer: NonNull<AVAudioBuffer>| {
@@ -175,12 +192,6 @@ impl Engine for AvSpeech {
     });
     let mut rate = 22050.0;
     let mut samples = Vec::new();
-    let release_synth =
-      |alive: &Arc<Mutex<Option<objc2::rc::Retained<AVSpeechSynthesizer>>>>| {
-        if let Ok(mut guard) = alive.lock() {
-          guard.take();
-        }
-      };
     loop {
       match buffers.recv_timeout(BUFFER_TIMEOUT) {
         Ok(BufferEvent::Samples(r, s)) => {
