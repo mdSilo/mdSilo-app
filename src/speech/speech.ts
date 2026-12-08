@@ -290,7 +290,10 @@ export const useEngines = create<EnginesStore>((set) => ({
       webVoices(),
     ]);
     set({
-      engines: [...native, { ...WEB_ENGINE, available: voices.length > 0 }],
+      engines: [
+        ...(Array.isArray(native) ? native : []),
+        { ...WEB_ENGINE, available: voices.length > 0 },
+      ],
       loaded: true,
     });
   },
