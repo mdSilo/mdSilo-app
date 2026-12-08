@@ -147,14 +147,25 @@ const relayed = new Set<string>();
 export const forgetRelayed = () => relayed.clear();
 
 /**
- * The CORS proxy set up to relay the AI, if any: the user's (Feed settings),
- * or of the site; never the public one of the last resort, a third party the
- * keys are not given to.
+ * The CORS proxy to relay the AI by: only the one the user set in Settings,
+ * never the proxy of the site nor the public one, so the keys only go to a
+ * proxy the user chose. Not an http:// one off this computer: the keys would
+ * go unencrypted.
  */
-async function relayProxy(): Promise<string | undefined> {
-  const { getCorsProxy, PUBLIC_CORS_PROXY } = await import("@/host/web/feed");
-  const proxy = await getCorsProxy().catch(() => "");
-  return proxy && proxy !== PUBLIC_CORS_PROXY ? proxy : undefined;
+async function relayProxy(label: string, blocked: unknown): Promise<string> {
+  const { getUserCorsProxy, isSecureProxy } = await import("@/host/web/feed");
+  const proxy = await getUserCorsProxy().catch(() => "");
+  if (!proxy)
+    throw new Error(
+      `${label} cannot be reached from the browser${blocked ? `: ${String(blocked)}` : ""}. A server on this computer must allow this site (e.g. OLLAMA_ORIGINS for Ollama); for a service that does not answer browsers, set your own CORS proxy in Settings > CORS Proxy (see web/cors-proxy-worker.mjs). Your keys are never sent to the proxy of this site or a public one.`,
+      { cause: blocked },
+    );
+  if (!isSecureProxy(proxy))
+    throw new Error(
+      `${label} is not sent through your CORS proxy: its address is http://, so your API key would travel unencrypted. Use an https:// address (http:// is only fine for localhost).`,
+      { cause: blocked },
+    );
+  return proxy;
 }
 
 /**
@@ -183,12 +194,7 @@ export async function sendFromBrowser(
   }
   let viaRelay = false;
   if (!response) {
-    const proxy = await relayProxy();
-    if (!proxy)
-      throw new Error(
-        `${provider.label} cannot be reached from the browser${blocked ? `: ${String(blocked)}` : ""}. A server on this computer must allow this site (e.g. OLLAMA_ORIGINS for Ollama); for a service that does not answer browsers, set your own CORS proxy in Settings > CORS Proxy (see web/cors-proxy-worker.mjs).`,
-        { cause: blocked },
-      );
+    const proxy = await relayProxy(provider.label, blocked);
     const { proxiedUrl } = await import("@/host/web/feed");
     const headers: Record<string, string> = { "x-mdsilo-method": init.method };
     for (const [name, value] of Object.entries(init.headers))

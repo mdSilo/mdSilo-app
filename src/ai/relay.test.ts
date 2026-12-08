@@ -3,7 +3,7 @@ import { forgetRelayed, sendFromBrowser } from "./transport";
 let proxy = "";
 vi.mock("@/host/web/feed", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/host/web/feed")>()),
-  getCorsProxy: async () => proxy,
+  getUserCorsProxy: async () => proxy,
 }));
 
 const provider = { id: "p", label: "Provider" };
@@ -72,17 +72,33 @@ test("blocked: by the relay of the CORS proxy set up, then from the start", asyn
   });
 });
 
-test("never by the public proxy, nor without one: said what to do", async () => {
+test("only by the user's own proxy, not the site's nor the public one: said what to do", async () => {
   globalThis.fetch = vi.fn(async () => {
     throw new TypeError("Failed to fetch");
   }) as unknown as typeof fetch;
-  const { PUBLIC_CORS_PROXY } = await import("@/host/web/feed");
-  for (proxy of [PUBLIC_CORS_PROXY, ""]) {
-    await expect(
-      sendFromBrowser(provider, "https://api.x.com/v1/a", init),
-    ).rejects.toThrow(/set your own CORS proxy/);
-  }
-  expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+  // no proxy of the user's: the site's and the public one are not asked for
+  proxy = "";
+  await expect(
+    sendFromBrowser(provider, "https://api.x.com/v1/a", init),
+  ).rejects.toThrow(/set your own CORS proxy.*never sent to the proxy of this site/);
+  expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+});
+
+test("not by an http:// proxy off localhost: the key would go unencrypted", async () => {
+  globalThis.fetch = vi.fn(async (url: string) => {
+    if (url.startsWith("https://api.x.com"))
+      throw new TypeError("Failed to fetch");
+    return new Response("relayed");
+  }) as unknown as typeof fetch;
+  proxy = "http://192.168.1.5:8787/?url={url}";
+  await expect(
+    sendFromBrowser(provider, "https://api.x.com/v1/a", init),
+  ).rejects.toThrow(/http:\/\/.*unencrypted/);
+  expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  // on this computer: fine
+  proxy = "http://localhost:8787/?url={url}";
+  const r = await sendFromBrowser(provider, "https://api.x.com/v1/a", init);
+  expect(await r.text()).toBe("relayed");
 });
 
 test("an error of the provider: its status and text", async () => {

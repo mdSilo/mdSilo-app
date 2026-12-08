@@ -3,7 +3,10 @@ name: Deploy Web to GitHub Pages
 # Build the web version (vite.web.config.ts) and deploy it to GitHub Pages.
 # Setup: repo Settings > Pages > Build and deployment > Source: GitHub Actions.
 #
-# Optional, CORS proxy to fetch RSS feeds (otherwise a public proxy is used):
+# Optional, CORS proxy to fetch RSS feeds (otherwise a public proxy is used).
+# It is shared by all the users of the site, so it is deployed for feeds only
+# (RELAY:off): it never takes an API key. For AI services that block browsers,
+# each user sets a proxy of their own in Settings > CORS Proxy.
 #   - secrets CLOUDFLARE_API_TOKEN (Workers edit permission) and CLOUDFLARE_ACCOUNT_ID:
 #     deploy web/cors-proxy-worker.mjs to Cloudflare Workers and use it, or
 #   - variable MDSILO_WEB_CORS_PROXY: an existing proxy, e.g. https://proxy.example.com/?url={url}
@@ -55,7 +58,7 @@ jobs:
           origin="${SITE_ORIGIN:-https://${GITHUB_REPOSITORY_OWNER,,}.github.io}"
           out=$(npx --yes wrangler@3 deploy web/cors-proxy-worker.mjs \
             --name "$WORKER_NAME" --compatibility-date 2024-09-01 \
-            --var "ALLOW_ORIGIN:$origin" 2>&1) || { echo "$out"; exit 1; }
+            --var "ALLOW_ORIGIN:$origin" --var "RELAY:off" 2>&1) || { echo "$out"; exit 1; }
           echo "$out"
           url=$(echo "$out" | grep -o 'https://[^ ]*workers\.dev' | head -1)
           if [ -z "$url" ]; then

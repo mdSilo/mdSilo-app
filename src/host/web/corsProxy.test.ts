@@ -326,4 +326,48 @@ describe("cors proxy: the relay of the AI", () => {
     await new Promise<void>((r) => server.close(() => r()));
     expect(res).toEqual({ status: 200, body: "got hello" });
   });
+
+  it("RELAY=off: feeds only, no request with a key sent on", async () => {
+    const { default: worker } =
+      await import("../../../web/cors-proxy-worker.mjs");
+    globalThis.fetch = vi.fn(
+      async () => new Response("{}"),
+    ) as unknown as typeof fetch;
+    const target = encodeURIComponent("https://api.openai.com/v1/models");
+    const resp = await worker.fetch(
+      new Request(`https://w.dev/?url=${target}`, {
+        method: "POST",
+        headers: { authorization: "Bearer k" },
+        body: "{}",
+      }),
+      { RELAY: "off" },
+    );
+    expect(resp.status).toBe(403);
+    expect(resp.headers.get("access-control-allow-origin")).toBe("*");
+    expect(await resp.text()).toMatch(/feeds only/);
+
+    const server = http.createServer(
+      createCorsProxyHandler({
+        relay: false,
+        resolve: async () => ["93.184.216.34"],
+      }),
+    );
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = http.request(
+        `${base}/?url=${target}`,
+        { method: "POST", headers: { "x-api-key": "k" } },
+        (r) => {
+          r.resume();
+          r.on("end", () => resolve(r.statusCode ?? 0));
+        },
+      );
+      req.on("error", reject);
+      req.end("hello");
+    });
+    await new Promise<void>((r) => server.close(() => r()));
+    expect(status).toBe(403);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
 });

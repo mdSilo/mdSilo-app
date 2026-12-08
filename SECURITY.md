@@ -19,10 +19,10 @@ mdSilo is a local-first application built with React and Tauri (plus a browser-o
 
 ### 1. Local Credentials & Secrets
 - **Desktop**: API keys and tokens (`ai-config.json`, `sync-credentials.json`, `tts-config.json`) are stored in `<app_data_dir>/secrets/` with owner-only permissions (`0600` on Unix) and are **never** written into the workspace folder or synced via Git.
-- **Web**: Browser builds store AI keys in IndexedDB on the device. Never use untrusted shared browsers for sensitive keys, and avoid third-party public CORS proxies for AI requests (mdSilo enforces that AI relay requests never fall back to the public CORS proxy).
+- **Web**: Browser builds store AI keys in IndexedDB on the device. Never use untrusted shared browsers for sensitive keys, and avoid third-party public CORS proxies for AI requests (mdSilo relays AI requests only through the proxy the user set in Settings > CORS Proxy, never through the site's own proxy or the public one, and refuses an `http://` proxy other than localhost).
 
 ### 2. Network Requests, CORS Proxy & AI Web Fetch
-- **CORS proxy (`web/cors-proxy-core.mjs`)**: Only permits `http:`/`https:` requests to globally routable public IP addresses (blocking loopback, RFC1918, link-local, CGNAT, and IPv6 ULA/mapped private ranges), enforces response size limits, serves responses with `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`, and restricts AI relay `POST` requests to an explicit host allowlist (`RELAY_HOSTS`).
+- **CORS proxy (`web/cors-proxy-core.mjs`)**: Only permits `http:`/`https:` requests to globally routable public IP addresses (blocking loopback, RFC1918, link-local, CGNAT, and IPv6 ULA/mapped private ranges), enforces response size limits, serves responses with `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`, and restricts AI relay `POST` requests to an explicit host allowlist (`RELAY_HOSTS`). `RELAY=off` disables the relay entirely (feeds only, no API key accepted); the Worker deployed by `.github/workflows/deploy-web.yml` runs so.
 - **AI `fetch_page` tool**: Restricted to public `http:`/`https:` URLs (DNS resolution and redirect hops are verified on desktop) and requires explicit user confirmation before each fetch.
 
 ### 3. Untrusted Content (Books, Feeds, Markdown, Diagrams)

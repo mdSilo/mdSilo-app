@@ -13,6 +13,11 @@
  * `x-mdsilo-method` header (POST by default, GET), the answer streamed back.
  * Only to the hosts of DEFAULT_RELAY_HOSTS and those added (`RELAY_HOSTS`,
  * comma separated): not an open relay of keys.
+ *
+ * `RELAY=off` turns the relay off: a proxy for feeds only, that never takes
+ * an API key (the proxy a site deploys for all its users, see
+ * .github/workflows/deploy-web.yml). The app never relays the AI by the proxy
+ * of the site anyway, only by one the user set (src/ai/transport.ts).
  */
 
 export const MAX_BYTES = 10 * 1024 * 1024;
@@ -298,6 +303,20 @@ export async function handleProxy(req, options = {}) {
   }
 }
 
+/** If the relay is turned off by the `RELAY` setting (off, false, 0, no). */
+export function relayDisabled(value = '') {
+  return ['off', 'false', '0', 'no'].includes(String(value).trim().toLowerCase());
+}
+
+/** The answer of a proxy with the relay off: nothing sent on, keys included. */
+export function relayOffResponse(allowOrigin) {
+  return {
+    status: 403,
+    headers: { ...corsHeaders(allowOrigin), ...PROXY_SECURITY_HEADERS },
+    body: 'This proxy is for feeds only: it does not relay AI requests or API keys',
+  };
+}
+
 /** The hosts to relay to: the default ones and those added, comma separated. */
 export function relayHostsOf(added = '') {
   return [
@@ -317,10 +336,11 @@ export const RELAY_TIMEOUT_MS = 300_000;
 /**
  * Relay a request to an AI provider, its answer streamed back.
  * @param {{ url: string, headers: Headers | Record<string, string | string[] | undefined>, body: BodyInit | null }} req
- * @param {{ allowOrigin?: string, relayHosts?: string[], resolve?: (host: string) => Promise<string[]>, signal?: AbortSignal, fetch?: typeof fetch }} options
+ * @param {{ allowOrigin?: string, relay?: boolean, relayHosts?: string[], resolve?: (host: string) => Promise<string[]>, signal?: AbortSignal, fetch?: typeof fetch }} options
  * @returns {Promise<{ status: number, headers: Record<string, string>, body: ReadableStream | string | null }>}
  */
 export async function handleRelay(req, options = {}) {
+  if (options.relay === false) return relayOffResponse(options.allowOrigin);
   const headers = { ...corsHeaders(options.allowOrigin), ...PROXY_SECURITY_HEADERS };
   const target = new URL(req.url, 'http://localhost').searchParams.get('url');
   if (!target) return { status: 400, headers, body: 'Missing url' };

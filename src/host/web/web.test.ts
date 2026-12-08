@@ -840,3 +840,23 @@ describe("web dialogs", () => {
     expect(await picked).toBe("/mdSilo/Fresh");
   });
 });
+
+describe("isSecureProxy: keys sent to it encrypted", () => {
+  it("https, or http on this computer only", async () => {
+    const { isSecureProxy } = await import("./feed");
+    for (const p of [
+      "https://p.workers.dev/?url={url}",
+      "http://localhost:8787/?url={url}",
+      "http://127.0.0.1:8787/",
+      "http://[::1]:8787/",
+    ])
+      expect(isSecureProxy(p)).toBe(true);
+    for (const p of [
+      "http://192.168.1.5:8787/?url={url}",
+      "http://proxy.example.com/",
+      "ftp://x/",
+      "http://localhost.evil.com/",
+    ])
+      expect(isSecureProxy(p)).toBe(false);
+  });
+});

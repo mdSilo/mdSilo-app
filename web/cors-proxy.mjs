@@ -4,6 +4,7 @@
  *
  *   node web/cors-proxy.mjs                 # listen on 0.0.0.0:8787
  *   PORT=9000 ALLOW_ORIGIN=https://my.site node web/cors-proxy.mjs
+ *   RELAY=off node web/cors-proxy.mjs      # feeds only, never takes an API key
  *
  * Then set the proxy in mdSilo Settings to `http://host:8787/?url={url}`.
  * It is also mounted on the vite dev / preview servers at `/__cors_proxy__`.
@@ -11,7 +12,8 @@
  *
  * Only GET http(s) requests to public addresses are proxied; POST requests
  * of the AI of the web version are relayed to the AI hosts it knows (and
- * those of RELAY_HOSTS=host1,host2), see handleRelay in cors-proxy-core.mjs.
+ * those of RELAY_HOSTS=host1,host2), see handleRelay in cors-proxy-core.mjs;
+ * RELAY=off for feeds only, no API key taken.
  */
 import http from 'node:http';
 import https from 'node:https';
@@ -20,7 +22,7 @@ import { lookup as dnsLookup } from 'node:dns';
 import zlib from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 import { Readable } from 'node:stream';
-import { corsHeaders, handleProxy, handleRelay, isPrivateIp, MAX_RELAY_BYTES, relayHostsOf } from './cors-proxy-core.mjs';
+import { corsHeaders, handleProxy, handleRelay, isPrivateIp, MAX_RELAY_BYTES, relayDisabled, relayHostsOf, relayOffResponse } from './cors-proxy-core.mjs';
 
 export { isPrivateIp };
 
@@ -92,7 +94,7 @@ export function pinnedFetch(input, init = {}) {
 
 /**
  * Connect/Express style middleware: `GET <mount>?url=<encoded url>`
- * @param {{ allowOrigin?: string, relayHosts?: string, resolve?: (host: string) => Promise<string[]>, fetch?: typeof fetch }} options
+ * @param {{ allowOrigin?: string, relay?: boolean, relayHosts?: string, resolve?: (host: string) => Promise<string[]>, fetch?: typeof fetch }} options
  */
 export function createCorsProxyHandler(options = {}) {
   // the addresses of a host, checked not private; given for tests
@@ -106,7 +108,10 @@ export function createCorsProxyHandler(options = {}) {
     res.on('close', onClose);
     try {
       let result;
-      if (req.method === 'POST') {
+      if (req.method === 'POST' && options.relay === false) {
+        req.resume();
+        result = relayOffResponse(options.allowOrigin);
+      } else if (req.method === 'POST') {
         // the AI of the web version: the body read (a file at most), relayed
         const chunks = [];
         let size = 0;
@@ -172,6 +177,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const host = process.env.HOST || '0.0.0.0';
   const handler = createCorsProxyHandler({
     allowOrigin: process.env.ALLOW_ORIGIN,
+    relay: !relayDisabled(process.env.RELAY),
     relayHosts: process.env.RELAY_HOSTS,
   });
   http.createServer(handler).listen(port, host, () => {

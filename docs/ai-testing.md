@@ -44,7 +44,7 @@ You don't need all of these. A minimum useful set is **Ollama** (free, local) pl
 Needed on web for services that refuse browsers, and for some feeds.
 
 - [ ] `pnpm start:web` already has one built in. For a static build, run `node web/cors-proxy.mjs`, or deploy the Worker: `npx wrangler deploy web/cors-proxy-worker.mjs --name mdsilo-cors-proxy --compatibility-date 2024-09-01 --var ALLOW_ORIGIN:<site address>`. For an AI host it doesn't know yet, add `--var RELAY_HOSTS:host1,host2`.
-- [ ] Settings > **CORS Proxy**: with the field empty, it says whether this site has a proxy of its own (the built-in one of `pnpm start:web`, or one set at build time) and that it's in use; or that there's none. To use yours, set `http://host:8787/?url={url}` (or the Worker's address with `?url={url}`): it then says "In use: your proxy".
+- [ ] Settings > **CORS Proxy**: with the field empty, it says whether this site has a proxy of its own (the built-in one of `pnpm start:web`, or one set at build time) and that it's in use; or that there's none. The site's proxy is for feeds only: the AI is relayed only by one you set here. To use yours, set `http://localhost:8787/?url={url}` (or the Worker's `https://` address with `?url={url}`): it then says "In use: your proxy". An `http://` address other than localhost shows a warning and the AI refuses it.
 
 ---
 

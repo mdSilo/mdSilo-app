@@ -354,6 +354,38 @@ export async function getCorsProxy(): Promise<string> {
 }
 
 /**
+ * The proxy the user set in Settings, '' if none (empty or `none`). The only
+ * one the AI is relayed by: the keys are never sent to the proxy of the site
+ * (built in, or set at build time) nor to the public one.
+ */
+export async function getUserCorsProxy(): Promise<string> {
+  const value = await get<unknown>(KV, CORS_PROXY_KEY).catch(() => undefined);
+  const proxy = typeof value === "string" ? value.trim() : "";
+  return proxy.toLowerCase() === "none" ? "" : proxy;
+}
+
+const LOOPBACK = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;
+
+/**
+ * If keys sent to the proxy are encrypted on the way: an https:// proxy, or
+ * an http:// one on this computer (localhost). A relative one (same site)
+ * as the page is served.
+ */
+export function isSecureProxy(proxy: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(
+      proxy.split("{url}").join(""),
+      globalThis.location?.href ?? "http://localhost/",
+    );
+  } catch {
+    return false;
+  }
+  if (url.protocol === "https:") return true;
+  return url.protocol === "http:" && LOOPBACK.test(url.hostname);
+}
+
+/**
  * Build proxied url: `{url}` in the template is replaced with the encoded url,
  * otherwise the url is appended, e.g. `https://proxy.example.com/`
  */

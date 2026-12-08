@@ -6,6 +6,8 @@ let siteProxy = "/__cors_proxy__?url={url}";
 vi.mock("@/host/web/feed", () => ({
   PUBLIC_CORS_PROXY: "https://api.allorigins.win/raw?url={url}",
   defaultCorsProxy: async () => siteProxy,
+  isSecureProxy: (p: string) =>
+    p.startsWith("https://") || p.startsWith("http://localhost"),
 }));
 
 describe("CorsProxySetting", () => {
@@ -33,14 +35,33 @@ describe("CorsProxySetting", () => {
     );
   });
 
-  it("empty: the proxy this site has, in use", async () => {
+  it("empty: the proxy this site has, for feeds only", async () => {
     siteProxy = "https://site-proxy.workers.dev/?url={url}";
     render(<CorsProxySetting />);
     await waitFor(() =>
       expect(screen.getByTestId("cors-proxy-status").textContent).toContain(
-        "This site has a proxy already, in use for feeds and AI: https://site-proxy.workers.dev/?url={url}",
+        "Feeds use this site's proxy: https://site-proxy.workers.dev/?url={url}. It never receives your AI keys.",
       ),
     );
+  });
+
+  it("warns of an http:// proxy off localhost", async () => {
+    localStorage.setItem(
+      "cors_proxy",
+      JSON.stringify("http://192.168.1.5:8787/?url={url}"),
+    );
+    render(<CorsProxySetting />);
+    await waitFor(() =>
+      expect(screen.getByTestId("cors-proxy-insecure").textContent).toMatch(
+        /unencrypted/,
+      ),
+    );
+    await userEvent.clear(screen.getByLabelText("CORS Proxy"));
+    await userEvent.type(
+      screen.getByLabelText("CORS Proxy"),
+      "http://localhost:8787/{enter}",
+    );
+    expect(screen.queryByTestId("cors-proxy-insecure")).toBeNull();
   });
 
   it("empty, and the site has none: the public one for feeds only", async () => {
@@ -48,7 +69,7 @@ describe("CorsProxySetting", () => {
     render(<CorsProxySetting />);
     await waitFor(() =>
       expect(screen.getByTestId("cors-proxy-status").textContent).toMatch(
-        /no proxy of its own.*the AI never uses it/,
+        /no proxy of its own.*AI keys are never sent to it/,
       ),
     );
   });
