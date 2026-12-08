@@ -4,11 +4,13 @@
 
 Unreleased
 
-- Security: a full audit fixed: secrets kept apart, the asset protocol limited to media of the workspaces opened, links and attachments opened only when safe, books, diagrams, mind maps and published sites cleaned of scripts, the CORS proxy and feeds kept off private addresses, trusted plugins asked for again when they change
+- Security: secrets kept apart, the asset protocol limited to media of the workspaces opened, links and attachments opened only when safe, books, diagrams, mind maps and published sites cleaned of scripts, the CORS proxy and feeds kept off private addresses, trusted plugins asked for again when they change 
+- Security(web): send AI keys only through the user's own CORS proxy
 - Fix: MOBI/AZW books that are broken or too big no longer hang or fill memory
 - Fix: the translations of a book, the settings and Obsidian plugins no longer lose what was written last
 - Fix: an issue closed or reopened moves on all its boards; folding a heading no longer marks a note changed; a drawing renamed keeps its window
-- Fix: the word lens, the search of a book, the plugins' marks and the reader's popups in a zoomed page
+- Fix: the word lens, the search of a book, the plugins' marks and the reader's popups in a zoomed page 
+- Fix: back to the note beside once its drawing closes
 
 ## app-v0.8.2
 
