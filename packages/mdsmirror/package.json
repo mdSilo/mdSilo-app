@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@juggle/resize-observer": "^3.4.0",
-    "abcjs": "6.7.2",
+    "abcjs": "6.7.3",
     "copy-to-clipboard": "^4.0.2",
     "echarts": "6.1.0",
     "katex": "^0.19.1",
