@@ -140,8 +140,10 @@ impl<T: Read + Write> Stream for T {}
 
 fn tls(tcp: TcpStream) -> Result<Box<dyn Stream>> {
   use rustls_platform_verifier::BuilderVerifierExt;
-  // the provider named: two are built in the app, none is the default
-  let provider = Arc::new(rustls::crypto::ring::default_provider());
+  // the provider named: two are built in the app, none is the default;
+  // aws-lc-rs, as reqwest, with post-quantum key exchange (ring's is
+  // deprecated for lacking it)
+  let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
   let config = rustls::ClientConfig::builder_with_provider(provider)
     .with_safe_default_protocol_versions()
     .map_err(|e| e.to_string())?

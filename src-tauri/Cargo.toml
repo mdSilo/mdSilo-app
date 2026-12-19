@@ -57,7 +57,7 @@ ignore = "0.4.35"
 # the free voices of Microsoft Edge, over a WebSocket, see tts/edge.rs; TLS by
 # rustls and the verifier of the system, as reqwest
 tungstenite = { version = "0.28.0", default-features = false, features = ["handshake"] }
-rustls = { version = "0.23.45", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-platform-verifier = "0.7.0"
 sha2 = "0.10.9"
 ## rss reader
