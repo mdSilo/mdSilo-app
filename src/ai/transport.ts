@@ -129,17 +129,6 @@ async function webFetch(
   });
 }
 
-/** the headers the relay of the CORS proxy sends on (web/cors-proxy-core.mjs) */
-const RELAY_HEADERS = new Set([
-  "authorization",
-  "x-api-key",
-  "anthropic-version",
-  "anthropic-beta",
-  "x-subscription-token",
-  "content-type",
-  "accept",
-]);
-
 // the providers the browser could not reach: by the relay from then on
 const relayed = new Set<string>();
 
@@ -147,17 +136,16 @@ const relayed = new Set<string>();
 export const forgetRelayed = () => relayed.clear();
 
 /**
- * The CORS proxy to relay the AI by: only the one the user set in Settings,
- * never the proxy of the site nor the public one, so the keys only go to a
- * proxy the user chose. Not an http:// one off this computer: the keys would
- * go unencrypted.
+ * The CORS proxy to relay the AI by: the one the user set in Settings (the
+ * app has none of its own). Not an http:// one off this computer: the keys
+ * would go unencrypted.
  */
 async function relayProxy(label: string, blocked: unknown): Promise<string> {
-  const { getUserCorsProxy, isSecureProxy } = await import("@/host/web/feed");
-  const proxy = await getUserCorsProxy().catch(() => "");
+  const { getCorsProxy, isSecureProxy } = await import("@/host/web/feed");
+  const proxy = await getCorsProxy().catch(() => "");
   if (!proxy)
     throw new Error(
-      `${label} cannot be reached from the browser${blocked ? `: ${String(blocked)}` : ""}. A server on this computer must allow this site (e.g. OLLAMA_ORIGINS for Ollama); for a service that does not answer browsers, set your own CORS proxy in Settings > CORS Proxy (see web/cors-proxy-worker.mjs). Your keys are never sent to the proxy of this site or a public one.`,
+      `${label} cannot be reached from the browser${blocked ? `: ${String(blocked)}` : ""}. A server on this computer must allow this site (e.g. OLLAMA_ORIGINS for Ollama); for a service that does not answer browsers, set a CORS proxy you trust in Settings > CORS Proxy: your keys pass through it.`,
       { cause: blocked },
     );
   if (!isSecureProxy(proxy))
@@ -170,7 +158,8 @@ async function relayProxy(label: string, blocked: unknown): Promise<string> {
 
 /**
  * A request of the browser to a provider: directly, else (a provider that
- * does not answer browsers) by the relay of the CORS proxy set up.
+ * does not answer browsers) through the CORS proxy the user set: the same
+ * request, sent to the proxied url.
  */
 export async function sendFromBrowser(
   provider: { id: string; label: string },
@@ -196,16 +185,8 @@ export async function sendFromBrowser(
   if (!response) {
     const proxy = await relayProxy(provider.label, blocked);
     const { proxiedUrl } = await import("@/host/web/feed");
-    const headers: Record<string, string> = { "x-mdsilo-method": init.method };
-    for (const [name, value] of Object.entries(init.headers))
-      if (RELAY_HEADERS.has(name.toLowerCase())) headers[name] = value;
     try {
-      response = await fetch(proxiedUrl(proxy, url), {
-        method: "POST",
-        headers,
-        body: init.method === "GET" ? undefined : init.body,
-        signal: init.signal,
-      });
+      response = await fetch(proxiedUrl(proxy, url), init);
     } catch (e) {
       if ((e as Error)?.name === "AbortError") throw e;
       throw new Error(

@@ -266,8 +266,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   if (!BUILD || event.request.method !== 'GET') return;
-  // in the scope only, and never the CORS proxy (feeds are always fetched)
+  // in the scope only
   if (!url.href.startsWith(self.registration.scope)) return;
-  if (url.pathname.includes('/__cors_proxy__')) return;
   event.respondWith(fromCache(event.request));
 });

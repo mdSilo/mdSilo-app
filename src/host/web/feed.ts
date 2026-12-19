@@ -1,8 +1,8 @@
 /**
  * RSS / Atom / JSON feed on web, stored in IndexedDB.
  * Port of src-tauri/src/feed.rs and db.rs.
- * NOTE: fetching a feed from browser is subject to CORS, a CORS proxy is used
- * as fallback, see getCorsProxy.
+ * NOTE: fetching a feed from browser is subject to CORS, the CORS proxy the
+ * user set, if any, is used as fallback, see getCorsProxy.
  */
 import {
   ARTICLES,
@@ -297,70 +297,13 @@ function parseOpds(
 export const CORS_PROXY_KEY = "cors_proxy";
 
 /**
- * Public CORS proxy as the last resort, when no proxy is configured and the
- * site is on static hosting. Feed urls are sent to this third party, set a
- * proxy (e.g. web/cors-proxy-worker.mjs) or `none` in Settings to avoid it.
+ * The CORS proxy the user set in Settings, '' if none. The app has no proxy
+ * of its own: without one, feeds and AI are fetched directly only.
  */
-export const PUBLIC_CORS_PROXY = "https://api.allorigins.win/raw?url={url}";
-
-/** header set by web/cors-proxy-core.mjs, to tell the proxy from a static file server */
-const PROXY_HEADER = "X-Mdsilo-Cors-Proxy";
-
-function builtinProxyPath(): string {
-  const base =
-    (import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ??
-    "/";
-  return `${base.endsWith("/") ? base : `${base}/`}__cors_proxy__`;
-}
-
-let builtinProxy: Promise<boolean> | null = null;
-
-/** if the site is served with the built-in proxy: vite dev/preview server */
-function hasBuiltinProxy(): Promise<boolean> {
-  if (!builtinProxy) {
-    builtinProxy = fetch(builtinProxyPath())
-      .then((resp) => resp.headers.get(PROXY_HEADER) === "1")
-      .catch(() => false);
-  }
-  return builtinProxy;
-}
-
-/** for test */
-export function resetBuiltinProxy() {
-  builtinProxy = null;
-}
-
-/**
- * The default CORS proxy, in order:
- * build env MDSILO_WEB_CORS_PROXY, the built-in proxy of vite dev/preview
- * server (web/cors-proxy.mjs), the public proxy on static hosting.
- */
-export async function defaultCorsProxy(): Promise<string> {
-  const fromEnv =
-    typeof __MDSILO_CORS_PROXY__ === "string"
-      ? __MDSILO_CORS_PROXY__.trim()
-      : "";
-  if (fromEnv) return fromEnv;
-  if (await hasBuiltinProxy()) return `${builtinProxyPath()}?url={url}`;
-  return PUBLIC_CORS_PROXY;
-}
-
-/** the CORS proxy in use: setting in Settings, `none` to disable, or the default */
 export async function getCorsProxy(): Promise<string> {
   const value = await get<unknown>(KV, CORS_PROXY_KEY).catch(() => undefined);
   const proxy = typeof value === "string" ? value.trim() : "";
-  if (proxy.toLowerCase() === "none") return "";
-  return proxy || defaultCorsProxy();
-}
-
-/**
- * The proxy the user set in Settings, '' if none (empty or `none`). The only
- * one the AI is relayed by: the keys are never sent to the proxy of the site
- * (built in, or set at build time) nor to the public one.
- */
-export async function getUserCorsProxy(): Promise<string> {
-  const value = await get<unknown>(KV, CORS_PROXY_KEY).catch(() => undefined);
-  const proxy = typeof value === "string" ? value.trim() : "";
+  // `none` was the way to turn off the default proxy, which is gone
   return proxy.toLowerCase() === "none" ? "" : proxy;
 }
 
@@ -496,9 +439,7 @@ export async function fetchUrl(
     throw new Error(`Private or local addresses cannot be fetched: ${url}`);
   const direct = await fetchBytes(url);
   if (direct) return direct;
-  const rawProxy = await getCorsProxy();
-  const proxy =
-    rawProxy === PUBLIC_CORS_PROXY && (publicOnly || !isPublic) ? "" : rawProxy;
+  const proxy = await getCorsProxy();
   const proxied = proxy ? await fetchBytes(proxiedUrl(proxy, url)) : null;
   if (proxied) return proxied;
   throw new Error(

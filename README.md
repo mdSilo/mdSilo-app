@@ -176,21 +176,9 @@ How it works: `vite.web.config.mts` replaces the Tauri APIs (`@tauri-apps/api/*`
 
 Backup: clearing the site data of the browser deletes the notes, so back up regularly via the **File Menu** (the folder icon of the side menu) > **Backup**, which downloads all files as a zip (made of the stored files themselves, so large books are not copied into memory), and restore it via **File Menu > Restore Backup**. **Settings > Storage** shows the space used, whether the browser keeps the data when short of space (and asks it to), the last backup, backs up to a folder of the device where the browser can write one (Chromium), and clears all data. A full storage is reported with the space used; the app reminds you to back up after 14 days of changes without one. The search index is saved in IndexedDB too: on the next open only the notes changed since are indexed again.
 
-RSS feeds: browsers block most feeds by CORS, so a feed is fetched directly first, then via a CORS proxy. The proxy in use, in order:
+CORS proxy: browsers block most feeds, and some AI services, by CORS. The app tries them directly; mdSilo provides **no proxy of its own** (none built in, none at build time, no public fallback). If needed, set one you trust in Settings > **CORS Proxy**, e.g. `https://proxy.example.com/?url={url}` (`{url}` is replaced by the encoded address, otherwise the address is appended). It is used for feeds and for AI services that do not answer browsers: the request is sent as is to the proxied address, so your API keys pass through it; an `http://` proxy other than `localhost` is refused for AI (the keys would travel unencrypted).
 
-1. Settings > **CORS Proxy** (its dialog says which proxy is in use, and whether the site has one of its own), e.g. `https://proxy.example.com/?url={url}` (`{url}` is replaced by the encoded feed url, otherwise the url is appended); `none` to disable
-2. build time default: `MDSILO_WEB_CORS_PROXY=https://proxy.example.com/?url={url} pnpm build:web`
-3. the built-in proxy `/__cors_proxy__` of `pnpm start:web` / `pnpm preview:web`, if detected
-4. a public proxy ([allorigins](https://allorigins.win)) on static hosting, which can see the feed urls
-
-AI on the web: a provider that does not answer browsers is reached through the same proxy, as a relay: `POST <proxy>?url=<target>`, only the API headers (key, version, content type) sent on, the answer streamed back, and only to the AI and search hosts it knows (Anthropic, OpenAI, OpenRouter, Groq, DeepSeek, Mistral, Together, Brave, Tavily) plus `RELAY_HOSTS`. Your keys pass through it, so the AI uses **only the proxy you set yourself in 1**, never the site's proxy (2–3) nor the public one (4), and not an `http://` one other than `localhost` (the keys would travel unencrypted).
-
-To run your own proxy (same API: GET to public http(s) addresses, and the AI relay):
-
-- Node: `node web/cors-proxy.mjs` (no dependencies; env `PORT`, default 8787, `HOST`, `ALLOW_ORIGIN`, `RELAY_HOSTS=host1,host2` for more AI hosts, `RELAY=off` for feeds only). Serve it over https (e.g. behind a reverse proxy) unless it runs on the same computer as the browser.
-- Cloudflare Workers, for static hosting w/o a server (free tier is enough): `npx wrangler deploy web/cors-proxy-worker.mjs --name mdsilo-cors-proxy --compatibility-date 2024-09-01 --var ALLOW_ORIGIN:https://<your site origin>` (add `--var RELAY_HOSTS:host1,host2` for more AI hosts, `--var RELAY:off` for feeds only)
-
-Deploy to GitHub Pages: `.github/workflows/deploy-web.yml` builds and deploys on push to `main` (or run it manually). Enable it in repo Settings > Pages > Source: **GitHub Actions**. With repo secrets `CLOUDFLARE_API_TOKEN` (Workers edit permission) and `CLOUDFLARE_ACCOUNT_ID`, it also deploys the Cloudflare Worker proxy, for feeds only (`RELAY:off`: shared by all the users of the site, it never takes an API key), and builds it in as the default; or set repo variable `MDSILO_WEB_CORS_PROXY` to use an existing proxy. Other variables: `MDSILO_WEB_BASE` (default `/<repo name>/`, use `/` for a custom domain), `MDSILO_WEB_ORIGIN` (origin allowed by the proxy, default `https://<owner>.github.io`), `MDSILO_CORS_WORKER_NAME`.
+Deploy to GitHub Pages: `.github/workflows/deploy-web.yml` builds and deploys on push to `main` (or run it manually). Enable it in repo Settings > Pages > Source: **GitHub Actions**. Repo variable `MDSILO_WEB_BASE`: default `/<repo name>/`, use `/` for a custom domain.
 
 ## Tech Stack
 

@@ -7,21 +7,16 @@ import { tr, useT } from "@/i18n";
 /** storage key, read by the web feed fetcher: src/host/web/feed.ts */
 export const CORS_PROXY_KEY = "cors_proxy";
 
-/** The proxy this site has of its own (built in, or set at build time), or the public one. */
-type SiteProxy = { proxy: string; isPublic: boolean };
-
 /**
- * The CORS proxy of the web version, for feeds (browsers block most of them
- * without one) and for the AI (the services that do not answer browsers,
- * relayed; see web/cors-proxy-core.mjs). Says which proxy is in use: the
- * user's, the one this site has, or the public one. The AI only by the
- * user's, and not an http:// one off localhost (src/ai/transport.ts).
+ * The CORS proxy of the web version, set by the user: for feeds (browsers
+ * block most of them without one) and for the AI services that do not answer
+ * browsers (src/ai/transport.ts, not by an http:// one off localhost). The
+ * app has no proxy of its own: empty, everything is fetched directly only.
  */
 export function CorsProxySetting() {
   const t = useT();
   const [proxy, setProxy] = useState("");
   const [saved, setSaved] = useState("");
-  const [site, setSite] = useState<SiteProxy | null>(null);
   const [isSecure, setIsSecure] = useState<((p: string) => boolean) | null>(
     null,
   );
@@ -37,11 +32,8 @@ export function CorsProxySetting() {
       })
       .catch(() => undefined);
     import("@/host/web/feed")
-      .then(async (m) => {
-        const proxy = await m.defaultCorsProxy();
-        if (!active) return;
-        setSite({ proxy, isPublic: proxy === m.PUBLIC_CORS_PROXY });
-        setIsSecure(() => m.isSecureProxy);
+      .then((m) => {
+        if (active) setIsSecure(() => m.isSecureProxy);
       })
       .catch(() => undefined);
     return () => {
@@ -57,14 +49,14 @@ export function CorsProxySetting() {
   };
 
   const mine = saved.trim();
-  const isNone = mine.toLowerCase() === "none";
-  const insecure = Boolean(mine) && !isNone && isSecure !== null && !isSecure(mine);
+  const inUse = Boolean(mine) && mine.toLowerCase() !== "none";
+  const insecure = inUse && isSecure !== null && !isSecure(mine);
   return (
     <div className="flex flex-col gap-2 text-sm">
       <p className="text-base-content/80">
         {tr(
-          "Used when a feed, or an AI service, can not be reached directly from the browser. {url} is replaced by the address, or the address is appended. {none} for no proxy. Empty: the proxy of this site, for feeds only.",
-          { url: <code>{"{url}"}</code>, none: <code>none</code> },
+          "Used when a feed, or an AI service, can not be reached directly from the browser. {url} is replaced by the address, or the address is appended. mdSilo has no proxy of its own: leave it empty to connect directly only.",
+          { url: <code>{"{url}"}</code> },
         )}
       </p>
       <input
@@ -83,20 +75,9 @@ export function CorsProxySetting() {
         className="p-2 rounded bg-base-100 text-base-content/80"
         data-testid="cors-proxy-status"
       >
-        {isNone
-          ? t("No proxy: feeds and AI connect directly only.")
-          : mine
-            ? t("In use: your proxy, for feeds and AI.")
-            : !site
-              ? null
-              : site.isPublic
-                ? t(
-                    "This site has no proxy of its own, so feeds use a public proxy (api.allorigins.win), which can see the feed addresses. Your AI keys are never sent to it. For AI services that block browsers, set your own proxy above.",
-                  )
-                : tr(
-                    "Feeds use this site's proxy: {proxy}. It never receives your AI keys. For AI services that block browsers, set your own proxy above.",
-                    { proxy: <code className="break-all">{site.proxy}</code> },
-                  )}
+        {inUse
+          ? t("In use: your proxy, for feeds and AI.")
+          : t("No proxy: feeds and AI connect directly only.")}
       </p>
       {insecure && (
         <p
@@ -110,12 +91,8 @@ export function CorsProxySetting() {
         </p>
       )}
       <p className="text-xs text-base-content/70">
-        {tr(
-          "Your AI keys only go through a proxy you set here yourself, never through this site's proxy or a public one. Use one you trust, ideally your own: {worker} (free on Cloudflare Workers) or {node} (any server with Node.js).",
-          {
-            worker: <code>web/cors-proxy-worker.mjs</code>,
-            node: <code>web/cors-proxy.mjs</code>,
-          },
+        {t(
+          "The proxy sees the addresses it fetches, and your AI keys when an AI service goes through it. Use one you trust, ideally your own.",
         )}
       </p>
     </div>

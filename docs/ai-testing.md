@@ -41,10 +41,9 @@ You don't need all of these. A minimum useful set is **Ollama** (free, local) pl
 
 ### CORS proxy (web only)
 
-Needed on web for services that refuse browsers, and for some feeds.
+Needed on web for services that refuse browsers, and for some feeds. mdSilo has none of its own: bring one you trust (it must pass the method, headers and body on, e.g. a self-hosted cors-anywhere).
 
-- [ ] `pnpm start:web` already has one built in. For a static build, run `node web/cors-proxy.mjs`, or deploy the Worker: `npx wrangler deploy web/cors-proxy-worker.mjs --name mdsilo-cors-proxy --compatibility-date 2024-09-01 --var ALLOW_ORIGIN:<site address>`. For an AI host it doesn't know yet, add `--var RELAY_HOSTS:host1,host2`.
-- [ ] Settings > **CORS Proxy**: with the field empty, it says whether this site has a proxy of its own (the built-in one of `pnpm start:web`, or one set at build time) and that it's in use; or that there's none. The site's proxy is for feeds only: the AI is relayed only by one you set here. To use yours, set `http://localhost:8787/?url={url}` (or the Worker's `https://` address with `?url={url}`): it then says "In use: your proxy". An `http://` address other than localhost shows a warning and the AI refuses it.
+- [ ] Settings > **CORS Proxy**: empty, it says "No proxy: feeds and AI connect directly only." Set yours, e.g. `https://proxy.example.com/?url={url}`: it then says "In use: your proxy". An `http://` address other than localhost shows a warning and the AI refuses it.
 
 ---
 
@@ -119,7 +118,7 @@ Needed on web for services that refuse browsers, and for some feeds.
 
 ## 9. Web version only
 
-- [ ] A provider the browser can't reach directly (e.g. OpenAI on some setups): with your CORS proxy set, the chat works; without one (or with only the public fallback), the error says to set your own proxy in Settings > CORS Proxy.
+- [ ] A provider the browser can't reach directly (e.g. OpenAI on some setups): with your CORS proxy set, the chat works; without one, the error says to set a proxy in Settings > CORS Proxy.
 - [ ] The provider form on web says your key passes through the proxy when it's used.
 
 ## 10. Plugins

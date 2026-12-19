@@ -2,10 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { CorsProxySetting } from "./CorsProxySetting";
 
-let siteProxy = "/__cors_proxy__?url={url}";
 vi.mock("@/host/web/feed", () => ({
-  PUBLIC_CORS_PROXY: "https://api.allorigins.win/raw?url={url}",
-  defaultCorsProxy: async () => siteProxy,
   isSecureProxy: (p: string) =>
     p.startsWith("https://") || p.startsWith("http://localhost"),
 }));
@@ -29,19 +26,16 @@ describe("CorsProxySetting", () => {
       "https://p.com/?url={url}",
     );
     await userEvent.clear(input);
-    await userEvent.type(input, "none{enter}");
+    await userEvent.type(input, "{enter}");
     expect(screen.getByTestId("cors-proxy-status").textContent).toMatch(
       /No proxy/,
     );
   });
 
-  it("empty: the proxy this site has, for feeds only", async () => {
-    siteProxy = "https://site-proxy.workers.dev/?url={url}";
+  it("empty: no proxy, the app has none of its own", async () => {
     render(<CorsProxySetting />);
-    await waitFor(() =>
-      expect(screen.getByTestId("cors-proxy-status").textContent).toContain(
-        "Feeds use this site's proxy: https://site-proxy.workers.dev/?url={url}. It never receives your AI keys.",
-      ),
+    expect(screen.getByTestId("cors-proxy-status").textContent).toBe(
+      "No proxy: feeds and AI connect directly only.",
     );
   });
 
@@ -62,15 +56,5 @@ describe("CorsProxySetting", () => {
       "http://localhost:8787/{enter}",
     );
     expect(screen.queryByTestId("cors-proxy-insecure")).toBeNull();
-  });
-
-  it("empty, and the site has none: the public one for feeds only", async () => {
-    siteProxy = "https://api.allorigins.win/raw?url={url}";
-    render(<CorsProxySetting />);
-    await waitFor(() =>
-      expect(screen.getByTestId("cors-proxy-status").textContent).toMatch(
-        /no proxy of its own.*AI keys are never sent to it/,
-      ),
-    );
   });
 });

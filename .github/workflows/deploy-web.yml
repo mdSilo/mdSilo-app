@@ -3,17 +3,10 @@ name: Deploy Web to GitHub Pages
 # Build the web version (vite.web.config.ts) and deploy it to GitHub Pages.
 # Setup: repo Settings > Pages > Build and deployment > Source: GitHub Actions.
 #
-# Optional, CORS proxy to fetch RSS feeds (otherwise a public proxy is used).
-# It is shared by all the users of the site, so it is deployed for feeds only
-# (RELAY:off): it never takes an API key. For AI services that block browsers,
-# each user sets a proxy of their own in Settings > CORS Proxy.
-#   - secrets CLOUDFLARE_API_TOKEN (Workers edit permission) and CLOUDFLARE_ACCOUNT_ID:
-#     deploy web/cors-proxy-worker.mjs to Cloudflare Workers and use it, or
-#   - variable MDSILO_WEB_CORS_PROXY: an existing proxy, e.g. https://proxy.example.com/?url={url}
-# Optional variables:
+# The site has no CORS proxy of its own: each user sets one, if needed, in
+# Settings > CORS Proxy.
+# Optional variable:
 #   - MDSILO_WEB_BASE: base path, default /<repo name>/ (use / for a custom domain)
-#   - MDSILO_WEB_ORIGIN: site origin allowed by the proxy, default https://<owner>.github.io
-#   - MDSILO_CORS_WORKER_NAME: worker name, default mdsilo-cors-proxy
 
 on:
   push:
@@ -42,37 +35,11 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - name: Check Cloudflare secrets
-        id: cf
-        run: echo "enabled=${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}" >> "$GITHUB_OUTPUT"
-
-      - name: Deploy CORS proxy to Cloudflare Workers
-        id: proxy
-        if: steps.cf.outputs.enabled == 'true' && vars.MDSILO_WEB_CORS_PROXY == ''
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          WORKER_NAME: ${{ vars.MDSILO_CORS_WORKER_NAME || 'mdsilo-cors-proxy' }}
-          SITE_ORIGIN: ${{ vars.MDSILO_WEB_ORIGIN }}
-        run: |
-          origin="${SITE_ORIGIN:-https://${GITHUB_REPOSITORY_OWNER,,}.github.io}"
-          out=$(npx --yes wrangler@3 deploy web/cors-proxy-worker.mjs \
-            --name "$WORKER_NAME" --compatibility-date 2024-09-01 \
-            --var "ALLOW_ORIGIN:$origin" --var "RELAY:off" 2>&1) || { echo "$out"; exit 1; }
-          echo "$out"
-          url=$(echo "$out" | grep -o 'https://[^ ]*workers\.dev' | head -1)
-          if [ -z "$url" ]; then
-            echo "::warning::Worker deployed, but its URL is not found in the output; set variable MDSILO_WEB_CORS_PROXY"
-          else
-            echo "url=$url" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Build web
         env:
           MDSILO_WEB_BASE: ${{ vars.MDSILO_WEB_BASE || format('/{0}/', github.event.repository.name) }}
-          MDSILO_WEB_CORS_PROXY: ${{ vars.MDSILO_WEB_CORS_PROXY || (steps.proxy.outputs.url && format('{0}/?url={1}', steps.proxy.outputs.url, '{url}')) || '' }}
         run: |
-          echo "base: $MDSILO_WEB_BASE, cors proxy: ${MDSILO_WEB_CORS_PROXY:-<public fallback>}"
+          echo "base: $MDSILO_WEB_BASE"
           pnpm build:web
 
       - uses: actions/configure-pages@v6

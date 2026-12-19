@@ -63,7 +63,7 @@ The gear at the bottom of the side menu opens the global settings:
 - **Open on startup**: the last folder, a fixed folder, or none; and the **view on startup**, e.g. the Library or the last book read in that folder.
 - **Check for Updates on Startup** (desktop): see *The desktop app* below.
 - **AI (Alpha, opt-in)**: configure local models (Ollama, LM Studio…) or cloud providers with your own key, web search services, custom prompts, semantic search, and excluded folders. Keys stay on this device only (desktop: `<app data>/secrets/ai-config.json`).
-- **CORS Proxy** / **Storage** (web): configure your own CORS proxy for feeds and AI relay, inspect browser storage usage, persist data, or back up / clear data.
+- **CORS Proxy** / **Storage** (web): set your own CORS proxy for feeds and AI (mdSilo provides none), inspect browser storage usage, persist data, or back up / clear data.
 - **Plugins**: *Manage Plugins*, see *Plugins* below.
 
 Settings of one area are kept where you use them: the editor's in the gear of a note (font, size, line height, weight, spell check, attachment folder), the reader's in *Font and layout* of the top bar, the feed digest in *Manage Channels and Settings*.
@@ -74,7 +74,7 @@ The web version at the same address as this manual is the same app. Differences:
 
 - Your workspace is **stored in your browser** (IndexedDB). Nothing is sent to any server.
 - Use **Open Folder** to import a folder from your device, and the options of a note to export it; files are downloaded by your browser.
-- Feeds go through a CORS proxy, see [[6 Feeds|Feeds]].
+- Many feeds need a CORS proxy, which you set yourself (mdSilo provides none), see [[6 Feeds|Feeds]].
 - No native file watching, no git sync and no publishing; the desktop app is the choice for big libraries.
 - **Install it as an app**, on a phone too: the logo menu > **Install App** (Chrome, Edge, Android), or in Safari on iPhone and iPad: Share > **Add to Home Screen**. It then opens in a window of its own and works offline; feeds and catalogs still need the network. On a phone the side menu is a dropdown of the logo, at the start of the bar of each page, and Feed shows one pane at a time. When a new version is out, a prompt offers to reload into it.
 

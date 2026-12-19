@@ -166,7 +166,7 @@ async function upload(
     new Blob([file.bytes as BlobPart], { type: file.type }),
     file.name,
   );
-  // directly, else by the relay of the CORS proxy set up
+  // directly, else through the CORS proxy the user set
   const { sendFromBrowser } = await import("./transport");
   const response = await sendFromBrowser(stored, `${stored.baseUrl}${path}`, {
     method: "POST",

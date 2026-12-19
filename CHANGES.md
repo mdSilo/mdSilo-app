@@ -4,6 +4,8 @@
 
 Unreleased
 
+- Change(web): no CORS proxy of its own any more (the built-in one of the dev server, the build-time default, the public fallback and the Cloudflare Worker are gone); set one yourself in Settings > CORS Proxy if needed
+
 ## app-v0.8.3
 
 2026-12-08

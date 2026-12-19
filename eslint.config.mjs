@@ -20,7 +20,7 @@ export default [
     files: ['src/**/*.{ts,tsx}'],
     ...js.configs.recommended,
   },
-  // the CORS proxy (Node, a Cloudflare Worker) and the build helpers
+  // the build helpers
   {
     files: ['web/**/*.mjs'],
     ...js.configs.recommended,

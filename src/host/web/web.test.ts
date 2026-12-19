@@ -10,8 +10,6 @@ import {
   parseFeed,
   proxiedUrl,
   getCorsProxy,
-  resetBuiltinProxy,
-  PUBLIC_CORS_PROXY,
 } from "./feed";
 import {
   buildBackup,
@@ -35,7 +33,6 @@ import { ask, message, open } from "./dialog";
 beforeEach(async () => {
   await closeDB();
   resetFsInit();
-  resetBuiltinProxy();
   globalThis.indexedDB = new IDBFactory();
 });
 
@@ -495,28 +492,21 @@ describe("web invoke: feed", () => {
     ).toBeNull();
   });
 
-  it("falls back to the CORS proxy", async () => {
+  it("falls back to the CORS proxy the user set, none by default", async () => {
     const fetchMock = vi.fn(async (input: string) => {
       if (input.startsWith("https://b.com")) throw new TypeError("CORS");
-      // the built-in proxy of dev/preview server tells itself by header
-      if (input === "/__cors_proxy__")
-        return new Response("Missing url", {
-          status: 400,
-          headers: { "X-Mdsilo-Cors-Proxy": "1" },
-        });
       return new Response(RSS);
     });
     vi.stubGlobal("fetch", fetchMock);
-    // default: the built-in proxy if detected
-    expect(await getCorsProxy()).toBe("/__cors_proxy__?url={url}");
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    // default: no proxy, directly only
+    expect(await getCorsProxy()).toBe("");
     expect(
       await invoke("fetch_feed", { url: "https://b.com/feed" }),
-    ).toMatchObject({ channel: { title: "Blog" } });
-    expect(fetchMock).toHaveBeenLastCalledWith(
-      "/__cors_proxy__?url=https%3A%2F%2Fb.com%2Ffeed",
-    );
+    ).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    // custom proxy in settings
+    // a proxy in settings
     await invoke("set_data", { key: "cors_proxy", value: "https://p.com/" });
     expect(
       await invoke("add_channel", {
@@ -529,32 +519,13 @@ describe("web invoke: feed", () => {
       "https://p.com/https://b.com/feed",
     );
 
-    // disabled
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    // `none`, left from older versions: no proxy
     await invoke("set_data", { key: "cors_proxy", value: "none" });
     fetchMock.mockClear();
     expect(
       await invoke("fetch_feed", { url: "https://b.com/feed" }),
     ).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("uses the public proxy on static hosting", async () => {
-    // static host: 404 (or index.html), w/o the proxy header
-    const fetchMock = vi.fn(async (input: string) => {
-      if (input.startsWith("https://b.com")) throw new TypeError("CORS");
-      if (input === "/__cors_proxy__")
-        return new Response("Not Found", { status: 404 });
-      return new Response(RSS);
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    expect(await getCorsProxy()).toBe(PUBLIC_CORS_PROXY);
-    expect(
-      await invoke("fetch_feed", { url: "https://b.com/feed" }),
-    ).toMatchObject({ channel: { title: "Blog" } });
-    expect(fetchMock).toHaveBeenLastCalledWith(
-      "https://api.allorigins.win/raw?url=https%3A%2F%2Fb.com%2Ffeed",
-    );
   });
 
   it("builds proxied url", () => {

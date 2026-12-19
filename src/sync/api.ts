@@ -5,7 +5,7 @@ import { isTauri, isWeb } from "@/workspace/util";
  * Sync of the workspace with a git remote (GitHub, Gitea...) over HTTPS with
  * a token, see src-tauri/src/sync. Desktop and mobile only for now: the web
  * version would implement these commands in host/web (e.g. isomorphic-git
- * over the CORS proxy), and turn `isSyncAvailable` on.
+ * over the CORS proxy the user set), and turn `isSyncAvailable` on.
  */
 export const isSyncAvailable = isTauri && !isWeb;
 
