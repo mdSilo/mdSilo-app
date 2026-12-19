@@ -250,7 +250,7 @@ All commands run on tokio and never block the UI. Errors become messages users u
 2. **Versions: the latest.** At the time of writing crates.io has `iroh` 1.7.0, `iroh-blobs` 0.105.0, `iroh-docs` 0.101.0, `iroh-gossip` 0.103.0. Check again and pin at the start of M1, and confirm the three protocol crates are compatible with that `iroh`. The protocol crates are still 0.x, so upgrades may break. The size increase is measured in M1.
 3. **Annotations not included by default**: the user ticks it to share them.
 4. **Moving books between your own devices over P2P: yes.** Books not in git can be "sent to my other devices", with a node id allowlist, without a code each time (M4).
-5. **Multi-source downloads: yes.** Content is addressed by hash, so any holder can serve it. Implemented first in circles (§16.5), later also for share codes.
+5. **Multi-source downloads: yes, in circles.** Content is addressed by hash, so any holder can serve it. Implemented in circles (§16.5). **Not for share codes** (decided 2026-12-19): a code names one node, and the receiver knows no other holder; the only place several holders are known is a circle, which already downloads from all of them. Revisit if a real need comes up.
 
 ## 14. Milestones
 
@@ -388,11 +388,11 @@ All commands run on tokio and never block the UI. Errors become messages users u
   - Rust: 32 in `p2p`, two of them ignored. New in `circle.rs`: members, removing (creator only; the creator cannot be removed), rebuilding, `may_get` (published, member by profile or by sync, removed members refused), covers in entries and kept keys.
   - `shares_books_in_a_circle` now also checks: a node outside the circle is refused the book; member E is refused while removed; once let back, E gets the book from A and B at once; after A withdraws it, B is the only holder left.
   - Frontend: `CirclesDialog.test.tsx` adds online status, covers, "Also offer it", removing a member, and rebuilding.
-- Not done: the large-circle notice (§16.7), filters by format and language in the search, and multi-source downloads for share codes.
+- Not done: the large-circle notice (§16.7) and filters by format and language in the search, both done afterwards (see below); multi-source downloads for share codes, decided against (§13.5).
 
-### Gaps of M1 and M2 closed (2026-12-19, `p2p` branch)
+### Gaps closed (2026-12-19, `p2p` branch)
 
-Two parts of §6 that M1 and M2 left out.
+Two parts of §6 that M1 and M2 left out, and the rest of C2.
 
 - **Annotations only** (§6.2, step 3): the preview has a checkbox per book. Books already in the library (by partial MD5) start unticked, the others ticked. The items received are the books ticked, plus the annotations of those and of the books in the library; a book that is in the library and unticked, with annotations in the share, shows "Its annotations only". *Receive* is disabled when nothing would be received. The relay limit and the progress count only what is received.
   - `receive_start` takes `items`, the names of the manifest items to get (all if left out). Getting all still uses `fetch`; getting some sends one request of the hash seq with only those children, less what is in the store already.
@@ -407,6 +407,9 @@ Two parts of §6 that M1 and M2 left out.
   - Rust: 35 in `p2p`, two of them ignored. New: in `shares.rs`, counting the devices of a limited share and a share any may get winning over a limited one with the same book; in `node.rs`, `limits_the_devices_that_get_a_share` (two receivers over loopback, the second refused once the first got the book, the count kept through a new allowance), and the annotations-only receive in `receives_annotations_with_their_book` (the book not fetched, annotations of no book of the share refused).
   - Frontend: `receive.test.ts` (choosing what to get), `ReceiveDialog.test.tsx` (a book in the library unticked unless chosen, annotations only), `ShareDialog.test.tsx` (a limit of 2 devices).
   - Manual checklist: items 5a, 7 and 7a in `docs/p2p-testing.md`.
+
+- **Circles, the rest of C2** (§16.4, §16.7): filters by format and language in the circles' search, and the large-circle notice, as described there. Tests: Rust 36 in `p2p` (new: `filters_books`, and filtered searches and facets in `joins_publishes_and_searches`); frontend: `CirclesDialog.test.tsx` (filtering, filters hidden with nothing to choose, the notice above 500 members). Manual checklist: item 50.
+- **Decided against**: multi-source downloads for share codes (§13.5).
 
 ## 15. Tests
 
@@ -480,6 +483,7 @@ A circle is an **invite-only** group, such as a reading club, a lab, or friends.
 - Online status: when results show, try connecting to the first holders concurrently (at most 20, 3-second timeout) and show who is online. No resident presence broadcast.
 - The index can be rebuilt from iroh-docs any time, e.g. on a format version change.
 - **As implemented (C2)**: online status is probed per circle, not per result: when the dialog opens and on *Sync now*, every member reachable is synced with (at most 20, 3 seconds each), which also tells it this device is a member.
+- **As implemented**: filters by format and language (`circle_search`'s `filters`), shown beside the search box when the books offer a choice; the values come from `circle_facets` (the formats and languages of the books, sorted). A language is matched by its first subtag, any case, so `en` takes `en-US` too.
 - **As implemented (C1)**: no tantivy index. The catalogs are kept verified in memory and on disk (`circles/<id>/catalogs/`), and searched by matching every word, case-insensitively, as a substring of title, authors and file name; this also works for CJK text without word breaking. That is fast enough for tens of thousands of entries. A tantivy index can come later if circles get big.
 
 ### 16.5 Downloads (multi-source)
@@ -510,7 +514,7 @@ A circle is an **invite-only** group, such as a reading club, a lab, or friends.
 - What a member downloads is not visible to others; only the holder connected to knows.
 - Search is local; search terms never leave the device.
 - No public circle directory and no cross-circle search. On joining, a notice: "Members are responsible for what they share in a circle. Share only books you have the right to share."
-- For large circles (e.g. over 500 members), a notice: the bigger the circle, the closer it is to sharing publicly.
+- For large circles (e.g. over 500 members), a notice: the bigger the circle, the closer it is to sharing publicly. As implemented: shown in the circle's panel above 500 members (`LARGE_CIRCLE`).
 
 ### 16.8 Steps
 
@@ -534,7 +538,7 @@ A circle is an **invite-only** group, such as a reading club, a lab, or friends.
 | `circle_download` | `circleId, blake3` → download id; progress through `p2p://progress` |
 | `circle_block` | `circleId, authorId` (creator only) |
 
-As implemented: `circle_publish` takes library items (path, title, authors); `circle_download` takes a download id made by the frontend, the circle and the hash, and `relayOk`; there is no `circle_probe`, but `circle_online(id)` (node id → path kind), and also `circle_sync`, `circle_members`, `circle_block(id, author, blocked)`, `circle_rebuild` and `circle_cover`.
+As implemented: `circle_publish` takes library items (path, title, authors); `circle_download` takes a download id made by the frontend, the circle and the hash, and `relayOk`; there is no `circle_probe`, but `circle_online(id)` (node id → path kind), and also `circle_sync`, `circle_members`, `circle_block(id, author, blocked)`, `circle_rebuild`, `circle_cover`, and `circle_facets(circle)` (the formats and languages to filter `circle_search` by).
 
 ### 16.10 Tests
 

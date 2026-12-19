@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { BaseModal } from "@/ui/BaseModal";
 import { ConfirmModal } from "@/ui/Dialogs";
 import { Spinner } from "@/ui/ui";
-import { tk, tn, useT } from "@/i18n";
+import { getLocale, tk, tn, useT } from "@/i18n";
 import {
   bookIdOf,
   importBookFile,
@@ -19,6 +19,7 @@ import {
 import {
   blockMember,
   circleCover,
+  circleFacets,
   circleMembers,
   createCircle,
   downloadFromCircle,
@@ -27,6 +28,8 @@ import {
   inviteIn,
   inviteToCircle,
   joinCircle,
+  langName,
+  LARGE_CIRCLE,
   leaveCircle,
   listCircles,
   onCircles,
@@ -38,6 +41,7 @@ import {
   syncCircles,
   unpublishInCircle,
   type CircleBook,
+  type CircleFacets,
   type CircleInfo,
   type MemberInfo,
 } from "./circles";
@@ -57,6 +61,10 @@ type Got =
   | { state: "failed"; error: string };
 
 const keyOf = (b: CircleBook) => `${b.circle}/${b.hash}`;
+
+/** the values to choose from, the one chosen kept among them */
+const withChosen = (values: string[], chosen: string) =>
+  chosen && !values.includes(chosen) ? [...values, chosen] : values;
 
 /**
  * Circles: the books the members of one's circles share, searched here
@@ -78,6 +86,13 @@ export default function CirclesDialog({
   const [circle, setCircle] = useState("");
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<CircleBook[]>([]);
+  // the search filtered: by format, by language; "" any
+  const [format, setFormat] = useState("");
+  const [lang, setLang] = useState("");
+  const [facets, setFacets] = useState<CircleFacets>({
+    formats: [],
+    langs: [],
+  });
   const [inLibrary, setInLibrary] = useState<Set<string>>(() => new Set());
   const [form, setForm] = useState<Form>("none");
   const [error, setError] = useState("");
@@ -102,11 +117,15 @@ export default function CirclesDialog({
   }, []);
 
   const search = useCallback(async () => {
-    const found = await searchCircles(query, circle).catch((e: unknown) => {
-      setError(String(e));
-      return [] as CircleBook[];
-    });
+    const [found, all] = await Promise.all([
+      searchCircles(query, circle, { format, lang }).catch((e: unknown) => {
+        setError(String(e));
+        return [] as CircleBook[];
+      }),
+      circleFacets(circle).catch(() => undefined),
+    ]);
     setResults(found);
+    if (all) setFacets(all);
     const lib = await readLibrary(ws).catch(() => undefined);
     setInLibrary(
       new Set(
@@ -115,7 +134,7 @@ export default function CirclesDialog({
           .map(keyOf),
       ),
     );
-  }, [query, circle, ws]);
+  }, [query, circle, format, lang, ws]);
 
   // who is online: probed, which also tells them this device is a member
   const ids = (circles ?? []).map((c) => c.id).join(" ");
@@ -344,6 +363,14 @@ export default function CirclesDialog({
             {selected.description ? (
               <p className="text-base-content/70">{selected.description}</p>
             ) : null}
+            {selected.members > LARGE_CIRCLE ? (
+              <p role="status" className="p-2 rounded-md bg-warning/15">
+                {t(
+                  "This circle has more than {count} members: the bigger a circle, the closer sharing in it is to sharing publicly. Offer only books you have the right to share with all of them.",
+                  { count: LARGE_CIRCLE },
+                )}
+              </p>
+            ) : null}
             {form === "invite" ? <InviteForm circle={selected} /> : null}
             {form === "members" ? (
               <Members
@@ -382,6 +409,39 @@ export default function CirclesDialog({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
+            {facets.formats.length > 1 ||
+            facets.langs.length > 1 ||
+            format ||
+            lang ? (
+              <div className="flex flex-wrap gap-2 -mt-1">
+                <select
+                  className="select select-xs"
+                  aria-label={t("Format")}
+                  value={format}
+                  onChange={(e) => setFormat(e.target.value)}
+                >
+                  <option value="">{t("Any format")}</option>
+                  {withChosen(facets.formats, format).map((f) => (
+                    <option key={f} value={f}>
+                      {f.toUpperCase()}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  className="select select-xs"
+                  aria-label={t("Language")}
+                  value={lang}
+                  onChange={(e) => setLang(e.target.value)}
+                >
+                  <option value="">{t("Any language")}</option>
+                  {withChosen(facets.langs, lang).map((l) => (
+                    <option key={l} value={l}>
+                      {langName(l, getLocale())}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
             <p className="-mt-2 text-xs text-base-content/60">
               {t("Searched on this device: your words go to nobody.")}
             </p>

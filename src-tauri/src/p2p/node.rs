@@ -1715,7 +1715,7 @@ mod tests {
     assert_eq!(got, 1);
     // C's own catalog pushed to A
     assert_eq!(store_a.list()[0].members, 2);
-    let found = store_c.search("moby", None);
+    let found = store_c.search("moby", None, &Default::default());
     assert_eq!(found.len(), 1);
     let (_, holders) = store_c.holders(&info.id, &hex, &node_c.id()).unwrap();
     assert_eq!(holders, vec![node_a.id()]);

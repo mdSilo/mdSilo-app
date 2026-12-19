@@ -79,9 +79,49 @@ export const publishInCircle = (id: string, items: ShareItem[]) =>
 export const unpublishInCircle = (id: string, hashes: string[]) =>
   invoke<void>("circle_unpublish", { id, hashes });
 
+/** what the books searched must be; any if left out */
+export type CircleFilters = {
+  format?: string;
+  /** its first subtag, e.g. `en` */
+  lang?: string;
+};
+
+/** the formats and languages of the books of the circles, to filter by */
+export type CircleFacets = { formats: string[]; langs: string[] };
+
 /** searched here: the words go to nobody */
-export const searchCircles = (query: string, circle?: string) =>
-  invoke<CircleBook[]>("circle_search", { query, circle: circle || null });
+export const searchCircles = (
+  query: string,
+  circle?: string,
+  filters: CircleFilters = {},
+) =>
+  invoke<CircleBook[]>("circle_search", {
+    query,
+    circle: circle || null,
+    filters: {
+      format: filters.format || null,
+      lang: filters.lang || null,
+    },
+  });
+
+export const circleFacets = (circle?: string) =>
+  invoke<CircleFacets | null>("circle_facets", { circle: circle || null }).then(
+    (f) => f ?? { formats: [], langs: [] },
+  );
+
+/** a circle this big is close to sharing publicly, see docs/p2p-sharing.md §16.7 */
+export const LARGE_CIRCLE = 500;
+
+/** the name of a language, in the language of the app; the code if unknown */
+export function langName(code: string, locale: string): string {
+  try {
+    return (
+      new Intl.DisplayNames([locale], { type: "language" }).of(code) ?? code
+    );
+  } catch {
+    return code;
+  }
+}
 
 export const syncCircles = (id?: string) =>
   invoke<number>("circle_sync", { id: id || null });

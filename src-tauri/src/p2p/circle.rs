@@ -386,6 +386,48 @@ pub struct Holder {
   pub node_ids: Vec<String>,
 }
 
+/// What the books searched must be: of a format, in a language; any if none.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Filters {
+  pub format: Option<String>,
+  /// its first subtag, e.g. `en` for `en-US` too
+  pub lang: Option<String>,
+}
+
+impl Filters {
+  fn allows(&self, entry: &BookEntry) -> bool {
+    let wanted = |want: &Option<String>, got: Option<String>| {
+      want
+        .as_deref()
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+        .is_none_or(|w| got.is_some_and(|g| g.eq_ignore_ascii_case(w)))
+    };
+    wanted(&self.format, entry.format.as_deref().map(format_of))
+      && wanted(&self.lang, entry.lang.as_deref().and_then(lang_of))
+  }
+}
+
+/// a format as filtered: lower case
+fn format_of(format: &str) -> String {
+  format.trim().to_ascii_lowercase()
+}
+
+/// a language as filtered: its first subtag, lower case
+fn lang_of(lang: &str) -> Option<String> {
+  let first = lang.trim().split(['-', '_']).next()?.to_ascii_lowercase();
+  (!first.is_empty()).then_some(first)
+}
+
+/// The formats and languages of the books of the circles (or one), to
+/// filter by: sorted, each once.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct Facets {
+  pub formats: Vec<String>,
+  pub langs: Vec<String>,
+}
+
 /// A book found: one result for a file, however many hold it
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -870,9 +912,40 @@ impl CircleStore {
     Some((entry?, nodes))
   }
 
+  /// The formats and languages of the books of the circles (or one).
+  pub fn facets(&self, circle: Option<&str>) -> Facets {
+    let circles = self.lock();
+    let mut formats = std::collections::BTreeSet::new();
+    let mut langs = std::collections::BTreeSet::new();
+    for data in circles.values() {
+      if circle.is_some_and(|c| c != data.state.id) {
+        continue;
+      }
+      for entry in data.members().flat_map(|b| b.books.iter()) {
+        if let Some(f) = entry.format.as_deref().map(format_of)
+          && !f.is_empty()
+        {
+          formats.insert(f);
+        }
+        if let Some(l) = entry.lang.as_deref().and_then(lang_of) {
+          langs.insert(l);
+        }
+      }
+    }
+    Facets {
+      formats: formats.into_iter().collect(),
+      langs: langs.into_iter().collect(),
+    }
+  }
+
   /// Books matching all the words of `query` in title, authors or file
-  /// name; all, if none. One result per circle and file.
-  pub fn search(&self, query: &str, circle: Option<&str>) -> Vec<CircleBook> {
+  /// name, and the filters; all, if none. One result per circle and file.
+  pub fn search(
+    &self,
+    query: &str,
+    circle: Option<&str>,
+    filters: &Filters,
+  ) -> Vec<CircleBook> {
     let words: Vec<String> =
       query.split_whitespace().map(|w| w.to_lowercase()).collect();
     let circles = self.lock();
@@ -893,7 +966,9 @@ impl CircleStore {
           let text =
             format!("{} {} {}", entry.title, entry.authors.join(" "), entry.name)
               .to_lowercase();
-          if !words.iter().all(|w| text.contains(w.as_str())) {
+          if !words.iter().all(|w| text.contains(w.as_str()))
+            || !filters.allows(entry)
+          {
             continue;
           }
           let mine = body.author == info.author;
@@ -1275,6 +1350,27 @@ pub mod tests {
     }
   }
 
+  #[test]
+  fn filters_books() {
+    let mut book = entry(&"a".repeat(64), "A");
+    book.lang = Some("en-US".into());
+    book.format = Some("EPUB".into());
+    let by = |format: &str, lang: &str| Filters {
+      format: Some(format.into()),
+      lang: Some(lang.into()),
+    };
+    assert!(Filters::default().allows(&book));
+    assert!(by("epub", "en").allows(&book));
+    assert!(by(" ", "").allows(&book));
+    assert!(!by("pdf", "en").allows(&book));
+    assert!(!by("epub", "fr").allows(&book));
+    book.lang = None;
+    assert!(!by("epub", "en").allows(&book));
+    assert!(by("epub", "").allows(&book));
+    assert_eq!(lang_of("zh_Hant"), Some("zh".into()));
+    assert_eq!(lang_of(" "), None);
+  }
+
   fn profile(name: &str) -> Profile {
     Profile {
       name: Some(name.into()),
@@ -1406,9 +1502,26 @@ pub mod tests {
       let have = c.summary(&info.id).unwrap();
       c.accept(&info.id, from.newer_than(&info.id, &have));
     }
-    let all = c.search("", None);
+    let all = c.search("", None, &Filters::default());
     assert_eq!(all.len(), 2);
-    let moby = c.search("moby melville", Some(&info.id));
+    // filtered: by format, by language (its first subtag, any case)
+    assert_eq!(
+      c.facets(None),
+      Facets {
+        formats: vec!["epub".into()],
+        langs: vec!["en".into()],
+      }
+    );
+    let by = |format: Option<&str>, lang: Option<&str>| Filters {
+      format: format.map(Into::into),
+      lang: lang.map(Into::into),
+    };
+    assert_eq!(c.search("", None, &by(Some("EPUB"), Some("en"))).len(), 2);
+    assert!(c.search("", None, &by(Some("pdf"), None)).is_empty());
+    assert!(c.search("", None, &by(None, Some("zh"))).is_empty());
+    assert_eq!(c.search("", Some("other"), &by(None, None)).len(), 0);
+    assert_eq!(c.facets(Some("other")), Facets::default());
+    let moby = c.search("moby melville", Some(&info.id), &Filters::default());
     assert_eq!(moby.len(), 1);
     assert_eq!(moby[0].holders.len(), 2);
     assert!(!moby[0].mine);
@@ -1426,8 +1539,11 @@ pub mod tests {
     .unwrap();
     let have = c.summary(&info.id).unwrap();
     c.accept(&info.id, a.newer_than(&info.id, &have));
-    assert_eq!(c.search("", None).len(), 1);
-    assert_eq!(c.search("moby", None)[0].holders.len(), 1);
+    assert_eq!(c.search("", None, &Filters::default()).len(), 1);
+    assert_eq!(
+      c.search("moby", None, &Filters::default())[0].holders.len(),
+      1
+    );
     // a member not the creator: its meta not trusted
     b.write_mine(&info.id, |body| {
       body.meta = Some(CircleMeta {

@@ -1,7 +1,9 @@
 //! The commands of circles (see circle.rs, docs/p2p-sharing.md §16): the
 //! node runs while this device is in a circle, to sync and to serve.
 
-use super::circle::{BookEntry, CircleBook, CircleInfo, Invite, MemberInfo};
+use super::circle::{
+  BookEntry, CircleBook, CircleInfo, Facets, Filters, Invite, MemberInfo,
+};
 use super::*;
 use base64::Engine;
 use iroh::{EndpointAddr, EndpointId};
@@ -303,16 +305,28 @@ pub async fn circle_unpublish(
   Ok(())
 }
 
-/// The books of the circles (or one) matching the words, searched here:
-/// the words go to nobody.
+/// The books of the circles (or one) matching the words and the filters,
+/// searched here: the words go to nobody.
 #[tauri::command]
 pub async fn circle_search(
   p2p: State<'_, P2p>,
   query: String,
   circle: Option<String>,
+  filters: Option<Filters>,
 ) -> Result<Vec<CircleBook>> {
   let store = p2p.0.lock().await.circles.clone();
-  Ok(store.search(&query, circle.as_deref()))
+  Ok(store.search(&query, circle.as_deref(), &filters.unwrap_or_default()))
+}
+
+/// The formats and languages of the books of the circles (or one), to
+/// filter the search by.
+#[tauri::command]
+pub async fn circle_facets(
+  p2p: State<'_, P2p>,
+  circle: Option<String>,
+) -> Result<Facets> {
+  let store = p2p.0.lock().await.circles.clone();
+  Ok(store.facets(circle.as_deref()))
 }
 
 /// Sync now, with the members reached: the catalogs got, how many.

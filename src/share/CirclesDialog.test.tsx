@@ -281,4 +281,44 @@ describe("CirclesDialog", () => {
     await userEvent.click(screen.getByRole("button", { name: "Rebuild" }));
     expect(await screen.findByDisplayValue(INVITE)).toBeInTheDocument();
   });
+
+  it("filters the search by format and language", async () => {
+    const asked: unknown[] = [];
+    mockInvoke(invoke, {
+      circle_list: [club],
+      circle_facets: { formats: ["epub", "pdf"], langs: ["en", "zh"] },
+      circle_search: (args: Record<string, unknown>) => {
+        asked.push(args.filters);
+        return [bookOf("Moby Dick")];
+      },
+    });
+    render(<CirclesDialog ws="/ws" onClose={() => {}} onAdded={() => {}} />);
+    const format = await screen.findByLabelText("Format");
+    expect(screen.getByRole("option", { name: "PDF" })).toBeInTheDocument();
+    await userEvent.selectOptions(format, "pdf");
+    await userEvent.selectOptions(screen.getByLabelText("Language"), "zh");
+    await waitFor(() =>
+      expect(asked.at(-1)).toEqual({ format: "pdf", lang: "zh" }),
+    );
+    await userEvent.selectOptions(format, "");
+    await waitFor(() =>
+      expect(asked.at(-1)).toEqual({ format: null, lang: "zh" }),
+    );
+  });
+
+  it("hides the filters with nothing to choose, warns in a large circle", async () => {
+    mockInvoke(invoke, {
+      circle_list: [{ ...club, members: 501 }],
+      circle_facets: { formats: ["epub"], langs: ["en"] },
+      circle_search: [bookOf("Moby Dick")],
+    });
+    render(<CirclesDialog ws="/ws" onClose={() => {}} onAdded={() => {}} />);
+    expect(await screen.findByText("Moby Dick")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Format")).toBeNull();
+    expect(screen.queryByText(/more than 500 members/)).toBeNull();
+    await userEvent.selectOptions(screen.getByLabelText("Circle"), club.id);
+    expect(
+      await screen.findByText(/more than 500 members/),
+    ).toBeInTheDocument();
+  });
 });
