@@ -374,6 +374,22 @@ All commands run on tokio and never block the UI. Errors become messages users u
   - The `shares_books_in_a_circle` integration test: A makes a circle and publishes a book; C joins with the invite, syncs, finds the book and gets it from A; A withdraws it, C learns of the change by syncing, and a fresh node can no longer get the book.
   - Frontend: `CirclesDialog.test.tsx` covers making a circle and its invites, joining, getting a book with and without the relay question, withdrawing, and searching.
 
+### M5 implementation notes, step C2 (2026-12-18, `p2p` branch)
+
+- **Who may download** is checked by the node, per request: the blob guard is told the node of each connection (`ConnectMode::Notify`), and serves a single blob of a circle if this device publishes it there (the book or its cover), and the node asking is a member's: in a member's profile, or it synced the circle with this node (which needs the circle id, i.e. an invite), and not in the profile of a member the creator removed. Circle books are no longer in the share allow-list, so a hash alone is not enough any more.
+- **Online probing**: `circle_online` syncs the circle with its members at once (at most 20, 3 seconds each) and returns, by node id, how each was reached (`lan`, `direct`, `relay`). The probe also tells each member that this node is in the circle, so it serves this node. The dialog probes when it opens and on *Sync now*; members show online, online nearby, through a relay, or offline.
+- **Downloads**: `circle_download` probes the holders first. With none online it says so; with only relayed ones and a book above the relay limit it stops with the relay question. With one holder it downloads as in C1. With several it uses iroh-blobs' `Downloader` with `SplitStrategy::Split` over all of them (direct ones first, relayed ones only if allowed), and falls back to one holder at a time if that fails. The addresses known from invites and catalogs go into a `MemoryLookup` so the downloader can reach holders by node id alone, also in LAN-only mode.
+- **Also offer it**: after a book is got, a button offers your copy in the same circle (not shown in read-only circles), so later downloads have more sources.
+- **Members**: `circle_members` lists the members whose catalogs are known (name, devices, books, removed, creator, you). The creator can *Remove* a member and *Let back* one (`circle_block`, writing `blocked` in the creator's catalog meta), then the change syncs.
+- **Rebuilding**: `circle_rebuild` (creator only) makes a new circle with the same name and description, copies your entries into it and re-tags their blobs, withdraws them from the old circle (synced to the members reached), then leaves the old one. The dialog warns first and shows the new circle's invite. Nobody else is in the new circle until invited.
+- **Covers**: when publishing, the book's cover is shrunk to a JPEG of at most 32 KB (240, 180, then 120 px high), stored and tagged for the circle, and its hash written in the entry (`cover`). `circle_cover` returns it as a data URL, from the store or else from a holder; the dialog caches covers by hash. The entry also gets the book's first language.
+- Commands added: `circle_online`, `circle_members`, `circle_block`, `circle_rebuild`, `circle_cover`.
+- Tests:
+  - Rust: 32 in `p2p`, two of them ignored. New in `circle.rs`: members, removing (creator only; the creator cannot be removed), rebuilding, `may_get` (published, member by profile or by sync, removed members refused), covers in entries and kept keys.
+  - `shares_books_in_a_circle` now also checks: a node outside the circle is refused the book; member E is refused while removed; once let back, E gets the book from A and B at once; after A withdraws it, B is the only holder left.
+  - Frontend: `CirclesDialog.test.tsx` adds online status, covers, "Also offer it", removing a member, and rebuilding.
+- Not done: the large-circle notice (§16.7), filters by format and language in the search, and multi-source downloads for share codes.
+
 ## 15. Tests
 
 - **Unit tests** (Rust, in `src-tauri/src/p2p/`): manifest parsing and version compatibility, file name cleaning (`../../x`, absolute paths, Windows reserved names), share expiry and download counting, DRM detection.
@@ -445,6 +461,7 @@ A circle is an **invite-only** group, such as a reading club, a lab, or friends.
 - Entries by members removed by the creator (`meta/blocked/`) are not indexed.
 - Online status: when results show, try connecting to the first holders concurrently (at most 20, 3-second timeout) and show who is online. No resident presence broadcast.
 - The index can be rebuilt from iroh-docs any time, e.g. on a format version change.
+- **As implemented (C2)**: online status is probed per circle, not per result: when the dialog opens and on *Sync now*, every member reachable is synced with (at most 20, 3 seconds each), which also tells it this device is a member.
 - **As implemented (C1)**: no tantivy index. The catalogs are kept verified in memory and on disk (`circles/<id>/catalogs/`), and searched by matching every word, case-insensitively, as a substring of title, authors and file name; this also works for CJK text without word breaking. That is fast enough for tens of thousands of entries. A tantivy index can come later if circles get big.
 
 ### 16.5 Downloads (multi-source)
@@ -453,6 +470,7 @@ A circle is an **invite-only** group, such as a reading club, a lab, or friends.
 - **Multi-source**: when several holders of a book are online, use iroh-blobs' multi-source download (API per the version in use). Prefer LAN and direct; sources through a relay are subject to §7's limit.
 - **Who may download**: a holder serves a book it published in a circle only to that circle's members, i.e. when the requester's node id is in the `member/profile` of a member of that circle who has not been removed.
 - After a download, ask "Also offer this book in this circle?", unticked by default. If ticked, the same catalog entry is written under your own author.
+- **As implemented (C2)**: iroh-blobs' `Downloader` with `SplitStrategy::Split` when several holders are online. The member check is done per connection by the blob guard: the node is a member if it is in a non-removed member's profile, or if it synced the circle with this node. "Also offer" is a button shown after the book is added, rather than a checkbox.
 
 ### 16.6 Members and management
 
@@ -465,6 +483,8 @@ A circle is an **invite-only** group, such as a reading club, a lab, or friends.
 | Leave a circle | delete your entries, the local namespace and the index |
 
 **Limitation**: an iroh-docs write capability **cannot be revoked** once given. A removed member can still read the catalog and keep writing (only ignored by others). To remove them for good, "rebuild the circle": the creator makes a new namespace and sends new invites to the remaining members; the old circle is abandoned. The UI must say so.
+
+**As implemented (C2)**: *Members* in the circle's panel lists the members; the creator can remove one and let them back. *Rebuild the circle* makes the new circle with the creator's books, withdraws them from the old one and leaves it, then shows the new invite.
 
 ### 16.7 Privacy and risks
 
@@ -495,6 +515,8 @@ A circle is an **invite-only** group, such as a reading club, a lab, or friends.
 | `circle_probe` | `blake3, holders[]` → holders online |
 | `circle_download` | `circleId, blake3` → download id; progress through `p2p://progress` |
 | `circle_block` | `circleId, authorId` (creator only) |
+
+As implemented: `circle_publish` takes library items (path, title, authors); `circle_download` takes a download id made by the frontend, the circle and the hash, and `relayOk`; there is no `circle_probe`, but `circle_online(id)` (node id → path kind), and also `circle_sync`, `circle_members`, `circle_block(id, author, blocked)`, `circle_rebuild` and `circle_cover`.
 
 ### 16.10 Tests
 

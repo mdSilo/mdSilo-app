@@ -1,12 +1,75 @@
 //! The commands of circles (see circle.rs, docs/p2p-sharing.md §16): the
 //! node runs while this device is in a circle, to sync and to serve.
 
-use super::circle::{BookEntry, CircleBook, CircleInfo, Invite};
+use super::circle::{BookEntry, CircleBook, CircleInfo, Invite, MemberInfo};
 use super::*;
+use base64::Engine;
+use iroh::{EndpointAddr, EndpointId};
 use std::collections::HashSet;
 
 /// waited for a member when syncing
 const SYNC_WAIT: Duration = Duration::from_secs(8);
+/// waited for a member when probing it
+const PROBE_WAIT: Duration = Duration::from_secs(3);
+/// the most members probed at once
+const MOST_PROBED: usize = 20;
+
+/// A cover small enough for a catalog's blob: a JPEG, the smaller sizes
+/// tried until one fits.
+fn small_cover(path: &Path) -> Option<Vec<u8>> {
+  let (mut book, _) = crate::ebook::Book::open(path).ok()?;
+  let bytes = book.cover()?;
+  // not an image read here, or too many pixels to decode
+  crate::ebook::thumbnail(&bytes)?;
+  let image = image::load_from_memory(&bytes).ok()?;
+  for (height, quality) in [(240, 75), (180, 65), (120, 55)] {
+    let scale = (height as f64 / image.height() as f64).min(1.0);
+    let w = ((image.width() as f64 * scale).round() as u32).max(1);
+    let h = ((image.height() as f64 * scale).round() as u32).max(1);
+    let small = image
+      .resize_exact(w, h, image::imageops::FilterType::Triangle)
+      .to_rgb8();
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
+      .encode_image(&small)
+      .ok()?;
+    if out.len() <= circle::MAX_COVER_BYTES {
+      return Some(out);
+    }
+  }
+  None
+}
+
+/// Probe members at once: those reached, how; each told this node is a
+/// member, so it serves it the circle's books.
+async fn probe(
+  node: &Arc<Node>,
+  store: &Arc<CircleStore>,
+  circle: &str,
+  peers: Vec<EndpointAddr>,
+) -> HashMap<EndpointId, PathKind> {
+  let mut tasks = tokio::task::JoinSet::new();
+  for peer in peers.into_iter().take(MOST_PROBED) {
+    node.remember(&peer);
+    let (node, store, circle) = (node.clone(), store.clone(), circle.to_string());
+    tasks.spawn(async move {
+      let id = peer.id;
+      let kind =
+        tokio::time::timeout(PROBE_WAIT, node.probe_circle(&store, &circle, peer))
+          .await
+          .ok()
+          .and_then(|r| r.ok());
+      (id, kind)
+    });
+  }
+  let mut reached = HashMap::new();
+  while let Some(Ok((id, kind))) = tasks.join_next().await {
+    if let Some(kind) = kind {
+      reached.insert(id, kind);
+    }
+  }
+  reached
+}
 
 impl P2p {
   /// The circles synced by others told to the frontend (`p2p://circles`).
@@ -41,6 +104,7 @@ impl P2p {
     for id in ids {
       let mut tasks = tokio::task::JoinSet::new();
       for peer in store.peers(&id, &me) {
+        node.remember(&peer);
         let (node, store, id) = (node.clone(), store.clone(), id.clone());
         tasks.spawn(async move {
           tokio::time::timeout(SYNC_WAIT, node.sync_circle(&store, &id, peer))
@@ -120,6 +184,9 @@ pub async fn circle_join(p2p: State<'_, P2p>, invite: String) -> Result<CircleIn
     let node = p2p.node(&mut inner).await?;
     let profile = inner.profile(node.id());
     inner.circles.join(&invite, profile)?;
+    for peer in &invite.peers {
+      node.remember(peer);
+    }
     (node, inner.circles.clone())
   };
   if invite.peers.iter().any(|p| p.id.to_string() == node.id()) {
@@ -183,6 +250,13 @@ pub async fn circle_publish(
     if size > manifest::MAX_BOOK_BYTES {
       return Err(format!("Too big to share: {}", item.path));
     }
+    let meta = crate::ebook::Book::open(&path)
+      .ok()
+      .map(|(book, _)| book.meta(&path));
+    let cover = match small_cover(&path) {
+      Some(bytes) => Some(node.add_cover(&id, bytes).await?.to_hex().to_string()),
+      None => None,
+    };
     entries.push(BookEntry {
       hash: hash.to_hex().to_string(),
       title: item
@@ -191,12 +265,15 @@ pub async fn circle_publish(
         .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| name.clone()),
       authors: item.authors.clone(),
-      lang: None,
+      lang: meta
+        .and_then(|m| m.language)
+        .and_then(|l| l.into_iter().find(|l| !l.trim().is_empty())),
       format: name
         .rsplit_once('.')
         .map(|(_, ext)| ext.to_ascii_lowercase()),
       size,
       book_hash: crate::books::partial_md5_file(&path).ok(),
+      cover,
       name,
       published_at: chrono::Utc::now().to_rfc3339(),
     });
@@ -272,42 +349,82 @@ pub async fn circle_download(
     .holders(&circle, &hash, &node.id())
     .ok_or("This book is not in the circle any more")?;
   let mut seen = HashSet::new();
-  let peers: Vec<iroh::EndpointId> = holders
+  let peers: Vec<EndpointId> = holders
     .iter()
-    .filter_map(|h| iroh::EndpointId::from_str(h).ok())
+    .filter_map(|h| EndpointId::from_str(h).ok())
     .filter(|h| seen.insert(*h))
     .collect();
   if peers.is_empty() {
     return Err("No other member holds this book".into());
   }
+  // who is online, how reached; also telling them this node is a member
+  let addrs = peers.iter().map(|p| EndpointAddr::new(*p)).collect();
+  let reached = probe(&node, &store, &circle, addrs).await;
+  if reached.is_empty() {
+    return Err("No member holding this book is online".into());
+  }
+  let relay_ok = relay_ok.unwrap_or(false);
+  // direct ones first
+  let mut usable: Vec<(EndpointId, PathKind)> = reached
+    .into_iter()
+    .filter(|(_, kind)| relay_ok || *kind != PathKind::Relay)
+    .collect();
+  if usable.is_empty() {
+    return Err(node::RELAY_STOP.into());
+  }
+  usable.sort_by_key(|(_, kind)| *kind == PathKind::Relay);
   let inbox = p2p_dir()?.join("inbox").join(&id);
   let task_id = id.clone();
   let task = tauri::async_runtime::spawn(async move {
+    let mut last = std::time::Instant::now();
+    let mut tell = |done: u64, path: PathKind| {
+      if last.elapsed() >= Duration::from_millis(200) {
+        last = std::time::Instant::now();
+        let _ = app.emit(
+          PROGRESS_EVENT,
+          Progress {
+            id: task_id.clone(),
+            done,
+            total: entry.size,
+            path,
+          },
+        );
+      }
+    };
     let mut last_err = String::new();
-    for peer in peers {
-      let mut last = std::time::Instant::now();
-      let res = node
-        .fetch_book(
-          iroh::EndpointAddr::new(peer),
+    if usable.len() > 1 {
+      // split between them; if that fails, one by one
+      let kind = if usable.iter().any(|(_, k)| *k == PathKind::Relay) {
+        PathKind::Relay
+      } else {
+        usable[0].1
+      };
+      let ids = usable.iter().map(|(id, _)| *id).collect();
+      match node
+        .fetch_book_from_many(
+          ids,
           blake3,
           &entry.name,
           entry.size,
           &inbox,
-          relay_ok.unwrap_or(false),
-          |done, path| {
-            if last.elapsed() >= Duration::from_millis(200) {
-              last = std::time::Instant::now();
-              let _ = app.emit(
-                PROGRESS_EVENT,
-                Progress {
-                  id: task_id.clone(),
-                  done,
-                  total: entry.size,
-                  path,
-                },
-              );
-            }
-          },
+          |done, _| tell(done, kind),
+        )
+        .await
+      {
+        Ok(received) => return Ok(vec![received]),
+        Err(e) => last_err = e,
+      }
+    }
+    for (peer, _) in usable {
+      let res = node
+        .fetch_book(
+          EndpointAddr::new(peer),
+          blake3,
+          &entry.name,
+          entry.size,
+          &inbox,
+          relay_ok,
+          &mut tell,
         )
         .await;
       match res {
@@ -328,4 +445,105 @@ pub async fn circle_download(
   let res = task.await;
   p2p.0.lock().await.receiving.remove(&id);
   res.unwrap_or_else(|_| Err("Canceled".into()))
+}
+
+/// The members of a circle online, by node id: how each is reached. The
+/// ones probed told this node is a member.
+#[tauri::command]
+pub async fn circle_online(
+  p2p: State<'_, P2p>,
+  id: String,
+) -> Result<HashMap<String, PathKind>> {
+  let (node, store) = {
+    let mut inner = p2p.0.lock().await;
+    (p2p.node(&mut inner).await?, inner.circles.clone())
+  };
+  let peers = store.peers(&id, &node.id());
+  let reached = probe(&node, &store, &id, peers).await;
+  Ok(
+    reached
+      .into_iter()
+      .map(|(id, kind)| (id.to_string(), kind))
+      .collect(),
+  )
+}
+
+/// The members of a circle whose catalogs are known.
+#[tauri::command]
+pub async fn circle_members(
+  p2p: State<'_, P2p>,
+  id: String,
+) -> Result<Vec<MemberInfo>> {
+  Ok(p2p.0.lock().await.circles.members(&id))
+}
+
+/// A member removed (or let back), by the creator: its books hidden, its
+/// devices not served by the members' apps once synced.
+#[tauri::command]
+pub async fn circle_block(
+  p2p: State<'_, P2p>,
+  id: String,
+  author: String,
+  blocked: bool,
+) -> Result<()> {
+  p2p.0.lock().await.circles.block(&id, &author, blocked)?;
+  p2p.sync_later(id);
+  Ok(())
+}
+
+/// A circle made anew, for removed members to lose it for good: this
+/// device's books in the new one, withdrawn from the old one, which is
+/// left. The new circle, with no member yet.
+#[tauri::command]
+pub async fn circle_rebuild(p2p: State<'_, P2p>, id: String) -> Result<CircleInfo> {
+  let (node, store, made) = {
+    let mut inner = p2p.0.lock().await;
+    let node = p2p.node(&mut inner).await?;
+    let profile = inner.profile(node.id());
+    let made = inner.circles.rebuild(&id, profile)?;
+    (node, inner.circles.clone(), made)
+  };
+  for key in store.my_keys() {
+    if let Some(hash) = key
+      .strip_prefix(&format!("{}/", made.id))
+      .and_then(|h| iroh_blobs::Hash::from_str(h).ok())
+    {
+      node.tag_book(&made.id, hash).await?;
+    }
+  }
+  store.write_mine(&id, |b| b.books.clear())?;
+  p2p.sync_circles(Some(id.clone())).await;
+  let inner = p2p.0.lock().await;
+  inner.circles.leave(&id)?;
+  node.set_allow(inner.allow());
+  node.keep_books(&inner.circles.my_keys()).await?;
+  Ok(made)
+}
+
+/// The cover of a book of a circle, a data URL: from the store, else from
+/// a holder.
+#[tauri::command]
+pub async fn circle_cover(
+  p2p: State<'_, P2p>,
+  circle: String,
+  hash: String,
+) -> Result<String> {
+  let (node, store) = {
+    let mut inner = p2p.0.lock().await;
+    (p2p.node(&mut inner).await?, inner.circles.clone())
+  };
+  let (entry, holders) = store
+    .holders(&circle, &hash, &node.id())
+    .ok_or("This book is not in the circle any more")?;
+  let cover = entry.cover.as_deref().ok_or("No cover")?;
+  let cover = iroh_blobs::Hash::from_str(cover).map_err(|_| "No cover")?;
+  let peers: Vec<EndpointId> = holders
+    .iter()
+    .filter_map(|h| EndpointId::from_str(h).ok())
+    .collect();
+  let bytes = node
+    .small_blob(cover, &peers, circle::MAX_COVER_BYTES as u64)
+    .await?;
+  let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+  Ok(format!("data:image/jpeg;base64,{data}"))
 }

@@ -96,10 +96,8 @@ impl Inner {
 
   /// What may be got from this node: the shares, the books of circles
   fn allow(&self) -> shares::Allow {
-    self
-      .shares
-      .allow(now())
-      .with_blobs(self.circles.my_hashes())
+    // the books of circles checked by the node, for members only
+    self.shares.allow(now())
   }
 
   /// this device in the circles it publishes in

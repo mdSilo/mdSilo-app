@@ -43,6 +43,8 @@ pub const MAX_ENTRIES: usize = 10_000;
 const MAX_FRAME: usize = 48 << 20;
 const MAX_NAME_CHARS: usize = 80;
 const MAX_DESCRIPTION_CHARS: usize = 1000;
+/// a cover thumbnail, at most
+pub const MAX_COVER_BYTES: usize = 32 * 1024;
 /// results of a search, at most
 pub const MAX_RESULTS: usize = 500;
 const MEMBER_CONTEXT: &[u8] = b"mdsilo-circle-member\0";
@@ -109,6 +111,10 @@ pub struct BookEntry {
   /// partial MD5, as the library's book hash: "in your library"
   #[serde(default)]
   pub book_hash: Option<String>,
+  /// BLAKE3 of a cover thumbnail (JPEG, at most `MAX_COVER_BYTES`), got
+  /// from the holders as the book
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub cover: Option<String>,
   pub published_at: String,
 }
 
@@ -139,6 +145,7 @@ impl BookEntry {
       size: self.size,
       name,
       book_hash: self.book_hash.clone().filter(|h| h.len() <= 64),
+      cover: self.cover.clone().filter(|c| is_hash(c)),
       published_at: clean(&self.published_at, 40),
     };
     let bytes = serde_json::to_vec(&entry).ok()?;
@@ -736,16 +743,6 @@ impl CircleStore {
     }
   }
 
-  /// The hashes of the books this device publishes, in any circle
-  pub fn my_hashes(&self) -> HashSet<String> {
-    let circles = self.lock();
-    circles
-      .values()
-      .filter_map(|c| c.catalogs.get(&c.state.author_id()))
-      .flat_map(|(_, b)| b.books.iter().map(|e| e.hash.clone()))
-      .collect()
-  }
-
   /// The books this device publishes, as `<circle>/<hash>`: those kept
   pub fn my_keys(&self) -> HashSet<String> {
     let circles = self.lock();
@@ -753,7 +750,12 @@ impl CircleStore {
       .values()
       .filter_map(|c| {
         let (_, b) = c.catalogs.get(&c.state.author_id())?;
-        Some(b.books.iter().map(|e| format!("{}/{}", c.state.id, e.hash)))
+        Some(
+          b.books
+            .iter()
+            .flat_map(hashes_of)
+            .map(|h| format!("{}/{h}", c.state.id)),
+        )
       })
       .flatten()
       .collect()
@@ -923,6 +925,137 @@ impl CircleStore {
     });
     found.truncate(MAX_RESULTS);
     found
+  }
+}
+
+/// the blobs of an entry: the book, its cover
+fn hashes_of(entry: &BookEntry) -> Vec<String> {
+  let mut hashes = vec![entry.hash.clone()];
+  hashes.extend(entry.cover.clone());
+  hashes
+}
+
+/// A member of a circle, as listed
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberInfo {
+  pub author: String,
+  pub name: Option<String>,
+  pub node_ids: Vec<String>,
+  pub books: usize,
+  /// removed by the creator
+  pub blocked: bool,
+  /// this device
+  pub me: bool,
+  pub creator: bool,
+}
+
+impl CircleStore {
+  /// The members whose catalogs are known, those removed too.
+  pub fn members(&self, id: &str) -> Vec<MemberInfo> {
+    let circles = self.lock();
+    let Some(data) = circles.get(id) else {
+      return vec![];
+    };
+    let blocked = data.blocked();
+    let me = data.state.author_id();
+    let mut list: Vec<MemberInfo> = data
+      .catalogs
+      .values()
+      .map(|(_, b)| MemberInfo {
+        author: b.author.clone(),
+        name: b.profile.name.clone(),
+        node_ids: b.profile.node_ids.clone(),
+        books: b.books.len(),
+        blocked: blocked.contains(b.author.as_str()),
+        me: b.author == me,
+        creator: b.author == data.state.creator,
+      })
+      .collect();
+    list.sort_by(|a, b| {
+      (b.creator, &a.name, &a.author).cmp(&(a.creator, &b.name, &b.author))
+    });
+    list
+  }
+
+  /// A member removed (or let back) by the creator: its entries not shown,
+  /// its nodes not served, by the members' apps.
+  pub fn block(&self, id: &str, author: &str, blocked: bool) -> Result<()> {
+    {
+      let circles = self.lock();
+      let data = circles.get(id).ok_or("No such circle")?;
+      if data.state.creator != data.state.author_id() {
+        return Err("Only the creator of the circle can remove members".into());
+      }
+      if author == data.state.creator {
+        return Err("The creator cannot be removed".into());
+      }
+    }
+    PublicKey::from_str(author).map_err(|_| "Not a member")?;
+    self.write_mine(id, |body| {
+      let meta = body.meta.get_or_insert_with(CircleMeta::default);
+      meta.blocked.retain(|a| a != author);
+      if blocked {
+        meta.blocked.push(author.to_string());
+      }
+    })
+  }
+
+  /// A new circle in place of one whose removed members must lose it for
+  /// good: same name and description, this device's books in it, no
+  /// member yet (to invite anew). The caller leaves the old one.
+  pub fn rebuild(&self, id: &str, profile: Profile) -> Result<CircleInfo> {
+    let (info, books) = {
+      let circles = self.lock();
+      let data = circles.get(id).ok_or("No such circle")?;
+      if data.state.creator != data.state.author_id() {
+        return Err("Only the creator of the circle can rebuild it".into());
+      }
+      let books = data
+        .catalogs
+        .get(&data.state.author_id())
+        .map(|(_, b)| b.books.clone())
+        .unwrap_or_default();
+      (data.info(), books)
+    };
+    let made = self.create(&info.name, &info.description, profile)?;
+    self.write_mine(&made.id, |body| body.books = books)?;
+    self.info(&made.id).ok_or_else(|| "No such circle".into())
+  }
+
+  /// A node may get a blob this device publishes: in a circle where it is
+  /// published, the node is a member's (by its profile, or by having synced
+  /// the circle, which needs its id), and not a removed member's.
+  pub fn may_get(
+    &self,
+    hash: &str,
+    node: &str,
+    synced: &HashMap<String, HashSet<String>>,
+  ) -> bool {
+    let circles = self.lock();
+    circles.values().any(|data| {
+      let me = data.state.author_id();
+      let published = data.catalogs.get(&me).is_some_and(|(_, b)| {
+        b.books
+          .iter()
+          .any(|e| hashes_of(e).iter().any(|h| h == hash))
+      });
+      if !published {
+        return false;
+      }
+      let blocked = data.blocked();
+      let removed = data.catalogs.values().any(|(_, b)| {
+        blocked.contains(b.author.as_str())
+          && b.profile.node_ids.iter().any(|n| n == node)
+      });
+      if removed {
+        return false;
+      }
+      let profiled = data
+        .members()
+        .any(|b| b.profile.node_ids.iter().any(|n| n == node));
+      profiled || synced.get(&data.state.id).is_some_and(|s| s.contains(node))
+    })
   }
 }
 
@@ -1137,6 +1270,7 @@ pub mod tests {
       size: 10,
       name: format!("{title}.epub"),
       book_hash: None,
+      cover: None,
       published_at: "2026-12-18T10:00:00Z".into(),
     }
   }
@@ -1307,8 +1441,46 @@ pub mod tests {
     c.accept(&info.id, b.newer_than(&info.id, &have));
     assert_eq!(c.list()[0].name, "Club");
 
+    // what a node may get: a member's, not a removed member's, nor a
+    // stranger's unless it synced the circle
+    let a_book = "a".repeat(64);
+    let c_node = SecretKey::generate().public().to_string();
+    let bo_node = b
+      .members(&info.id)
+      .into_iter()
+      .find(|m| m.me)
+      .unwrap()
+      .node_ids[0]
+      .clone();
+    let none = HashMap::new();
+    assert!(!a.may_get(&a_book, &c_node, &none));
+    let synced = HashMap::from([(info.id.clone(), HashSet::from([c_node.clone()]))]);
+    assert!(a.may_get(&a_book, &c_node, &synced));
+    // B removed: refused even if it synced
+    let have = a.summary(&info.id).unwrap();
+    a.accept(&info.id, b.newer_than(&info.id, &have));
+    let synced_b =
+      HashMap::from([(info.id.clone(), HashSet::from([bo_node.clone()]))]);
+    assert!(!a.may_get(&a_book, &bo_node, &synced_b));
+    // not published: not served
+    assert!(!a.may_get(&"f".repeat(64), &c_node, &synced));
+    let members = a.members(&info.id);
+    assert!(members.iter().any(|m| m.blocked && m.author == bo));
+    assert!(members[0].creator);
+    // only the creator removes
+    assert!(b.block(&info.id, &bo, true).is_err());
+    a.block(&info.id, &bo, false).unwrap();
+    assert!(a.may_get(&a_book, &bo_node, &synced_b));
+
+    let rebuilt = a.rebuild(&info.id, profile("Ann")).unwrap();
+    assert_ne!(rebuilt.id, info.id);
+    assert_eq!(rebuilt.name, "Club");
+    assert_eq!(rebuilt.mine, 1);
+    assert_eq!(rebuilt.members, 1);
+
     a.unpublish(&info.id, &["a".repeat(64)]).unwrap();
-    assert!(a.my_hashes().is_empty());
+    a.leave(&rebuilt.id).unwrap();
+    assert!(a.my_keys().is_empty());
     c.leave(&info.id).unwrap();
     assert!(c.is_empty());
     assert!(!dc.join(&info.id).exists());

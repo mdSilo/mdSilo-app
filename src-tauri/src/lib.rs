@@ -194,6 +194,11 @@ pub fn run() {
       p2p::circles::circle_search,
       p2p::circles::circle_sync,
       p2p::circles::circle_download,
+      p2p::circles::circle_online,
+      p2p::circles::circle_members,
+      p2p::circles::circle_block,
+      p2p::circles::circle_rebuild,
+      p2p::circles::circle_cover,
     ])
     // the main window gone, the app quits, other windows too
     .on_window_event(|window, event| {

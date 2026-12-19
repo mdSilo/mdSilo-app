@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { BaseModal } from "@/ui/BaseModal";
 import { ConfirmModal } from "@/ui/Dialogs";
 import { Spinner } from "@/ui/ui";
-import { tn, useT } from "@/i18n";
+import { tk, tn, useT } from "@/i18n";
 import {
   bookIdOf,
   importBookFile,
@@ -14,8 +14,12 @@ import {
   formatSize,
   onProgress,
   RELAY_STOP,
+  type PathKind,
 } from "./api";
 import {
+  blockMember,
+  circleCover,
+  circleMembers,
   createCircle,
   downloadFromCircle,
   downloadId,
@@ -26,16 +30,21 @@ import {
   leaveCircle,
   listCircles,
   onCircles,
+  onlineInCircle,
+  publishInCircle,
+  reachOf,
+  rebuildCircle,
   searchCircles,
   syncCircles,
   unpublishInCircle,
   type CircleBook,
   type CircleInfo,
+  type MemberInfo,
 } from "./circles";
 import { relayLimitOf, useShareConfig } from "./config";
 import ShareCode from "./ShareCode";
 
-type Form = "none" | "create" | "join" | "invite";
+type Form = "none" | "create" | "join" | "invite" | "members";
 
 /** a download going on, or done, by book (circle + hash) */
 type Got =
@@ -43,6 +52,8 @@ type Got =
   /** fell back to a relay, too big: asked */
   | { state: "relay" }
   | { state: "done"; path: string }
+  /** got, then offered in the circle too */
+  | { state: "offered" }
   | { state: "failed"; error: string };
 
 const keyOf = (b: CircleBook) => `${b.circle}/${b.hash}`;
@@ -73,6 +84,8 @@ export default function CirclesDialog({
   const [busy, setBusy] = useState(false);
   const [got, setGot] = useState<Record<string, Got>>({});
   const [leaving, setLeaving] = useState(false);
+  // the members online, by node id
+  const [online, setOnline] = useState<Record<string, PathKind>>({});
   // the downloads going on, cancelled if the dialog closes
   const downloads = useRef(new Set<string>());
 
@@ -84,8 +97,9 @@ export default function CirclesDialog({
       return [] as CircleInfo[];
     });
     setCircles(list);
-    if (circle && !list.some((c) => c.id === circle)) setCircle("");
-  }, [circle]);
+    // the one selected gone, e.g. left or rebuilt
+    setCircle((c) => (c && !list.some((l) => l.id === c) ? "" : c));
+  }, []);
 
   const search = useCallback(async () => {
     const found = await searchCircles(query, circle).catch((e: unknown) => {
@@ -103,9 +117,25 @@ export default function CirclesDialog({
     );
   }, [query, circle, ws]);
 
+  // who is online: probed, which also tells them this device is a member
+  const ids = (circles ?? []).map((c) => c.id).join(" ");
+  const probe = useCallback(async () => {
+    const found = await Promise.all(
+      ids
+        .split(" ")
+        .filter(Boolean)
+        .map((id) => onlineInCircle(id).catch(() => ({}))),
+    );
+    setOnline(Object.assign({}, ...found) as Record<string, PathKind>);
+  }, [ids]);
+
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    void probe();
+  }, [probe]);
 
   useEffect(() => {
     const timer = setTimeout(() => void search(), 200);
@@ -242,6 +272,7 @@ export default function CirclesDialog({
                   await syncCircles(circle);
                   await refresh();
                   await search();
+                  await probe();
                 })
               }
             >
@@ -290,6 +321,14 @@ export default function CirclesDialog({
               <span className="flex gap-1 ms-auto">
                 <button
                   className="btn btn-xs btn-ghost"
+                  onClick={() =>
+                    setForm(form === "members" ? "none" : "members")
+                  }
+                >
+                  {t("Members")}
+                </button>
+                <button
+                  className="btn btn-xs btn-ghost"
                   onClick={() => setForm(form === "invite" ? "none" : "invite")}
                 >
                   {t("Invite")}
@@ -306,6 +345,22 @@ export default function CirclesDialog({
               <p className="text-base-content/70">{selected.description}</p>
             ) : null}
             {form === "invite" ? <InviteForm circle={selected} /> : null}
+            {form === "members" ? (
+              <Members
+                circle={selected}
+                online={online}
+                onChanged={async () => {
+                  await refresh();
+                  await search();
+                }}
+                onRebuilt={async (made) => {
+                  await refresh();
+                  setCircle(made.id);
+                  setForm("invite");
+                  await search();
+                }}
+              />
+            ) : null}
           </section>
         ) : null}
 
@@ -338,7 +393,24 @@ export default function CirclesDialog({
                   allCircles={!circle}
                   owned={inLibrary.has(keyOf(book))}
                   got={got[keyOf(book)]}
+                  reach={reachOf(book, online)}
+                  canOffer={
+                    circles?.some((c) => c.id === book.circle && !c.readOnly) ??
+                    false
+                  }
                   onDownload={(relayOk) => void download(book, relayOk)}
+                  onOffer={(path) =>
+                    void run(async () => {
+                      await publishInCircle(book.circle, [
+                        { path, title: book.title, authors: book.authors },
+                      ]);
+                      setGot((all) => ({
+                        ...all,
+                        [keyOf(book)]: { state: "offered" },
+                      }));
+                      await refresh();
+                    })
+                  }
                   onWithdraw={() =>
                     void run(async () => {
                       await unpublishInCircle(book.circle, [book.hash]);
@@ -384,25 +456,60 @@ export default function CirclesDialog({
   );
 }
 
+/** the words for how a member is reached */
+const reachLabel = (reach: PathKind | undefined) =>
+  !reach
+    ? tk("Offline")
+    : reach === "relay"
+      ? tk("Online, through a relay")
+      : reach === "lan"
+        ? tk("Online, nearby")
+        : tk("Online");
+
+function Cover({ book }: { book: CircleBook }) {
+  const [url, setUrl] = useState<string | undefined>();
+  useEffect(() => {
+    let live = true;
+    void circleCover(book).then((u) => live && setUrl(u));
+    return () => {
+      live = false;
+    };
+  }, [book]);
+  return url ? (
+    <img src={url} alt="" className="object-cover w-8 h-12 rounded-sm" />
+  ) : (
+    <div className="w-8 h-12 rounded-sm bg-base-300" aria-hidden />
+  );
+}
+
 function BookRow({
   book,
   allCircles,
   owned,
   got,
+  reach,
+  canOffer,
   onDownload,
+  onOffer,
   onWithdraw,
 }: {
   book: CircleBook;
   allCircles: boolean;
   owned: boolean;
   got?: Got;
+  /** how its holders are reached, the best; none online if undefined */
+  reach?: PathKind;
+  /** this device may offer books in its circle */
+  canOffer: boolean;
   onDownload: (relayOk: boolean) => void;
+  onOffer: (path: string) => void;
   onWithdraw: () => void;
 }) {
   const t = useT();
   const holders = holdersOf(book);
   return (
     <li className="flex items-start gap-2 p-2 rounded-md bg-base-200">
+      <Cover book={book} />
       <div className="flex-1 min-w-0">
         <p className="font-medium truncate">{book.title}</p>
         <p className="text-xs truncate text-base-content/60">
@@ -419,6 +526,7 @@ function BookRow({
           {tn("Held by {names}", "Held by {names}", holders.length, {
             names: holders.join(", "),
           })}
+          {book.mine ? "" : ` · ${t(reachLabel(reach))}`}
           {owned ? ` · ${t("In your library")}` : ""}
         </p>
         {got?.state === "relay" ? (
@@ -443,7 +551,22 @@ function BookRow({
             : null}
         </span>
       ) : got?.state === "done" ? (
-        <span className="text-xs text-success">{t("Added")}</span>
+        <span className="flex items-center gap-2 text-xs">
+          <span className="text-success">{t("Added")}</span>
+          {canOffer ? (
+            <button
+              className="btn btn-xs btn-ghost"
+              title={t(
+                "Offer your copy in the circle too: others then get it from more members, faster.",
+              )}
+              onClick={() => onOffer(got.path)}
+            >
+              {t("Also offer it")}
+            </button>
+          ) : null}
+        </span>
+      ) : got?.state === "offered" ? (
+        <span className="text-xs text-success">{t("Added and offered")}</span>
       ) : (
         <button
           className="btn btn-xs btn-primary"
@@ -589,6 +712,140 @@ function InviteForm({ circle }: { circle: CircleInfo }) {
           "Whoever has this invite can join, as long as the circle lasts: a member invite cannot be taken back. Give it only to whom you want in the circle.",
         )}
       </p>
+    </div>
+  );
+}
+
+function Members({
+  circle,
+  online,
+  onChanged,
+  onRebuilt,
+}: {
+  circle: CircleInfo;
+  online: Record<string, PathKind>;
+  onChanged: () => Promise<void>;
+  onRebuilt: (made: CircleInfo) => Promise<void>;
+}) {
+  const t = useT();
+  const [members, setMembers] = useState<MemberInfo[] | undefined>();
+  const [error, setError] = useState("");
+  const [rebuilding, setRebuilding] = useState(false);
+
+  const load = useCallback(
+    () =>
+      circleMembers(circle.id)
+        .then(setMembers)
+        .catch((e: unknown) => setError(String(e))),
+    [circle.id],
+  );
+
+  useEffect(() => {
+    void load();
+  }, [load, circle.members]);
+
+  const act = async (work: () => Promise<unknown>) => {
+    setError("");
+    try {
+      await work();
+      await load();
+      await onChanged();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const anyRemoved = members?.some((m) => m.blocked) ?? false;
+
+  return (
+    <div className="flex flex-col gap-2">
+      {error ? <p className="text-error">{error}</p> : null}
+      {!members ? (
+        <Spinner />
+      ) : (
+        <ul className="flex flex-col gap-1">
+          {members.map((m) => {
+            const reach = m.me
+              ? undefined
+              : m.nodeIds.map((n) => online[n]).find(Boolean);
+            return (
+              <li key={m.author} className="flex items-center gap-2">
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    m.me || reach ? "bg-success" : "bg-base-300"
+                  }`}
+                  aria-hidden
+                />
+                <span
+                  className={`flex-1 min-w-0 truncate ${
+                    m.blocked ? "line-through text-base-content/50" : ""
+                  }`}
+                >
+                  {m.name || m.author.slice(0, 8)}
+                  <span className="text-xs text-base-content/60">
+                    {" · "}
+                    {[
+                      m.me ? t("You") : t(reachLabel(reach)),
+                      m.creator ? t("Creator") : "",
+                      m.blocked ? t("Removed") : "",
+                      tn("{count} book", "{count} books", m.books),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
+                </span>
+                {circle.creator && !m.me && !m.creator ? (
+                  <button
+                    className={`btn btn-xs btn-ghost ${
+                      m.blocked ? "" : "text-error"
+                    }`}
+                    onClick={() =>
+                      void act(() =>
+                        blockMember(circle.id, m.author, !m.blocked),
+                      )
+                    }
+                  >
+                    {m.blocked ? t("Let back") : t("Remove")}
+                  </button>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {circle.creator ? (
+        <>
+          <p className="text-xs text-base-content/60">
+            {t(
+              "A member removed sees no more books from the members whose apps have synced, and is not served by them. Whoever has the invite can still read the catalog: to keep them out for good, rebuild the circle.",
+            )}
+          </p>
+          <div className="flex justify-end">
+            <button
+              className={`btn btn-xs ${anyRemoved ? "btn-warning" : "btn-ghost"}`}
+              onClick={() => setRebuilding(true)}
+            >
+              {t("Rebuild the circle")}
+            </button>
+          </div>
+        </>
+      ) : null}
+      <ConfirmModal
+        title={t("Rebuild {name}?", { name: circle.name })}
+        message={t(
+          "A new circle is made with the same name and your books, and this one is left. Nobody is in the new one yet: invite again those you want in it.",
+        )}
+        confirmLabel={t("Rebuild")}
+        danger
+        isOpen={rebuilding}
+        onConfirm={() =>
+          void act(async () => {
+            const made = await rebuildCircle(circle.id);
+            await onRebuilt(made);
+          })
+        }
+        handleClose={() => setRebuilding(false)}
+      />
     </div>
   );
 }

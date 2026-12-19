@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { Received, ShareItem } from "./api";
+import type { PathKind, Received, ShareItem } from "./api";
 
 /**
  * Circles: invite-only groups sharing a catalog of books, searched here and
@@ -39,10 +39,24 @@ export type CircleBook = {
   size: number;
   name: string;
   bookHash?: string | null;
+  /** BLAKE3 of a small JPEG of its cover */
+  cover?: string | null;
   publishedAt: string;
   holders: Holder[];
   /** this device publishes it */
   mine: boolean;
+};
+
+export type MemberInfo = {
+  author: string;
+  name?: string | null;
+  nodeIds: string[];
+  books: number;
+  /** removed by the creator */
+  blocked: boolean;
+  /** this device */
+  me: boolean;
+  creator: boolean;
 };
 
 export const listCircles = () => invoke<CircleInfo[]>("circle_list");
@@ -79,6 +93,62 @@ export const downloadFromCircle = (
   hash: string,
   relayOk = false,
 ) => invoke<Received[]>("circle_download", { id, circle, hash, relayOk });
+
+/** the members online, by node id: how each is reached */
+export const onlineInCircle = (id: string) =>
+  invoke<Record<string, PathKind> | null>("circle_online", { id }).then(
+    (o) => o ?? {},
+  );
+
+export const circleMembers = (id: string) =>
+  invoke<MemberInfo[] | null>("circle_members", { id }).then((m) => m ?? []);
+
+/** by the creator: a member removed, or let back */
+export const blockMember = (id: string, author: string, blocked: boolean) =>
+  invoke<void>("circle_block", { id, author, blocked });
+
+/** a new circle in place of this one, which is left: no member yet */
+export const rebuildCircle = (id: string) =>
+  invoke<CircleInfo>("circle_rebuild", { id });
+
+const covers = new Map<string, Promise<string | undefined>>();
+
+/** the cover of a book of a circle, a data URL; got once */
+export function circleCover(book: CircleBook): Promise<string | undefined> {
+  if (!book.cover) return Promise.resolve(undefined);
+  const key = book.cover;
+  let got = covers.get(key);
+  if (!got) {
+    got = invoke<string>("circle_cover", {
+      circle: book.circle,
+      hash: book.hash,
+    })
+      .then((url) => url || undefined)
+      .catch(() => {
+        // a holder online later may send it
+        covers.delete(key);
+        return undefined;
+      });
+    covers.set(key, got);
+  }
+  return got;
+}
+
+/** how the holders of a book are reached, the best: undefined if none is online */
+export function reachOf(
+  book: CircleBook,
+  online: Record<string, PathKind>,
+): PathKind | undefined {
+  const kinds = book.holders.flatMap((h) =>
+    h.nodeIds.map((n) => online[n]).filter(Boolean),
+  );
+  return (
+    kinds.find((k) => k === "lan") ??
+    kinds.find((k) => k === "direct") ??
+    kinds.find((k) => k === "unknown") ??
+    kinds.find((k) => k === "relay")
+  );
+}
 
 /** told when a circle's catalog changed, by its id */
 export const onCircles = (handler: (id: string) => void): Promise<UnlistenFn> =>

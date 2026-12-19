@@ -6,6 +6,7 @@ use super::circle::{self, CircleProtocol, CircleStore};
 use super::manifest::{self, MANIFEST_NAME, Manifest};
 use super::offer::{self, Answer, Hello, Incoming, Offer, OfferProtocol, Request};
 use super::shares::Allow;
+use iroh::address_lookup::MemoryLookup;
 use iroh::endpoint::{Connection, presets};
 use iroh::protocol::Router;
 use iroh::{
@@ -13,6 +14,9 @@ use iroh::{
 };
 use iroh_blobs::api::TempTag;
 use iroh_blobs::api::blobs::{AddPathOptions, ImportMode};
+use iroh_blobs::api::downloader::{
+  DownloadOptions, DownloadProgressItem, Downloader, SplitStrategy,
+};
 use iroh_blobs::api::proto::BlobStatus;
 use iroh_blobs::api::remote::GetProgressItem;
 use iroh_blobs::format::collection::Collection;
@@ -167,10 +171,8 @@ pub struct Node {
   hellos: Mutex<HashMap<EndpointId, (Hello, Instant)>>,
   /// the circles synced by others, told, once taken
   circle_changes: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
-  /// the nodes that synced a circle with this one, by circle (C2: who may
-  /// get its books)
-  #[allow(dead_code)]
-  circle_members: Arc<Mutex<HashMap<String, HashSet<String>>>>,
+  /// the addresses known of other nodes, e.g. from an invite
+  memory: MemoryLookup,
 }
 
 impl Node {
@@ -203,11 +205,22 @@ impl Node {
     } else {
       None
     };
+    let memory = MemoryLookup::new();
+    if let Ok(lookups) = endpoint.address_lookup() {
+      lookups.add(memory.clone());
+    }
     let allow = Arc::new(RwLock::new(Allow::default()));
-    let blobs = BlobsProtocol::new(&store, Some(guard(allow.clone())));
+    let circle_members = Arc::new(Mutex::new(HashMap::new()));
+    let blobs = BlobsProtocol::new(
+      &store,
+      Some(guard(
+        allow.clone(),
+        circles.clone(),
+        circle_members.clone(),
+      )),
+    );
     let hello = Arc::new(RwLock::new(Hello::default()));
     let (offers, rx) = OfferProtocol::new(hello.clone());
-    let circle_members = Arc::new(Mutex::new(HashMap::new()));
     let (circle_proto, circle_rx) =
       CircleProtocol::new(circles, circle_members.clone());
     let router = Router::builder(endpoint)
@@ -227,7 +240,7 @@ impl Node {
       nearby_task,
       hellos: Mutex::new(HashMap::new()),
       circle_changes: Mutex::new(Some(circle_rx)),
-      circle_members,
+      memory,
     })
   }
 
@@ -331,6 +344,216 @@ impl Node {
     .map_err(|_| "The member cannot be reached".to_string())?
     .map_err(err)?;
     circle::sync(&conn, store, id).await
+  }
+
+  /// The addresses of a node, known: reached by its id alone after.
+  pub fn remember(&self, addr: &EndpointAddr) {
+    if !addr.addrs.is_empty() {
+      self.memory.add_endpoint_info(addr.clone());
+    }
+  }
+
+  /// Sync a circle with a node, telling how it is reached: a probe of a
+  /// holder before getting a book, which also tells it this node is a
+  /// member.
+  pub async fn probe_circle(
+    &self,
+    store: &CircleStore,
+    id: &str,
+    peer: EndpointAddr,
+  ) -> Result<PathKind> {
+    let conn = self
+      .endpoint()
+      .connect(peer, circle::ALPN)
+      .await
+      .map_err(err)?;
+    let kind = path_kind(&conn);
+    circle::sync(&conn, store, id).await?;
+    // a direct path found while syncing, else as connected
+    Ok(match path_kind(&conn) {
+      PathKind::Unknown => kind,
+      later => later,
+    })
+  }
+
+  /// A blob of the store kept for another circle too, e.g. when rebuilt.
+  pub async fn tag_book(&self, circle_id: &str, hash: Hash) -> Result<()> {
+    self
+      .store
+      .tags()
+      .set(
+        format!("{CIRCLE_TAG}{circle_id}/{hash}"),
+        HashAndFormat::raw(hash),
+      )
+      .await
+      .map_err(err)
+  }
+
+  /// A cover (a small JPEG) put in the store for a circle, kept by its tag.
+  pub async fn add_cover(&self, circle_id: &str, bytes: Vec<u8>) -> Result<Hash> {
+    let tag = self.store.add_bytes(bytes).temp_tag().await.map_err(err)?;
+    let hash = tag.hash();
+    self
+      .store
+      .tags()
+      .set(
+        format!("{CIRCLE_TAG}{circle_id}/{hash}"),
+        HashAndFormat::raw(hash),
+      )
+      .await
+      .map_err(err)?;
+    Ok(hash)
+  }
+
+  /// A small blob, e.g. a cover: from the store, else from a holder.
+  pub async fn small_blob(
+    &self,
+    hash: Hash,
+    peers: &[EndpointId],
+    most: u64,
+  ) -> Result<Vec<u8>> {
+    if let Ok(BlobStatus::Complete { size }) = self.store.blobs().status(hash).await
+      && size <= most
+    {
+      return self
+        .store
+        .blobs()
+        .get_bytes(hash)
+        .await
+        .map(|b| b.to_vec())
+        .map_err(err);
+    }
+    let _tag = self
+      .store
+      .tags()
+      .temp_tag(HashAndFormat::raw(hash))
+      .await
+      .map_err(err)?;
+    for peer in peers {
+      let Ok(Ok(conn)) = tokio::time::timeout(
+        HELLO_WAIT,
+        self
+          .endpoint()
+          .connect(EndpointAddr::new(*peer), iroh_blobs::ALPN),
+      )
+      .await
+      else {
+        continue;
+      };
+      let got = tokio::time::timeout(
+        CONNECT_WAIT,
+        self
+          .store
+          .remote()
+          .fetch(conn.clone(), HashAndFormat::raw(hash))
+          .complete(),
+      )
+      .await;
+      conn.close(0u32.into(), b"done");
+      if matches!(got, Ok(Ok(_)))
+        && let Ok(BlobStatus::Complete { size }) =
+          self.store.blobs().status(hash).await
+        && size <= most
+      {
+        return self
+          .store
+          .blobs()
+          .get_bytes(hash)
+          .await
+          .map(|b| b.to_vec())
+          .map_err(err);
+      }
+    }
+    Err("Not got".into())
+  }
+
+  /// Get a book from several holders at once, split between them; then
+  /// into `inbox` as `fetch_book`.
+  #[allow(clippy::too_many_arguments)]
+  pub async fn fetch_book_from_many(
+    &self,
+    peers: Vec<EndpointId>,
+    hash: Hash,
+    name: &str,
+    size: u64,
+    inbox: &Path,
+    mut progress: impl FnMut(u64, PathKind),
+  ) -> Result<Received> {
+    let _tag = self
+      .store
+      .tags()
+      .temp_tag(HashAndFormat::raw(hash))
+      .await
+      .map_err(err)?;
+    let downloader = Downloader::new(&self.store, self.endpoint());
+    let most = size.min(manifest::MAX_BOOK_BYTES);
+    let mut stream = downloader
+      .download_with_opts(DownloadOptions::new(
+        HashAndFormat::raw(hash),
+        peers,
+        SplitStrategy::Split,
+      ))
+      .stream()
+      .await
+      .map_err(err)?;
+    let mut failed = false;
+    while let Some(item) = stream.next().await {
+      match item {
+        DownloadProgressItem::Progress(done) => {
+          if done > most {
+            return Err("The book is bigger than its entry tells".into());
+          }
+          progress(done, PathKind::Unknown);
+        }
+        DownloadProgressItem::DownloadError => failed = true,
+        DownloadProgressItem::Error(e) => {
+          return Err(format!("The transfer failed: {e}"));
+        }
+        _ => {}
+      }
+    }
+    if failed {
+      return Err("No holder could send the book".into());
+    }
+    self.export_book(hash, name, inbox).await
+  }
+
+  /// A book got, from the store into `inbox`: whole, a book, not too big.
+  async fn export_book(
+    &self,
+    hash: Hash,
+    name: &str,
+    inbox: &Path,
+  ) -> Result<Received> {
+    let got = match self.store.blobs().status(hash).await.map_err(err)? {
+      BlobStatus::Complete { size } => size,
+      _ => return Err(format!("{name} was not received whole")),
+    };
+    if got > manifest::MAX_BOOK_BYTES {
+      return Err(format!("{name} is too big"));
+    }
+    let safe = manifest::safe_file_name(name)
+      .filter(|n| manifest::is_book_name(n))
+      .ok_or("Not a book")?;
+    std::fs::create_dir_all(inbox).map_err(err)?;
+    let target = unique_path(inbox, &safe);
+    self
+      .store
+      .blobs()
+      .export(hash, &target)
+      .finish()
+      .await
+      .map_err(err)?;
+    Ok(Received {
+      kind: manifest::ItemKind::Book,
+      name: target
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or(safe),
+      path: target,
+      size: got,
+      for_name: None,
+    })
   }
 
   /// A book put in the store to publish it in a circle (in place, not
@@ -443,35 +666,7 @@ impl Node {
       }
     }
     conn.close(0u32.into(), b"done");
-    let got = match self.store.blobs().status(hash).await.map_err(err)? {
-      BlobStatus::Complete { size } => size,
-      _ => return Err(format!("{name} was not received whole")),
-    };
-    if got > manifest::MAX_BOOK_BYTES {
-      return Err(format!("{name} is too big"));
-    }
-    let safe = manifest::safe_file_name(name)
-      .filter(|n| manifest::is_book_name(n))
-      .ok_or("Not a book")?;
-    std::fs::create_dir_all(inbox).map_err(err)?;
-    let target = unique_path(inbox, &safe);
-    self
-      .store
-      .blobs()
-      .export(hash, &target)
-      .finish()
-      .await
-      .map_err(err)?;
-    Ok(Received {
-      kind: manifest::ItemKind::Book,
-      name: target
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or(safe),
-      path: target,
-      size: got,
-      for_name: None,
-    })
+    self.export_book(hash, name, inbox).await
   }
 
   pub fn set_allow(&self, allow: Allow) {
@@ -832,25 +1027,51 @@ async fn hello_of(ep: &Endpoint, to: EndpointAddr) -> Result<Hello> {
 
 /// The requests for what is not shared refused; nor many hashes at once,
 /// which would go around the check.
-fn guard(allow: Arc<RwLock<Allow>>) -> EventSender {
+/// The books of circles, to their members only: the node asking known by
+/// its connection.
+fn guard(
+  allow: Arc<RwLock<Allow>>,
+  circles: Arc<CircleStore>,
+  synced: Arc<Mutex<HashMap<String, HashSet<String>>>>,
+) -> EventSender {
   let mask = EventMask {
+    connected: iroh_blobs::provider::events::ConnectMode::Notify,
     get: RequestMode::Intercept,
     get_many: RequestMode::Disabled,
     ..EventMask::DEFAULT
   };
   let (tx, mut rx) = EventSender::channel(32, mask);
   tokio::spawn(async move {
+    // the node of each connection, told before its requests
+    let mut peers: HashMap<u64, String> = HashMap::new();
     while let Some(msg) = rx.recv().await {
-      if let ProviderMessage::GetRequestReceived(msg) = msg {
-        let hash = msg.request.hash.to_hex().to_string();
-        let as_blob = msg.request.ranges.is_blob();
-        let ok = allow.read().is_ok_and(|a| a.allows(&hash, as_blob));
-        let res = if ok {
-          Ok(())
-        } else {
-          Err(AbortReason::Permission)
-        };
-        msg.tx.send(res).await.ok();
+      match msg {
+        ProviderMessage::ClientConnectedNotify(msg) => {
+          if let Some(id) = msg.endpoint_id {
+            peers.insert(msg.connection_id, id.to_string());
+          }
+        }
+        ProviderMessage::ConnectionClosed(msg) => {
+          peers.remove(&msg.connection_id);
+        }
+        ProviderMessage::GetRequestReceived(msg) => {
+          let hash = msg.request.hash.to_hex().to_string();
+          let as_blob = msg.request.ranges.is_blob();
+          let shared = allow.read().is_ok_and(|a| a.allows(&hash, as_blob));
+          let ok = shared
+            || (as_blob
+              && peers.get(&msg.connection_id).is_some_and(|peer| {
+                let synced = synced.lock().map(|s| s.clone()).unwrap_or_default();
+                circles.may_get(&hash, peer, &synced)
+              }));
+          let res = if ok {
+            Ok(())
+          } else {
+            Err(AbortReason::Permission)
+          };
+          msg.tx.send(res).await.ok();
+        }
+        _ => {}
       }
     }
   });
@@ -1234,7 +1455,8 @@ mod tests {
   }
 
   /// A circle: A makes it and publishes a book; C joins by an invite,
-  /// syncs the catalog, finds the book and gets it from A.
+  /// syncs the catalog, finds the book and gets it from A, not D who is no
+  /// member; E not once removed, then from A and B at once.
   #[tokio::test(flavor = "multi_thread")]
   async fn shares_books_in_a_circle() {
     use super::super::circle::{Invite, Profile, tests::entry};
@@ -1271,7 +1493,6 @@ mod tests {
         }],
       )
       .unwrap();
-    node_a.set_allow(Allow::default().with_blobs(store_a.my_hashes()));
 
     let invite = store_a
       .invite(&info.id, false, vec![node_a.local_addr()])
@@ -1304,21 +1525,106 @@ mod tests {
       .await
       .unwrap();
     assert_eq!(std::fs::read(&received.path).unwrap(), book);
+    // not served to a node not in the circle
+    let d = dir.join("d");
+    let node_d = Node::start(&d, SecretKey::generate(), &net).await.unwrap();
+    let outsider = node_d
+      .fetch_book(
+        node_a.local_addr(),
+        hash,
+        "Moby Dick.epub",
+        size,
+        &dir.join("inbox3"),
+        true,
+        |_, _| {},
+      )
+      .await;
+    assert!(outsider.is_err());
+
+    // B joins, holds the same book: C gets it from both
+    let store_b = Arc::new(CircleStore::open(&dir.join("cb")));
+    let b = dir.join("b");
+    let node_b = Node::start_with(&b, SecretKey::generate(), &net, store_b.clone())
+      .await
+      .unwrap();
+    store_b.join(&invite, profile(&node_b)).unwrap();
+    let (hash_b, _) = node_b.add_book(&info.id, &book_path).await.unwrap();
+    assert_eq!(hash_b, hash);
+    store_b
+      .publish(
+        &info.id,
+        vec![super::super::circle::BookEntry {
+          size,
+          ..entry(&hex, "Moby Dick")
+        }],
+      )
+      .unwrap();
+    node_b
+      .sync_circle(&store_b, &info.id, node_a.local_addr())
+      .await
+      .unwrap();
+    // E joins: removed by A, not served by A; let back, gets the book
+    // from A and B at once
+    let store_e = Arc::new(CircleStore::open(&dir.join("ce")));
+    let e = dir.join("e");
+    let node_e = Node::start_with(&e, SecretKey::generate(), &net, store_e.clone())
+      .await
+      .unwrap();
+    store_e.join(&invite, profile(&node_e)).unwrap();
+    for peer in [node_a.local_addr(), node_b.local_addr()] {
+      node_e.remember(&peer);
+      let kind = node_e.probe_circle(&store_e, &info.id, peer).await.unwrap();
+      assert_ne!(kind, PathKind::Relay);
+    }
+    let (_, holders) = store_e.holders(&info.id, &hex, &node_e.id()).unwrap();
+    assert_eq!(holders.len(), 2);
+    let author_e = store_e
+      .members(&info.id)
+      .into_iter()
+      .find(|m| m.me)
+      .unwrap()
+      .author;
+    store_a.block(&info.id, &author_e, true).unwrap();
+    let removed = node_e
+      .fetch_book(
+        node_a.local_addr(),
+        hash,
+        "Moby Dick.epub",
+        size,
+        &dir.join("inbox5"),
+        true,
+        |_, _| {},
+      )
+      .await;
+    assert!(removed.is_err());
+    store_a.block(&info.id, &author_e, false).unwrap();
+    let both = node_e
+      .fetch_book_from_many(
+        vec![node_a.endpoint_id(), node_b.endpoint_id()],
+        hash,
+        "Moby Dick.epub",
+        size,
+        &dir.join("inbox4"),
+        |_, _| {},
+      )
+      .await
+      .unwrap();
+    assert_eq!(std::fs::read(&both.path).unwrap(), book);
+    node_e.shutdown().await;
 
     // A syncs with C: C told its circle changed
     store_a
       .unpublish(&info.id, std::slice::from_ref(&hex))
       .unwrap();
-    node_a.set_allow(Allow::default().with_blobs(store_a.my_hashes()));
     node_a
       .sync_circle(&store_a, &info.id, node_c.local_addr())
       .await
       .unwrap();
     assert_eq!(changes.recv().await.as_deref(), Some(info.id.as_str()));
-    assert!(store_c.search("moby", None).is_empty());
+    // withdrawn by A: held by B only
+    let (_, holders) = store_c.holders(&info.id, &hex, &node_c.id()).unwrap();
+    assert_eq!(holders, vec![node_b.id()]);
     // withdrawn: not served any more, to a node that has not got it
-    let d = dir.join("d");
-    let node_d = Node::start(&d, SecretKey::generate(), &net).await.unwrap();
     let other = dir.join("inbox2");
     let res = node_d
       .fetch_book(
@@ -1333,6 +1639,7 @@ mod tests {
       .await;
     assert!(res.is_err());
     node_d.shutdown().await;
+    node_b.shutdown().await;
     node_a.shutdown().await;
     node_c.shutdown().await;
     std::fs::remove_dir_all(&dir).unwrap();

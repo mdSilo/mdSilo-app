@@ -69,3 +69,13 @@ What the automated tests cannot cover: real networks, two machines, the UI. See 
 40. B goes offline, A offers another book, B comes back: after the sync B finds it.
 41. B *Leave*: confirmed, the circle is gone on B; after a sync A shows 1 member less and B's books are gone.
 42. With A and B both holding a book and A offline: *Get* on C still works, from B.
+
+## Circles, step C2 (M5)
+
+43. Open *Circles* on C with A and B online: their books show "Online" (or "Online, nearby" on the same LAN); quit mdSilo on A, *Sync now*: A's books show "Offline".
+44. A and B both hold a big book (B used *Also offer it*); C gets it: it comes from both (both upload, in a network monitor); quit A midway: the download still finishes.
+45. A offers a book with a cover: C sees the cover; a book with no cover shows a blank one.
+46. On B, *Get* a book, then *Also offer it*: "Added and offered"; C now sees B among its holders. In a read-only circle the button is not shown.
+47. A device not in the circle that knows the hash (from a log) cannot get the book from A.
+48. On A (creator), *Members*: B and C listed, with their books; *Remove* C: after a sync, B no longer shows C's books, and C's *Get* from A fails; *Let back*: works again. Non-creators see no *Remove*.
+49. On A, *Rebuild the circle*: warned, then a new "Club" with A's books and its invite; the old one is gone on A; after a sync B and C no longer find A's books in the old circle. B joins the new one with the new invite.

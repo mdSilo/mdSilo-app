@@ -175,4 +175,110 @@ describe("CirclesDialog", () => {
     );
     await waitFor(() => expect(queries).toContain("moby"));
   });
+
+  it("tells who is online, shows covers, and offers a book got", async () => {
+    const published: unknown[] = [];
+    mockInvoke(invoke, {
+      circle_list: [club],
+      circle_search: [
+        bookOf("Moby Dick", { cover: "e".repeat(64) }),
+        bookOf("Typee", {
+          holders: [{ author: "f".repeat(64), nodeIds: ["9".repeat(64)] }],
+        }),
+      ],
+      circle_online: { ["d".repeat(64)]: "lan" },
+      circle_cover: "data:image/jpeg;base64,AAAA",
+      circle_download: [
+        { kind: "book", name: "x.epub", path: "/inbox/x.epub", size: 1 },
+      ],
+      circle_publish: (args: Record<string, unknown>) => {
+        published.push(args);
+        return 1;
+      },
+      receive_clear: undefined,
+    });
+    render(<CirclesDialog ws="/ws" onClose={() => {}} onAdded={() => {}} />);
+    expect(await screen.findByText(/Online, nearby/)).toBeInTheDocument();
+    expect(screen.getByText(/Offline/)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(document.querySelector("img")?.getAttribute("src")).toBe(
+        "data:image/jpeg;base64,AAAA",
+      ),
+    );
+    await userEvent.click(screen.getAllByRole("button", { name: "Get" })[0]);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Also offer it" }),
+    );
+    expect(await screen.findByText("Added and offered")).toBeInTheDocument();
+    expect(published).toEqual([
+      {
+        id: club.id,
+        items: [
+          {
+            path: "/ws/reading/Moby Dick.epub",
+            title: "Moby Dick",
+            authors: ["Herman Melville"],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("removes a member, and rebuilds the circle", async () => {
+    const blocked: unknown[] = [];
+    let circles = [club];
+    const fresh = { ...club, id: "e".repeat(64), members: 1 };
+    const members = [
+      {
+        author: club.author,
+        name: "Me",
+        nodeIds: [],
+        books: 1,
+        blocked: false,
+        me: true,
+        creator: true,
+      },
+      {
+        author: "b".repeat(64),
+        name: "Bo",
+        nodeIds: ["d".repeat(64)],
+        books: 1,
+        blocked: false,
+        me: false,
+        creator: false,
+      },
+    ];
+    mockInvoke(invoke, {
+      circle_list: () => circles,
+      circle_search: [],
+      circle_members: () => members,
+      circle_block: (args: Record<string, unknown>) => {
+        blocked.push([args.author, args.blocked]);
+        members[1] = { ...members[1], blocked: Boolean(args.blocked) };
+      },
+      circle_rebuild: () => {
+        circles = [fresh];
+        return fresh;
+      },
+      circle_invite: INVITE,
+      p2p_qr: "<svg/>",
+    });
+    render(<CirclesDialog ws="/ws" onClose={() => {}} onAdded={() => {}} />);
+    await screen.findByRole("option", { name: "Club" });
+    await userEvent.selectOptions(screen.getByLabelText("Circle"), club.id);
+    await userEvent.click(screen.getByRole("button", { name: "Members" }));
+    expect(await screen.findByText("Bo")).toBeInTheDocument();
+    // oneself and the creator: not removed
+    expect(screen.getAllByRole("button", { name: "Remove" }).length).toBe(1);
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+    expect(
+      await screen.findByRole("button", { name: "Let back" }),
+    ).toBeInTheDocument();
+    expect(blocked).toEqual([["b".repeat(64), true]]);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Rebuild the circle" }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Rebuild" }));
+    expect(await screen.findByDisplayValue(INVITE)).toBeInTheDocument();
+  });
 });

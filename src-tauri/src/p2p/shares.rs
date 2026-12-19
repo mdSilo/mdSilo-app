@@ -86,12 +86,6 @@ pub struct Allow {
 }
 
 impl Allow {
-  /// Single blobs got too, e.g. the books published in circles.
-  pub fn with_blobs(mut self, hashes: impl IntoIterator<Item = String>) -> Self {
-    self.roots_and_blobs.extend(hashes);
-    self
-  }
-
   /// A request for the hash: a collection (its hash seq and children) only
   /// if shared as such, a single blob if any share holds it.
   pub fn allows(&self, hash: &str, as_blob: bool) -> bool {
