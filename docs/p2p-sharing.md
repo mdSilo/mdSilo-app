@@ -62,7 +62,7 @@ Rust src-tauri/src/p2p/
 iroh (Endpoint, relays, hole punching, address lookup) + iroh-blobs (BLAKE3, collections, transfer)
 ```
 
-As implemented: sharing and receiving live in `node.rs` (with the path watching), the manifest in `manifest.rs`, the share list in `shares.rs`, the DRM check in `drm.rs`. The settings are in `config.rs` (M3).
+As implemented: sharing and receiving live in `node.rs` (with the path watching), the manifest in `manifest.rs`, the share list in `shares.rs`, the DRM check in `drm.rs`. The settings are in `config.rs` (M3); books sent to a device and the devices nearby in `offer.rs` (M4).
 
 **Dependencies**: `iroh`, `iroh-blobs`; for circles (§16), also `iroh-docs` and the `iroh-gossip` it depends on. Address lookup defaults to n0's DNS (pkarr); LAN mDNS lookup and Mainline DHT lookup are enabled through iroh features or separate crates. `iroh-relay` is added later if an embedded relay is needed (see M4).
 
@@ -199,6 +199,9 @@ Then choose *My own relays* with `https://relay.example.com`. Both sides need a 
 | `p2p_status` | → `{ enabled, running, nodeId }` | |
 | `p2p_config` / `p2p_set_config` | settings → `{ config, nodeId, waiting }` | turning sharing off stops the node; changing relays or lookup restarts it (after the transfers going on) |
 | `p2p_reset_identity` | → `{ config, nodeId, waiting }` | stops every share, a new key |
+| `p2p_nearby` | → `{ id, name, accepting, mine }[]` | the mdSilo devices found by mDNS, each asked for a hello; starts the node |
+| `send_books` | `items, to, toName` → `{ accepted, reason }` | a share for an hour, offered to the node `to`; waits for its answer (up to 2 minutes), stops the share if not accepted |
+| `offer_answer` | `id, accept` | answers an offer told by the `p2p://offer` event `{ id, from, fromName, mine, titles, size, ticket }` |
 | `share_create` | `paths, withAnnotations, expiresIn` → `{ id, ticket }` | paths relative to the workspace |
 | `share_list` | → `Share[]` | |
 | `share_revoke` | `id` | |
@@ -230,7 +233,8 @@ All commands run on tokio and never block the UI. Errors become messages users u
 - **IP exposure**: on a direct connection the peer sees your IP. Settings says so, and offers a "LAN only" mode.
 - **Received content is not trusted**: the manifest is for display only; file names are cleaned; format and size are checked; BLAKE3 verification is done by iroh-blobs.
 - **DRM**: an EPUB whose `META-INF/encryption.xml` lists encrypted entries beyond font obfuscation is refused for sharing, with the reason shown.
-- **Not resident**: with nothing to share, the node is not started and nothing listens in the background.
+- **Not resident**: with nothing to share, the node is not started and nothing listens in the background, unless *Receive books sent by other devices* is on (M4): then it runs while mdSilo is open, and the devices in the same network see its node id (mDNS) and its display name (by asking).
+- **Books sent (M4)**: an offer is answered by the user, except from a device in *My devices*, recognised by the node id the connection proves, never by a name. An offer must carry a share of the sender's own node. At most 4 offers wait at once; the rest are declined as busy.
 
 ## 12. Mobile (later)
 
@@ -314,6 +318,35 @@ All commands run on tokio and never block the UI. Errors become messages users u
   - The by-hand `over_the_internet` test passes with the new endpoint builder.
   - Frontend: `src/share/SharingSettings.test.tsx` covers saving your own relays, LAN only hiding the relay and lookup settings, refused settings, a new node id after confirming, and relay URL parsing and limits.
 - Not measured: the size added by the two lookup crates.
+
+### M4 implementation notes (2026-12-18, `p2p` branch)
+
+- **A protocol of mdSilo's own** (`p2p/offer.rs`, ALPN `mdsilo/offer/1`). Each connection carries one request on one stream, as JSON (at most 64 KiB), and gets one answer.
+  - `hello` answers with the display name and whether the device takes offers.
+  - `offer` carries `{ ticket, fromName, titles, size }` and answers `{ accepted, reason }`. The reason is `declined`, `off`, `busy`, `timeout` or `invalid`.
+  - An offer that is accepted is then previewed and received like any share code, with the same relay policy, inbox and import.
+- **Sending**: the share dialog has two tabs, *Share code* and *Send to a device*.
+  - The device list shows *My devices* (from the settings, reached by node id, nearby or over the internet through the address lookup) and *Nearby devices* (found by mDNS, polled every 3 seconds; a device that is not receiving cannot be picked).
+  - Sending makes a share that lasts an hour (listed in *Shared books* as "Sent to …"), offers it, and waits for the answer. If it is not accepted, the share stops at once.
+  - A nearby device can be added to *My devices* from the list.
+- **Receiving**: the setting *Receive books sent by other devices* (off by default) keeps the node running while mdSilo is open, so the devices nearby find it.
+  - Offers reach the frontend as `p2p://offer`. `OfferPrompt` (mounted in `App.tsx`, desktop only) asks "<name> wants to send you N books", with an option to make the sender one of *My devices*.
+  - Offers from *My devices* are accepted at once, and the receive dialog opens and receives by itself (it still asks before going over a relay past the limit).
+  - With no workspace open, offers are declined. An offer not answered in 2 minutes is declined, and the prompt goes away.
+  - The library refreshes when books arrive (`mdsilo:books-received`).
+- **mDNS**: now under mdSilo's own service name `mdsilo1`, so only mdSilo nodes are found. The display name is not put in the lookup's user data, because that would also be published to n0 DNS and the DHT; a `hello` asks for it, and hellos are cached for 30 seconds. The mDNS service is built after the endpoint binds; if it cannot run, it is left out and the error logged.
+- **My devices**: in Settings > Sharing, added by node id (64 hex digits, not this device's own) and a name, or from the nearby list or an offer. At most 32. Ids are checked and normalised in Rust.
+- **Not done**: the embedded `iroh-relay`, the optional part of M4. It would pull in the relay server and its TLS and ACME stack for few users, and a relay of one's own (§8.1) already covers the need. Left for later, if asked for.
+- Tests:
+  - Rust: 29 in `p2p`, two of them ignored. New:
+    - the offer protocol over loopback: hello, declined while not receiving, accepted, declined, another node's share refused, a broken ticket refused
+    - device checks in the config
+    - offer tidying and request parsing
+    - the ignored `finds_nodes_nearby` (two nodes found by mDNS and greeted), run by hand and passing
+  - Frontend:
+    - `OfferPrompt.test.tsx`: ask then accept and add as my device, decline, accepted at once from my devices, declined with no workspace
+    - `ShareDialog.test.tsx`: sent and accepted; declined because the device does not receive, then back
+    - a test of adding a device in `SharingSettings.test.tsx`
 
 ## 15. Tests
 

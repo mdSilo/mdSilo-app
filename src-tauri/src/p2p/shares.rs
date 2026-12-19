@@ -23,6 +23,9 @@ pub struct Share {
   pub created_at: i64,
   /// unix seconds; none: until stopped
   pub expires_at: Option<i64>,
+  /// sent to this device (its name or id), not given as a code
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub to: Option<String>,
 }
 
 impl Share {
@@ -107,6 +110,7 @@ mod tests {
       ticket: String::new(),
       created_at: 0,
       expires_at,
+      to: None,
     }
   }
 

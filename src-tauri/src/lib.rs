@@ -181,6 +181,9 @@ pub fn run() {
       p2p::p2p_config,
       p2p::p2p_set_config,
       p2p::p2p_reset_identity,
+      p2p::p2p_nearby,
+      p2p::send_books,
+      p2p::offer_answer,
     ])
     // the main window gone, the app quits, other windows too
     .on_window_event(|window, event| {
@@ -200,7 +203,7 @@ pub fn run() {
       app.listen_any("unlisten_dir", |_| files::unlisten_dir());
       // books received and not imported, then the shares still going on
       p2p::clear_inbox();
-      app.state::<p2p::P2p>().resume();
+      app.state::<p2p::P2p>().resume(app.handle().clone());
       Ok(())
     })
     .run(tauri::generate_context!())

@@ -1,0 +1,60 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { invoke } from "@tauri-apps/api/core";
+import { mockInvoke } from "@/testUtils";
+import type { NearbyDevice } from "./api";
+import ShareDialog from "./ShareDialog";
+
+const ID = "d".repeat(64);
+const nearby: NearbyDevice[] = [
+  { id: ID, name: "Laptop", accepting: true, mine: false },
+  { id: "e".repeat(64), name: "Desk", accepting: false, mine: false },
+];
+
+async function sendToLaptop() {
+  render(
+    <ShareDialog
+      books={[{ path: "/ws/reading/a.epub", title: "A Book" }]}
+      onClose={() => {}}
+    />,
+  );
+  await userEvent.click(screen.getByRole("tab", { name: "Send to a device" }));
+  expect(await screen.findByText("Laptop")).toBeInTheDocument();
+  const sends = screen.getAllByRole("button", { name: "Send" });
+  // the device not receiving: not to send to
+  expect(sends[1]).toBeDisabled();
+  await userEvent.click(sends[0]);
+}
+
+describe("ShareDialog: sent to a device", () => {
+  it("sends the books, and tells they were accepted", async () => {
+    const sent: unknown[] = [];
+    mockInvoke(invoke, {
+      file_exist: false,
+      p2p_nearby: nearby,
+      send_books: (args: Record<string, unknown>) => {
+        sent.push([args.to, args.toName]);
+        return { accepted: true };
+      },
+    });
+    await sendToLaptop();
+    expect(
+      await screen.findByText("Laptop accepted: the books are on their way."),
+    ).toBeInTheDocument();
+    expect(sent).toEqual([[ID, "Laptop"]]);
+  });
+
+  it("tells why the books were not taken", async () => {
+    mockInvoke(invoke, {
+      file_exist: false,
+      p2p_nearby: nearby,
+      send_books: { accepted: false, reason: "off" },
+    });
+    await sendToLaptop();
+    expect(
+      await screen.findByText(/Laptop does not receive books sent/),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByText("Laptop")).toBeInTheDocument();
+  });
+});

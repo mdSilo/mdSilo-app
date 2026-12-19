@@ -6,6 +6,7 @@
 //! - shares.rs: the books being shared, until when, what may be got.
 //! - node.rs: the iroh endpoint and blob store; shares and receives.
 //! - config.rs: the settings, how the node finds others.
+//! - offer.rs: books sent to a device, the devices nearby.
 //!
 //! The node runs only while there is something to share or receive: started
 //! when needed, stopped when the last share ends (checked every minute).
@@ -17,6 +18,7 @@ pub mod drm;
 pub mod identity;
 pub mod manifest;
 pub mod node;
+pub mod offer;
 pub mod shares;
 
 use config::Config;
@@ -24,6 +26,7 @@ use iroh_blobs::ticket::BlobTicket;
 use iroh_tickets::Ticket;
 use manifest::{Item, ItemKind, Manifest, Sender};
 use node::{Node, PathKind, Pending, Received};
+use offer::{Answer, Hello, Incoming, Offer};
 use serde::{Deserialize, Serialize};
 use shares::{Share, Shares};
 use std::collections::HashMap;
@@ -32,13 +35,16 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::AbortHandle;
 
 /// the prefix of a ticket of mdSilo, before iroh's
 const TICKET_PREFIX: &str = "mdsilo:";
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 const PROGRESS_EVENT: &str = "p2p://progress";
+const OFFER_EVENT: &str = "p2p://offer";
+/// books sent to a device: shared so long, to be got
+const SENT_EXPIRES_IN: i64 = 60 * 60;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -54,6 +60,7 @@ fn p2p_dir() -> Result<PathBuf> {
 
 #[derive(Default)]
 struct Inner {
+  app: Option<AppHandle>,
   node: Option<Arc<Node>>,
   config: Config,
   shares: Shares,
@@ -61,6 +68,8 @@ struct Inner {
   pending: HashMap<String, Arc<Pending>>,
   /// transfers going on, by id
   receiving: HashMap<String, AbortHandle>,
+  /// offers of others waiting for the user, by id
+  offers: HashMap<String, oneshot::Sender<Answer>>,
   /// a sweeper running
   sweeping: bool,
   /// the network changed while receiving: the node to start anew after
@@ -72,6 +81,17 @@ impl Inner {
     self.shares.list.is_empty()
       && self.pending.is_empty()
       && self.receiving.is_empty()
+      && self.offers.is_empty()
+      && !self.config.listen
+  }
+
+  /// what this device tells who says hello
+  fn hello(&self) -> Hello {
+    let name = self.config.display_name.trim();
+    Hello {
+      name: (!name.is_empty()).then(|| name.to_string()),
+      accepting: self.config.listen,
+    }
   }
 }
 
@@ -119,6 +139,10 @@ impl P2p {
       crate::storage::log_error(format!("Error on [p2p keep shares]: {e}"));
     }
     node.set_allow(inner.shares.allow(now()));
+    node.set_hello(inner.hello());
+    if let Some(rx) = node.take_offers() {
+      self.answer_later(rx);
+    }
     inner.node = Some(node.clone());
     inner.stale = false;
     if !inner.sweeping {
@@ -158,14 +182,50 @@ impl P2p {
     });
   }
 
-  /// At launch: the node started if books are still shared.
-  pub fn resume(&self) {
+  /// The offers of others told to the user (`p2p://offer`), to answer by
+  /// `offer_answer`; declined if not in time, or too many.
+  fn answer_later(&self, mut rx: mpsc::Receiver<Incoming>) {
+    let this = self.clone();
+    tauri::async_runtime::spawn(async move {
+      while let Some(incoming) = rx.recv().await {
+        let mut inner = this.0.lock().await;
+        let Some(app) = inner.app.clone() else {
+          let _ = incoming.reply.send(Answer::no("off"));
+          continue;
+        };
+        let id = new_id();
+        let event = OfferEvent {
+          id: id.clone(),
+          mine: inner.config.is_mine(&incoming.from),
+          from: incoming.from,
+          from_name: incoming.offer.from_name,
+          titles: incoming.offer.titles,
+          size: incoming.offer.size,
+          ticket: incoming.offer.ticket,
+        };
+        inner.offers.insert(id.clone(), incoming.reply);
+        drop(inner);
+        let _ = app.emit(OFFER_EVENT, event);
+        // not answered: the sender told so by the protocol, here forgotten
+        let this = this.clone();
+        tauri::async_runtime::spawn(async move {
+          tokio::time::sleep(offer::ANSWER_WAIT).await;
+          this.0.lock().await.offers.remove(&id);
+        });
+      }
+    });
+  }
+
+  /// At launch: the node started if books are still shared, or books sent
+  /// are taken.
+  pub fn resume(&self, app: AppHandle) {
     let this = self.clone();
     tauri::async_runtime::spawn(async move {
       let mut inner = this.0.lock().await;
+      inner.app = Some(app);
       inner.shares.prune(now());
       if inner.config.enabled
-        && !inner.shares.list.is_empty()
+        && (!inner.shares.list.is_empty() || inner.config.listen)
         && let Err(e) = this.node(&mut inner).await
       {
         crate::storage::log_error(format!("Error on [p2p resume]: {e}"));
@@ -199,8 +259,11 @@ impl P2p {
     if let Some(old) = inner.node.take() {
       old.shutdown().await;
     }
+    inner.offers.clear();
     inner.shares.prune(now());
-    if !inner.config.enabled || inner.shares.list.is_empty() {
+    if !inner.config.enabled
+      || (inner.shares.list.is_empty() && !inner.config.listen)
+    {
       return Ok(());
     }
     let node = self.node(inner).await?;
@@ -311,6 +374,7 @@ pub async fn p2p_set_config(
       task.abort();
     }
     inner.pending.clear();
+    inner.offers.clear();
     inner.stale = false;
     if let Some(node) = inner.node.take() {
       node.shutdown().await;
@@ -321,6 +385,12 @@ pub async fn p2p_set_config(
     } else {
       inner.stale = true;
     }
+  } else if inner.config.listen && inner.node.is_none() {
+    // taking books sent: on now
+    p2p.node(&mut inner).await?;
+  }
+  if let Some(node) = &inner.node {
+    node.set_hello(inner.hello());
   }
   info_of(&inner)
 }
@@ -341,12 +411,16 @@ pub async fn p2p_reset_identity(p2p: State<'_, P2p>) -> Result<ConfigInfo> {
   }
   save_shares(&inner.shares);
   inner.pending.clear();
+  inner.offers.clear();
   if let Some(node) = inner.node.take() {
     node.shutdown().await;
   }
   let path = p2p_dir()?.join("secret.key");
   if path.exists() {
     std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+  }
+  if inner.config.enabled && inner.config.listen {
+    p2p.node(&mut inner).await?;
   }
   info_of(&inner)
 }
@@ -368,6 +442,8 @@ pub struct ShareItem {
 #[serde(rename_all = "camelCase")]
 pub struct ShareInfo {
   pub id: String,
+  /// sent to this device (its name or id)
+  pub to: Option<String>,
   pub ticket: String,
   pub titles: Vec<String>,
   pub created_at: i64,
@@ -378,6 +454,7 @@ impl From<&Share> for ShareInfo {
   fn from(s: &Share) -> Self {
     Self {
       id: s.id.clone(),
+      to: s.to.clone(),
       ticket: s.ticket.clone(),
       titles: s.titles.clone(),
       created_at: s.created_at,
@@ -487,45 +564,66 @@ pub async fn share_create(
   from_name: Option<String>,
   expires_in: Option<i64>,
 ) -> Result<ShareInfo> {
-  let (name, default_expiry) = {
-    let inner = p2p.0.lock().await;
-    let c = &inner.config;
-    (
-      from_name.unwrap_or_else(|| c.display_name.clone()),
-      c.default_expiry,
-    )
-  };
-  let (manifest, files) = manifest_of(&items, Some(name))?;
-  let bytes = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
-  let titles = manifest
-    .items
-    .iter()
-    .filter(|i| i.kind == ItemKind::Book)
-    .map(|i| i.title.clone().unwrap_or_else(|| i.name.clone()))
-    .collect();
-  let mut inner = p2p.0.lock().await;
-  let node = p2p.node(&mut inner).await?;
-  let id = new_id();
-  let (root, hashes) = node.add_share(&id, bytes, &files).await?;
-  let ticket = format!("{TICKET_PREFIX}{}", node.ticket(root).await.encode_string());
-  let created_at = now();
-  let share = Share {
-    id,
-    root: root.to_hex().to_string(),
-    blobs: hashes.iter().map(|h| h.to_hex().to_string()).collect(),
-    titles,
-    ticket,
-    created_at,
-    expires_at: match expires_in.unwrap_or(default_expiry) {
-      0 => None,
-      secs => Some(created_at + secs.max(60)),
-    },
-  };
-  let info = ShareInfo::from(&share);
-  inner.shares.list.push(share);
-  node.set_allow(inner.shares.allow(now()));
-  save_shares(&inner.shares);
-  Ok(info)
+  Ok(p2p.share(&items, from_name, expires_in, None).await?.0)
+}
+
+impl P2p {
+  /// A share made: its info, and the offer telling it to a device.
+  async fn share(
+    &self,
+    items: &[ShareItem],
+    from_name: Option<String>,
+    expires_in: Option<i64>,
+    to: Option<String>,
+  ) -> Result<(ShareInfo, Offer)> {
+    let (name, default_expiry) = {
+      let inner = self.0.lock().await;
+      let c = &inner.config;
+      (
+        from_name.unwrap_or_else(|| c.display_name.clone()),
+        c.default_expiry,
+      )
+    };
+    let (manifest, files) = manifest_of(items, Some(name))?;
+    let bytes = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
+    let titles: Vec<String> = manifest
+      .items
+      .iter()
+      .filter(|i| i.kind == ItemKind::Book)
+      .map(|i| i.title.clone().unwrap_or_else(|| i.name.clone()))
+      .collect();
+    let mut inner = self.0.lock().await;
+    let node = self.node(&mut inner).await?;
+    let id = new_id();
+    let (root, hashes) = node.add_share(&id, bytes, &files).await?;
+    let ticket =
+      format!("{TICKET_PREFIX}{}", node.ticket(root).await.encode_string());
+    let created_at = now();
+    let share = Share {
+      id,
+      root: root.to_hex().to_string(),
+      blobs: hashes.iter().map(|h| h.to_hex().to_string()).collect(),
+      titles: titles.clone(),
+      ticket: ticket.clone(),
+      created_at,
+      expires_at: match expires_in.unwrap_or(default_expiry) {
+        0 => None,
+        secs => Some(created_at + secs.max(60)),
+      },
+      to,
+    };
+    let info = ShareInfo::from(&share);
+    inner.shares.list.push(share);
+    node.set_allow(inner.shares.allow(now()));
+    save_shares(&inner.shares);
+    let offer = Offer {
+      ticket,
+      from_name: manifest.from.name.clone(),
+      titles,
+      size: manifest.items.iter().map(|i| i.size).sum(),
+    };
+    Ok((info, offer))
+  }
 }
 
 #[tauri::command]
@@ -546,15 +644,7 @@ pub async fn share_list(p2p: State<'_, P2p>) -> Result<Vec<ShareInfo>> {
 /// Stop sharing: the ticket gets nothing any more.
 #[tauri::command]
 pub async fn share_revoke(p2p: State<'_, P2p>, id: String) -> Result<()> {
-  let mut inner = p2p.0.lock().await;
-  if inner.shares.remove(&id).is_none() {
-    return Ok(());
-  }
-  if let Some(node) = inner.node.clone() {
-    node.set_allow(inner.shares.allow(now()));
-    node.remove_share(&id).await?;
-  }
-  save_shares(&inner.shares);
+  p2p.stop(&id).await;
   Ok(())
 }
 
@@ -667,6 +757,144 @@ pub async fn receive_start(
     crate::storage::log_error(format!("Error on [p2p restart]: {e}"));
   }
   res
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OfferEvent {
+  id: String,
+  /// the node id of the sender
+  from: String,
+  from_name: Option<String>,
+  /// a device of one's own: taken without asking
+  mine: bool,
+  titles: Vec<String>,
+  size: u64,
+  ticket: String,
+}
+
+/// Answer an offer told by `p2p://offer`: accepted, its ticket is then
+/// previewed and received as any.
+#[tauri::command]
+pub async fn offer_answer(
+  p2p: State<'_, P2p>,
+  id: String,
+  accept: bool,
+) -> Result<()> {
+  let reply = p2p.0.lock().await.offers.remove(&id);
+  let reply = reply.ok_or("The offer has expired")?;
+  let answer = if accept {
+    Answer::yes()
+  } else {
+    Answer::no("declined")
+  };
+  reply
+    .send(answer)
+    .map_err(|_| "The offer has expired".to_string())
+}
+
+/// A device of mdSilo nearby, by mDNS
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NearbyDevice {
+  pub id: String,
+  pub name: Option<String>,
+  /// it takes books sent
+  pub accepting: bool,
+  /// one of one's own devices
+  pub mine: bool,
+}
+
+/// The devices of mdSilo in the local network, the node started to find
+/// them (and be found).
+#[tauri::command]
+pub async fn p2p_nearby(p2p: State<'_, P2p>) -> Result<Vec<NearbyDevice>> {
+  let (node, config) = {
+    let mut inner = p2p.0.lock().await;
+    (p2p.node(&mut inner).await?, inner.config.clone())
+  };
+  Ok(
+    node
+      .nearby()
+      .await
+      .into_iter()
+      .map(|(id, hello)| NearbyDevice {
+        mine: config.is_mine(&id),
+        id,
+        name: hello.name,
+        accepting: hello.accepting,
+      })
+      .collect(),
+  )
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sent {
+  pub accepted: bool,
+  /// declined: why, e.g. `declined`, `off`, `busy`, `timeout`
+  pub reason: Option<String>,
+}
+
+/// Send books to a device, by its node id: shared for an hour, offered to
+/// it; waits for its answer (up to two minutes). Not accepted, the share
+/// is stopped.
+#[tauri::command]
+pub async fn send_books(
+  p2p: State<'_, P2p>,
+  items: Vec<ShareItem>,
+  to: String,
+  to_name: Option<String>,
+) -> Result<Sent> {
+  let peer = iroh::EndpointId::from_str(to.trim())
+    .map_err(|_| "Not a node id".to_string())?;
+  let label = to_name.filter(|n| !n.trim().is_empty()).unwrap_or(to);
+  let (info, offer) = p2p
+    .share(&items, None, Some(SENT_EXPIRES_IN), Some(label))
+    .await?;
+  let node = p2p
+    .0
+    .lock()
+    .await
+    .node
+    .clone()
+    .ok_or("Sharing has stopped")?;
+  if peer == node.endpoint_id() {
+    p2p.stop(&info.id).await;
+    return Err("This is this device".into());
+  }
+  let answer = node.offer(iroh::EndpointAddr::new(peer), offer).await;
+  match answer {
+    Ok(a) if a.accepted => Ok(Sent {
+      accepted: true,
+      reason: None,
+    }),
+    Ok(a) => {
+      p2p.stop(&info.id).await;
+      Ok(Sent {
+        accepted: false,
+        reason: a.reason,
+      })
+    }
+    Err(e) => {
+      p2p.stop(&info.id).await;
+      Err(e)
+    }
+  }
+}
+
+impl P2p {
+  async fn stop(&self, id: &str) {
+    let mut inner = self.0.lock().await;
+    if inner.shares.remove(id).is_none() {
+      return;
+    }
+    if let Some(node) = inner.node.clone() {
+      node.set_allow(inner.shares.allow(now()));
+      let _ = node.remove_share(id).await;
+    }
+    save_shares(&inner.shares);
+  }
 }
 
 /// A QR code of the text, e.g. a share code: SVG.

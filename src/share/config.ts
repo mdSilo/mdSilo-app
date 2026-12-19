@@ -8,6 +8,9 @@ import { canShare, DEFAULT_EXPIRY, RELAY_LIMIT } from "./api";
  */
 export type Relay = "default" | "custom" | "none";
 
+/** a device of one's own: its books sent are taken without asking */
+export type Device = { id: string; name: string };
+
 export type ShareConfig = {
   enabled: boolean;
   displayName: string;
@@ -19,6 +22,9 @@ export type ShareConfig = {
   relayLimitMb: number;
   /** seconds; 0 until stopped */
   defaultExpiry: number;
+  /** books sent by others taken (asked) while mdSilo is open */
+  listen: boolean;
+  devices: Device[];
 };
 
 export type ConfigInfo = {
@@ -38,6 +44,8 @@ export const DEFAULT_CONFIG: ShareConfig = {
   lanOnly: false,
   relayLimitMb: RELAY_LIMIT >> 20,
   defaultExpiry: DEFAULT_EXPIRY,
+  listen: false,
+  devices: [],
 };
 
 let current: ShareConfig | undefined;
@@ -61,6 +69,14 @@ export async function saveShareConfig(
   const info = await invoke<ConfigInfo>("p2p_set_config", { config });
   publish(info.config);
   return info;
+}
+
+/** One's own devices with this one in or out; saved. */
+export async function setMine(device: Device, mine: boolean) {
+  const { config } = await loadShareConfig();
+  const devices = config.devices.filter((d) => d.id !== device.id);
+  if (mine) devices.push(device);
+  return saveShareConfig({ ...config, devices });
 }
 
 /** A new node id: every share stopped. */

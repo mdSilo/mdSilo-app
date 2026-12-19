@@ -3,10 +3,13 @@
 //! `Allow`), and gets the shares of others. No Tauri in here, for the tests.
 
 use super::manifest::{self, MANIFEST_NAME, Manifest};
+use super::offer::{self, Answer, Hello, Incoming, Offer, OfferProtocol, Request};
 use super::shares::Allow;
 use iroh::endpoint::{Connection, presets};
 use iroh::protocol::Router;
-use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey, TransportAddr};
+use iroh::{
+  Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr,
+};
 use iroh_blobs::api::TempTag;
 use iroh_blobs::api::blobs::{AddPathOptions, ImportMode};
 use iroh_blobs::api::proto::BlobStatus;
@@ -21,12 +24,16 @@ use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::fs::options::Options;
 use iroh_blobs::ticket::BlobTicket;
 use iroh_blobs::{BlobFormat, BlobsProtocol, Hash, HashAndFormat};
+use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
 use n0_future::StreamExt;
 use serde::Serialize;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+use tokio::task::AbortHandle;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -45,6 +52,14 @@ const DIRECT_WAIT: Duration = Duration::from_secs(5);
 /// the error of a transfer stopped as it went through a relay
 pub const RELAY_STOP: &str = "p2p:relay";
 const SHARE_TAG: &str = "share/";
+/// the mDNS service of mdSilo's nodes: only they are found nearby
+const MDNS_SERVICE: &str = "mdsilo1";
+/// a hello of a device nearby, kept so long
+const HELLO_KEPT: Duration = Duration::from_secs(30);
+/// waited for a device to say hello
+const HELLO_WAIT: Duration = Duration::from_secs(4);
+/// waited to reach a device to send it books
+const CONNECT_WAIT: Duration = Duration::from_secs(20);
 
 /// How the peer is reached
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -67,7 +82,7 @@ pub struct Net {
   pub n0_dns: bool,
   /// the Mainline DHT: publish and resolve
   pub dht: bool,
-  /// mDNS in the local network
+  /// mDNS in the local network: found nearby, and finding
   pub mdns: bool,
   /// only local addresses in tickets, no port mapping
   pub lan_only: bool,
@@ -86,7 +101,7 @@ impl Net {
     }
   }
 
-  fn builder(&self, key: SecretKey, mdns: bool) -> iroh::endpoint::Builder {
+  fn builder(&self, key: SecretKey) -> iroh::endpoint::Builder {
     use iroh::address_lookup::{DnsAddressLookup, PkarrPublisher, PkarrResolver};
     let mut b = Endpoint::builder(presets::Minimal)
       .relay_mode(self.relay.clone())
@@ -100,9 +115,6 @@ impl Net {
     if self.dht {
       b =
         b.address_lookup(iroh_mainline_address_lookup::DhtAddressLookup::builder());
-    }
-    if mdns {
-      b = b.address_lookup(iroh_mdns_address_lookup::MdnsAddressLookup::builder());
     }
     if self.lan_only {
       b = b.portmapper_config(iroh::endpoint::PortmapperConfig::Disabled);
@@ -142,6 +154,14 @@ pub struct Node {
   allow: Arc<RwLock<Allow>>,
   relays: bool,
   lan_only: bool,
+  hello: Arc<RwLock<Hello>>,
+  /// the offers of others, until taken to be answered
+  offers: Mutex<Option<mpsc::Receiver<Incoming>>>,
+  /// the nodes of mdSilo found nearby, by mDNS
+  nearby: Arc<Mutex<HashSet<EndpointId>>>,
+  nearby_task: Option<AbortHandle>,
+  /// their hellos, and when got
+  hellos: Mutex<HashMap<EndpointId, (Hello, Instant)>>,
 }
 
 impl Node {
@@ -155,19 +175,20 @@ impl Node {
     let store = FsStore::load_with_opts(blobs_dir.join("blobs.db"), options)
       .await
       .map_err(err)?;
-    let endpoint = match net.builder(key.clone(), net.mdns).bind().await {
-      Ok(endpoint) => endpoint,
-      // no multicast here, e.g.: on without mDNS
-      Err(e) if net.mdns => {
-        crate::storage::log_error(format!("Error on [p2p mdns]: {e}"));
-        net.builder(key, false).bind().await.map_err(err)?
-      }
-      Err(e) => return Err(err(e)),
+    let endpoint = net.builder(key).bind().await.map_err(err)?;
+    let nearby = Arc::new(Mutex::new(HashSet::new()));
+    let nearby_task = if net.mdns {
+      mdns_of(&endpoint, nearby.clone()).await
+    } else {
+      None
     };
     let allow = Arc::new(RwLock::new(Allow::default()));
     let blobs = BlobsProtocol::new(&store, Some(guard(allow.clone())));
+    let hello = Arc::new(RwLock::new(Hello::default()));
+    let (offers, rx) = OfferProtocol::new(hello.clone());
     let router = Router::builder(endpoint)
       .accept(iroh_blobs::ALPN, blobs)
+      .accept(offer::ALPN, offers)
       .spawn();
     Ok(Self {
       router,
@@ -175,6 +196,11 @@ impl Node {
       allow,
       relays: !matches!(net.relay, RelayMode::Disabled),
       lan_only: net.lan_only,
+      hello,
+      offers: Mutex::new(Some(rx)),
+      nearby,
+      nearby_task,
+      hellos: Mutex::new(HashMap::new()),
     })
   }
 
@@ -182,8 +208,80 @@ impl Node {
     self.router.endpoint()
   }
 
+  pub fn endpoint_id(&self) -> EndpointId {
+    self.endpoint().id()
+  }
+
   pub fn id(&self) -> String {
     self.endpoint().id().to_string()
+  }
+
+  /// What this node tells who says hello: its name, if it takes offers.
+  pub fn set_hello(&self, hello: Hello) {
+    if let Ok(mut current) = self.hello.write() {
+      *current = hello;
+    }
+  }
+
+  /// The offers of others come in, once.
+  pub fn take_offers(&self) -> Option<mpsc::Receiver<Incoming>> {
+    self.offers.lock().ok()?.take()
+  }
+
+  /// The nodes of mdSilo nearby, with their hellos; those not answering
+  /// left out.
+  pub async fn nearby(&self) -> Vec<(String, Hello)> {
+    let ids: Vec<EndpointId> = self
+      .nearby
+      .lock()
+      .map(|n| n.iter().copied().collect())
+      .unwrap_or_default();
+    let mut tasks = tokio::task::JoinSet::new();
+    for id in ids {
+      let cached = self.hellos.lock().ok().and_then(|h| {
+        h.get(&id)
+          .filter(|(_, at)| at.elapsed() < HELLO_KEPT)
+          .map(|(hello, _)| hello.clone())
+      });
+      if let Some(hello) = cached {
+        tasks.spawn(async move { (id, Some(hello)) });
+        continue;
+      }
+      let ep = self.endpoint().clone();
+      tasks.spawn(async move {
+        let to = EndpointAddr::new(id);
+        let hello = tokio::time::timeout(HELLO_WAIT, hello_of(&ep, to))
+          .await
+          .ok()
+          .and_then(|h| h.ok());
+        (id, hello)
+      });
+    }
+    let mut found = Vec::new();
+    while let Some(Ok((id, hello))) = tasks.join_next().await {
+      if let Some(hello) = hello {
+        if let Ok(mut h) = self.hellos.lock() {
+          h.insert(id, (hello.clone(), Instant::now()));
+        }
+        found.push((id.to_string(), hello));
+      }
+    }
+    found.sort_by(|a, b| a.1.name.cmp(&b.1.name).then(a.0.cmp(&b.0)));
+    found
+  }
+
+  /// Offer a share to a node, by its id: its answer, once its user has
+  /// answered (or not, in time).
+  pub async fn offer(&self, to: EndpointAddr, offer: Offer) -> Result<Answer> {
+    let conn =
+      tokio::time::timeout(CONNECT_WAIT, self.endpoint().connect(to, offer::ALPN))
+        .await
+        .map_err(|_| "The device cannot be reached".to_string())?
+        .map_err(|e| format!("The device cannot be reached: {e}"))?;
+    let wait = offer::ANSWER_WAIT + Duration::from_secs(10);
+    tokio::time::timeout(wait, offer::ask(&conn, &Request::Offer(offer)))
+      .await
+      .map_err(|_| "No answer from the device".to_string())?
   }
 
   pub fn set_allow(&self, allow: Allow) {
@@ -493,9 +591,53 @@ impl Node {
   }
 
   pub async fn shutdown(&self) {
+    if let Some(task) = &self.nearby_task {
+      task.abort();
+    }
     let _ = self.router.shutdown().await;
     let _ = self.store.shutdown().await;
   }
+}
+
+/// mDNS for the endpoint, found by mdSilo's nodes only; the nodes it finds
+/// kept in `nearby`, by a task. None if it cannot run here (no multicast).
+async fn mdns_of(
+  endpoint: &Endpoint,
+  nearby: Arc<Mutex<HashSet<EndpointId>>>,
+) -> Option<AbortHandle> {
+  let mdns = match MdnsAddressLookup::builder()
+    .service_name(MDNS_SERVICE)
+    .build(endpoint.id())
+  {
+    Ok(mdns) => mdns,
+    Err(e) => {
+      crate::storage::log_error(format!("Error on [p2p mdns]: {e}"));
+      return None;
+    }
+  };
+  let lookups = endpoint.address_lookup().ok()?;
+  lookups.add(mdns.clone());
+  let mut events = mdns.subscribe().await;
+  let task = tokio::spawn(async move {
+    while let Some(event) = events.next().await {
+      let Ok(mut set) = nearby.lock() else { break };
+      match event {
+        DiscoveryEvent::Discovered { endpoint_info, .. } => {
+          set.insert(endpoint_info.endpoint_id);
+        }
+        DiscoveryEvent::Expired { endpoint_id } => {
+          set.remove(&endpoint_id);
+        }
+        _ => {}
+      }
+    }
+  });
+  Some(task.abort_handle())
+}
+
+async fn hello_of(ep: &Endpoint, to: EndpointAddr) -> Result<Hello> {
+  let conn = ep.connect(to, offer::ALPN).await.map_err(err)?;
+  offer::ask(&conn, &Request::Hello).await
 }
 
 /// The requests for what is not shared refused; nor many hashes at once,
@@ -673,6 +815,7 @@ mod tests {
         ticket: String::new(),
         created_at: 0,
         expires_at: None,
+        to: None,
       }],
     };
     sender.set_allow(shares.allow(0));
@@ -773,6 +916,7 @@ mod tests {
         ticket: String::new(),
         created_at: 0,
         expires_at: None,
+        to: None,
       }],
     };
     sender.set_allow(shares.allow(0));
@@ -789,6 +933,113 @@ mod tests {
     assert_eq!(std::fs::read(&got[1].path).unwrap(), b"# My notes");
     sender.shutdown().await;
     receiver.shutdown().await;
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
+
+  /// Books offered to a node: hello, accepted, declined, or not taken.
+  #[tokio::test(flavor = "multi_thread")]
+  async fn offers_books() {
+    let dir = temp_dir("offer");
+    let net = Net::local();
+    let (a, b) = (dir.join("a"), dir.join("b"));
+    let sender = Node::start(&a, SecretKey::generate(), &net).await.unwrap();
+    let receiver = Node::start(&b, SecretKey::generate(), &net).await.unwrap();
+    let to = receiver.local_addr();
+    let mut offers = receiver.take_offers().unwrap();
+    assert!(receiver.take_offers().is_none());
+    let ticket =
+      BlobTicket::new(sender.local_addr(), Hash::new(b"x"), BlobFormat::HashSeq);
+    let offer = Offer {
+      ticket: format!("mdsilo:{}", iroh_tickets::Ticket::encode_string(&ticket)),
+      from_name: Some("Ann".into()),
+      titles: vec!["A Book".into()],
+      size: 10,
+    };
+
+    // not taking offers: declined at once
+    let hello = hello_of(sender.endpoint(), to.clone()).await.unwrap();
+    assert_eq!(hello, Hello::default());
+    let answer = sender.offer(to.clone(), offer.clone()).await.unwrap();
+    assert_eq!(answer, Answer::no("off"));
+
+    receiver.set_hello(Hello {
+      name: Some("Bo".into()),
+      accepting: true,
+    });
+    let hello = hello_of(sender.endpoint(), to.clone()).await.unwrap();
+    assert_eq!(hello.name.as_deref(), Some("Bo"));
+    assert!(hello.accepting);
+
+    // accepted: told who sends, really
+    let answering = tokio::spawn(async move {
+      let first = offers.recv().await.unwrap();
+      let from = first.from.clone();
+      let got = first.offer.clone();
+      first.reply.send(Answer::yes()).unwrap();
+      // the next one declined, its reply dropped
+      drop(offers.recv().await.unwrap());
+      (from, got)
+    });
+    let answer = sender.offer(to.clone(), offer.clone()).await.unwrap();
+    assert!(answer.accepted);
+    let answer = sender.offer(to.clone(), offer.clone()).await.unwrap();
+    assert_eq!(answer, Answer::no("declined"));
+    let (from, got) = answering.await.unwrap();
+    assert_eq!(from, sender.id());
+    assert_eq!(got, offer);
+
+    // a share of another node: refused before the user is asked
+    let others =
+      BlobTicket::new(receiver.local_addr(), Hash::new(b"x"), BlobFormat::HashSeq);
+    let passed_off = Offer {
+      ticket: format!("mdsilo:{}", iroh_tickets::Ticket::encode_string(&others)),
+      ..offer.clone()
+    };
+    assert_eq!(
+      sender.offer(to.clone(), passed_off).await.unwrap(),
+      Answer::no("invalid")
+    );
+    // not a ticket: refused before the user is asked
+    let bad = Offer {
+      ticket: "nonsense".into(),
+      ..offer
+    };
+    assert_eq!(sender.offer(to, bad).await.unwrap(), Answer::no("invalid"));
+    sender.shutdown().await;
+    receiver.shutdown().await;
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
+
+  /// Two nodes find each other by mDNS, and say hello: run by hand, it
+  /// needs multicast, `cargo test finds_nodes_nearby -- --ignored`.
+  #[tokio::test(flavor = "multi_thread")]
+  #[ignore]
+  async fn finds_nodes_nearby() {
+    let dir = temp_dir("nearby");
+    let net = Net {
+      mdns: true,
+      ..Net::local()
+    };
+    let (a, b) = (dir.join("a"), dir.join("b"));
+    let one = Node::start(&a, SecretKey::generate(), &net).await.unwrap();
+    let other = Node::start(&b, SecretKey::generate(), &net).await.unwrap();
+    other.set_hello(Hello {
+      name: Some("Other".into()),
+      accepting: true,
+    });
+    let mut found = Vec::new();
+    for _ in 0..30 {
+      found = one.nearby().await;
+      if !found.is_empty() {
+        break;
+      }
+      tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert_eq!(found.len(), 1, "not found by mDNS");
+    assert_eq!(found[0].0, other.id());
+    assert_eq!(found[0].1.name.as_deref(), Some("Other"));
+    one.shutdown().await;
+    other.shutdown().await;
     std::fs::remove_dir_all(&dir).unwrap();
   }
 
@@ -844,6 +1095,7 @@ mod tests {
       ticket: String::new(),
       created_at: 0,
       expires_at: None,
+      to: None,
     });
     sender.set_allow(allow.allow(0));
     let ticket = sender.ticket(root).await;

@@ -18,6 +18,8 @@ export type ShareItem = {
 
 export type ShareInfo = {
   id: string;
+  /** sent to this device (its name or id), not given as a code */
+  to?: string | null;
   /** the code to give, `mdsilo:blob…` */
   ticket: string;
   titles: string[];
@@ -91,6 +93,50 @@ export const RELAY_LIMIT = 20 << 20;
 
 export const receiveShare = (id: string, relayOk = false) =>
   invoke<Received[]>("receive_start", { id, relayOk });
+
+/** a device of mdSilo in the local network */
+export type NearbyDevice = {
+  id: string;
+  name?: string | null;
+  /** it takes books sent */
+  accepting: boolean;
+  /** one of one's own devices */
+  mine: boolean;
+};
+
+/** books offered by another device, to accept or not */
+export type OfferEvent = {
+  id: string;
+  /** the node id of the sender */
+  from: string;
+  fromName?: string | null;
+  /** a device of one's own: taken without asking */
+  mine: boolean;
+  titles: string[];
+  size: number;
+  ticket: string;
+};
+
+export type Sent = {
+  accepted: boolean;
+  /** declined: `declined`, `off`, `busy`, `timeout`, `invalid` */
+  reason?: string | null;
+};
+
+/** The devices nearby, the node started to find them (and be found). */
+export const nearbyDevices = () => invoke<NearbyDevice[]>("p2p_nearby");
+
+/** Books sent to a device, its answer waited for (up to two minutes). */
+export const sendBooks = (items: ShareItem[], to: string, toName?: string) =>
+  invoke<Sent>("send_books", { items, to, toName });
+
+export const answerOffer = (id: string, accept: boolean) =>
+  invoke<void>("offer_answer", { id, accept });
+
+export const onOffer = (
+  handler: (offer: OfferEvent) => void,
+): Promise<UnlistenFn> =>
+  listen<OfferEvent>("p2p://offer", (e) => handler(e.payload));
 
 /** the QR code of a text, SVG */
 export const qrOf = (text: string) => invoke<string>("p2p_qr", { text });

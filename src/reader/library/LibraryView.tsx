@@ -48,6 +48,7 @@ import { onRenamed } from "@/workspace/renames";
 import { tk, tn, useT } from "@/i18n";
 import { canShare as onDesktop } from "@/share/api";
 import { useShareConfig } from "@/share/config";
+import { BOOKS_RECEIVED } from "@/share/OfferPrompt";
 import ShareDialog from "@/share/ShareDialog";
 import ReceiveDialog from "@/share/ReceiveDialog";
 import SharesDialog from "@/share/SharesDialog";
@@ -217,6 +218,13 @@ export default function Library() {
   useEffect(() => {
     lastOpened = { groupBy, key: opened };
   }, [groupBy, opened]);
+
+  // books sent by another device, added
+  useEffect(() => {
+    const onReceived = () => void changed();
+    window.addEventListener(BOOKS_RECEIVED, onReceived);
+    return () => window.removeEventListener(BOOKS_RECEIVED, onReceived);
+  }, [changed]);
 
   const books = useMemo(() => filterBooks(rows ?? [], query), [rows, query]);
 

@@ -58,6 +58,9 @@ export default function SharesDialog({ onClose }: { onClose: () => void }) {
                         {share.titles.join(", ")}
                       </p>
                       <p className="text-xs text-base-content/60">
+                        {share.to
+                          ? t("Sent to {name}", { name: share.to }) + " · "
+                          : ""}
                         {until
                           ? t("Until {time}", { time: until })
                           : t("Until stopped")}

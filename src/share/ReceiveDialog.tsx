@@ -57,15 +57,21 @@ export default function ReceiveDialog({
   ws,
   onClose,
   onAdded,
+  initialCode,
+  auto = false,
 }: {
   ws: string;
   onClose: () => void;
   /** the books added, in the workspace */
   onAdded: (paths: string[]) => void;
+  /** a code got otherwise, e.g. of books sent: previewed at once */
+  initialCode?: string;
+  /** received once previewed, if no relay is to be asked about */
+  auto?: boolean;
 }) {
   const t = useT();
   const limit = relayLimitOf(useShareConfig());
-  const [code, setCode] = useState("");
+  const [code, setCode] = useState(initialCode ?? "");
   const [state, setState] = useState<Step>({ step: "code" });
   const [error, setError] = useState("");
   // the books of the share already in the library, by name
@@ -87,8 +93,8 @@ export default function ReceiveDialog({
     };
   }, []);
 
-  const ask = async () => {
-    const ticket = ticketIn(code);
+  const ask = async (text = code) => {
+    const ticket = ticketIn(text);
     if (!ticket) {
       setError(t("This is not a share code of mdSilo."));
       return;
@@ -106,11 +112,12 @@ export default function ReceiveDialog({
             .map((i) => i.name),
         ),
       );
-      setState({
-        step: "preview",
-        preview,
-        relay: asksRelay(preview.path, totalOf(preview), limit),
-      });
+      const relay = asksRelay(preview.path, totalOf(preview), limit);
+      if (auto && !relay) {
+        await receive(preview, relayOkOf(totalOf(preview), limit));
+        return;
+      }
+      setState({ step: "preview", preview, relay });
     } catch (e) {
       setError(String(e));
       setState({ step: "code" });
@@ -165,6 +172,16 @@ export default function ReceiveDialog({
       setState({ step: "code" });
     }
   };
+
+  // a code given: previewed once, at the start
+  const started = useRef(false);
+  useEffect(() => {
+    if (initialCode && !started.current) {
+      started.current = true;
+      void ask(initialCode);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <BaseModal

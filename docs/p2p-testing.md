@@ -47,3 +47,13 @@ What the automated tests cannot cover: real networks, two machines, the UI. See 
 24. Change the relay while B is receiving a big book: the page says the settings wait; the transfer finishes; then the codes in *Shared books* change.
 25. Relay limit 0: even a small book over a relay asks first. Default expiry 7 days: the share dialog preselects it.
 26. *New node id*, confirmed: the node id changes, *Shared books* is empty, old codes get nothing.
+
+## Sent to a device (M4)
+
+27. On B, turn on *Receive books sent by other devices*. On A, *Share* → *Send to a device*: B shows under *Nearby devices* with its display name within a few seconds; a device with receiving off shows "Not receiving" and cannot be picked.
+28. Send to B: B asks "<A> wants to send you 1 book"; *Accept*: the books are received and appear in B's library (open on the library view or not); A says "accepted", and *Shared books* lists "Sent to B" for an hour.
+29. *Decline* on B, or no answer for 2 minutes: A says declined / did not answer; the share is gone from A's *Shared books*; B's prompt closes by itself after 2 minutes.
+30. Tick *This is my device* when accepting: B's Settings > Sharing lists A in *My devices*; the next books from A are received without asking.
+31. With A among B's devices and B among A's, A and B on different networks (n0 DNS on): A sends to B under *My devices*; B receives without asking.
+32. Receiving off on B: sending from A says B "does not receive books sent".
+33. B with no workspace open: the offer is declined.

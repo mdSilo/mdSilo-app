@@ -66,6 +66,35 @@ describe("SharingSettings", () => {
     ]);
   });
 
+  it("adds a device of one's own by its node id", async () => {
+    const saved: ShareConfig[] = [];
+    mockInvoke(invoke, {
+      p2p_config: infoOf(),
+      p2p_set_config: (args: Record<string, unknown>) => {
+        saved.push(args.config as ShareConfig);
+        return infoOf(args.config as ShareConfig);
+      },
+    });
+    render(<SharingSettings />);
+    await screen.findByText("This device");
+    const add = screen.getByRole("button", { name: "Add" });
+    const id = screen.getByLabelText("Node id of the device");
+    // this device's own id: not added
+    await userEvent.type(id, "f".repeat(64));
+    expect(add).toBeDisabled();
+    await userEvent.clear(id);
+    await userEvent.type(id, "A".repeat(64));
+    await userEvent.type(screen.getByLabelText("Name of the device"), "Phone");
+    await userEvent.click(add);
+    await userEvent.click(
+      screen.getByLabelText("Receive books sent by other devices"),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Saved");
+    expect(saved[0].devices).toEqual([{ id: "a".repeat(64), name: "Phone" }]);
+    expect(saved[0].listen).toBe(true);
+  });
+
   it("hides the relays and lookup in the local network only", async () => {
     mockInvoke(invoke, { p2p_config: infoOf({ lanOnly: true }) });
     render(<SharingSettings />);

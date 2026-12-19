@@ -9,6 +9,8 @@ use std::str::FromStr;
 
 /// at most so many custom relays
 pub const MAX_RELAYS: usize = 8;
+/// at most so many devices of one's own
+pub const MAX_DEVICES: usize = 32;
 const MAX_NAME_CHARS: usize = 64;
 /// over a relay, at most so many MB without asking (the frontend asks)
 pub const DEFAULT_RELAY_LIMIT_MB: u64 = 20;
@@ -23,6 +25,15 @@ pub enum Relay {
   Custom,
   /// no relay: in the LAN, or directly
   None,
+}
+
+/// A device of one's own: its books sent are taken without asking
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Device {
+  /// its node id
+  pub id: String,
+  pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +54,10 @@ pub struct Config {
   pub relay_limit_mb: u64,
   /// seconds; 0 until stopped
   pub default_expiry: i64,
+  /// books sent by others taken (asked) while the app is open: the node
+  /// runs, seen by the devices nearby
+  pub listen: bool,
+  pub devices: Vec<Device>,
 }
 
 impl Default for Config {
@@ -57,6 +72,8 @@ impl Default for Config {
       lan_only: false,
       relay_limit_mb: DEFAULT_RELAY_LIMIT_MB,
       default_expiry: super::shares::DEFAULT_EXPIRES_IN,
+      listen: false,
+      devices: Vec::new(),
     }
   }
 }
@@ -106,6 +123,27 @@ impl Config {
       return Err("No relay URL given".into());
     }
     self.relay_urls = urls;
+    let mut devices: Vec<Device> = Vec::new();
+    for d in &self.devices {
+      let id = iroh::EndpointId::from_str(d.id.trim())
+        .map_err(|_| format!("Not a node id: {}", d.id))?
+        .to_string();
+      if devices.iter().any(|x| x.id == id) {
+        continue;
+      }
+      let name: String = d
+        .name
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_NAME_CHARS)
+        .collect();
+      devices.push(Device { id, name });
+    }
+    if devices.len() > MAX_DEVICES {
+      return Err(format!("At most {MAX_DEVICES} devices"));
+    }
+    self.devices = devices;
     self.relay_limit_mb = self.relay_limit_mb.min(MAX_RELAY_LIMIT_MB);
     if self.default_expiry != 0 {
       self.default_expiry = self.default_expiry.clamp(60, 365 * 86400);
@@ -138,6 +176,11 @@ impl Config {
       mdns: true,
       lan_only: false,
     }
+  }
+
+  /// A device of one's own, by its node id
+  pub fn is_mine(&self, id: &str) -> bool {
+    self.devices.iter().any(|d| d.id == id)
   }
 
   /// The node must start anew when this changes to `other`.
@@ -197,6 +240,38 @@ mod tests {
   }
 
   #[test]
+  fn checks_devices() {
+    let id = iroh::SecretKey::generate().public().to_string();
+    let c = Config {
+      devices: vec![
+        Device {
+          id: format!(" {id} "),
+          name: " Laptop\u{7} ".into(),
+        },
+        Device {
+          id: id.clone(),
+          name: "again".into(),
+        },
+      ],
+      ..Default::default()
+    }
+    .checked()
+    .unwrap();
+    assert_eq!(c.devices.len(), 1);
+    assert_eq!(c.devices[0].name, "Laptop");
+    assert!(c.is_mine(&id));
+    assert!(!c.is_mine("other"));
+    let bad = Config {
+      devices: vec![Device {
+        id: "nope".into(),
+        name: String::new(),
+      }],
+      ..Default::default()
+    };
+    assert!(bad.checked().is_err());
+  }
+
+  #[test]
   fn tells_the_network() {
     let c = Config::default();
     let net = c.net();
@@ -237,6 +312,9 @@ mod tests {
     let c = Config::load(&path);
     assert!(c.dht && c.n0_dns && c.enabled);
     std::fs::write(&path, b"nonsense").unwrap();
+    assert_eq!(Config::load(&path), Config::default());
+    // a device not a node id: the whole file refused
+    std::fs::write(&path, br#"{"devices":[{"id":"x","name":"a"}]}"#).unwrap();
     assert_eq!(Config::load(&path), Config::default());
     std::fs::remove_dir_all(&dir).unwrap();
   }

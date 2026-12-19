@@ -22,6 +22,7 @@ import AiSettingsModal from "@/ai/AiSettingsModal";
 import ProfileModal from "@/ai/ProfileModal";
 import CorsProxyModal from "@/shell/settings/CorsProxySetting";
 import SharingSettingsModal from "@/share/SharingSettings";
+import OfferPrompt from "@/share/OfferPrompt";
 
 // loaded when first opened
 const ChatPane = lazy(() => import("@/ai/chat/ChatPane"));
@@ -232,6 +233,7 @@ const App = () => {
           <ProfileModal />
           {isWeb ? <CorsProxyModal /> : null}
           {isTauri && !isWeb ? <SharingSettingsModal /> : null}
+          {isTauri && !isWeb ? <OfferPrompt /> : null}
           <DictionariesModal />
           <EditorLookupPopup />
           <PluginAnswerModal />

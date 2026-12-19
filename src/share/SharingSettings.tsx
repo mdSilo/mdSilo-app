@@ -12,9 +12,11 @@ import {
   resetIdentity,
   saveShareConfig,
   type ConfigInfo,
+  type Device,
   type Relay,
   type ShareConfig,
 } from "./config";
+import { deviceName } from "./DevicePicker";
 import { expiryLabel } from "./ShareDialog";
 
 const RELAY_LABELS: Record<Relay, string> = {
@@ -130,6 +132,27 @@ export function SharingSettings() {
               onChange={(e) => change({ displayName: e.target.value })}
             />
           </label>
+
+          <label className="flex items-center justify-between gap-2">
+            <span>{t("Receive books sent by other devices")}</span>
+            <input
+              type="checkbox"
+              className="toggle toggle-sm toggle-primary"
+              checked={draft.listen}
+              onChange={(e) => change({ listen: e.target.checked })}
+            />
+          </label>
+          <p className="-mt-2 text-xs text-base-content/60">
+            {t(
+              "While mdSilo is open, this device can be seen by the devices in the same network, and books can be sent to it. You are asked first, except for books from your own devices.",
+            )}
+          </p>
+
+          <MyDevices
+            devices={draft.devices}
+            self={info.nodeId}
+            onChange={(devices) => change({ devices })}
+          />
 
           <fieldset className="flex flex-col gap-2">
             <legend className="mb-1 font-semibold">{t("Network")}</legend>
@@ -361,6 +384,93 @@ export function SharingSettings() {
         handleClose={() => setResetting(false)}
       />
     </div>
+  );
+}
+
+/**
+ * One's own devices: books are sent to them without a code, and taken from
+ * them without asking. Added by their node id, shown in their settings.
+ */
+function MyDevices({
+  devices,
+  self,
+  onChange,
+}: {
+  devices: Device[];
+  /** this device's node id: not one to add */
+  self: string;
+  onChange: (devices: Device[]) => void;
+}) {
+  const t = useT();
+  const [id, setId] = useState("");
+  const [name, setName] = useState("");
+  const clean = id.trim().toLowerCase();
+  const valid =
+    /^[0-9a-f]{64}$/.test(clean) &&
+    clean !== self &&
+    !devices.some((d) => d.id === clean);
+  const add = () => {
+    if (!valid) return;
+    onChange([...devices, { id: clean, name: name.trim() }]);
+    setId("");
+    setName("");
+  };
+  return (
+    <fieldset className="flex flex-col gap-2">
+      <legend className="mb-1 font-semibold">{t("My devices")}</legend>
+      {devices.length ? (
+        <ul className="flex flex-col gap-1">
+          {devices.map((d) => (
+            <li
+              key={d.id}
+              className="flex items-center gap-2 p-2 rounded-md bg-base-100"
+            >
+              <span className="flex-1 min-w-0">
+                <span className="block truncate">{deviceName(d)}</span>
+                <code className="block text-xs truncate text-base-content/60">
+                  {d.id}
+                </code>
+              </span>
+              <button
+                className="btn btn-xs btn-ghost text-error"
+                aria-label={t("Remove {name}", { name: deviceName(d) })}
+                onClick={() => onChange(devices.filter((x) => x.id !== d.id))}
+              >
+                {t("Remove")}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <div className="flex flex-wrap gap-2">
+        <input
+          type="text"
+          className="input input-sm flex-[2] min-w-40 font-mono"
+          placeholder={t("Node id of the device")}
+          aria-label={t("Node id of the device")}
+          value={id}
+          spellCheck={false}
+          onChange={(e) => setId(e.target.value)}
+        />
+        <input
+          type="text"
+          className="input input-sm flex-1 min-w-24"
+          placeholder={t("Name")}
+          aria-label={t("Name of the device")}
+          maxLength={64}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
+        <button className="btn btn-sm" disabled={!valid} onClick={add}>
+          {t("Add")}
+        </button>
+      </div>
+      <p className="text-xs text-base-content/60">
+        {t(
+          "Books are sent to them without a code, and books from them are taken without asking. A node id is in This device, in the settings of each device; a device nearby can also be added when sending.",
+        )}
+      </p>
+    </fieldset>
   );
 }
 
