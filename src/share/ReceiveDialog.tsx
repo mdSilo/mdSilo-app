@@ -21,6 +21,7 @@ import {
   type PathKind,
   type Preview,
 } from "./api";
+import { relayLimitOf, useShareConfig } from "./config";
 import {
   annotationsTargetOf,
   asksRelay,
@@ -63,6 +64,7 @@ export default function ReceiveDialog({
   onAdded: (paths: string[]) => void;
 }) {
   const t = useT();
+  const limit = relayLimitOf(useShareConfig());
   const [code, setCode] = useState("");
   const [state, setState] = useState<Step>({ step: "code" });
   const [error, setError] = useState("");
@@ -107,7 +109,7 @@ export default function ReceiveDialog({
       setState({
         step: "preview",
         preview,
-        relay: asksRelay(preview.path, totalOf(preview)),
+        relay: asksRelay(preview.path, totalOf(preview), limit),
       });
     } catch (e) {
       setError(String(e));
@@ -303,7 +305,7 @@ export default function ReceiveDialog({
                   state.step === "preview" &&
                   void receive(
                     state.preview,
-                    state.relay || relayOkOf(totalOf(state.preview)),
+                    state.relay || relayOkOf(totalOf(state.preview), limit),
                   )
                 }
               >

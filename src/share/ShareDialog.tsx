@@ -5,13 +5,13 @@ import { Spinner } from "@/ui/ui";
 import { tk, tn, useT } from "@/i18n";
 import { annotationsPathOf } from "@/reader/annotations/annotations";
 import {
-  DEFAULT_EXPIRY,
   EXPIRIES,
   shareBooks,
   stopSharing,
   type ShareInfo,
   type ShareItem,
 } from "./api";
+import { useShareConfig } from "./config";
 import ShareCode from "./ShareCode";
 
 const EXPIRY_LABELS: Record<number, string> = {
@@ -20,6 +20,24 @@ const EXPIRY_LABELS: Record<number, string> = {
   [7 * 24 * 60 * 60]: tk("7 days"),
   0: tk("Until stopped"),
 };
+
+/** the expiries to choose from, the one set among them */
+const expiriesWith = (secs: number) =>
+  EXPIRIES.includes(secs) ? EXPIRIES : [...EXPIRIES, secs].sort(byLength);
+
+const byLength = (a: number, b: number) =>
+  (a === 0 ? Infinity : a) - (b === 0 ? Infinity : b);
+
+/** `1 day`, or `36 hours` for one not in the list */
+export function expiryLabel(secs: number, t: ReturnType<typeof useT>) {
+  const label = EXPIRY_LABELS[secs];
+  if (label) return t(label);
+  return tn(
+    "{count} hour",
+    "{count} hours",
+    Math.max(1, Math.round(secs / 3600)),
+  );
+}
 
 /** When a share ends, as shown */
 export const untilOf = (share: ShareInfo) =>
@@ -43,7 +61,10 @@ export default function ShareDialog({
   // the annotations files of the books, those there
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [withNotes, setWithNotes] = useState(false);
-  const [expiry, setExpiry] = useState(DEFAULT_EXPIRY);
+  const config = useShareConfig();
+  // as set, until chosen here
+  const [chosen, setExpiry] = useState<number | undefined>();
+  const expiry = chosen ?? config.defaultExpiry;
   const [working, setWorking] = useState(false);
   const [share, setShare] = useState<ShareInfo | undefined>();
   const [error, setError] = useState("");
@@ -135,9 +156,9 @@ export default function ShareDialog({
                 value={expiry}
                 onChange={(e) => setExpiry(Number(e.target.value))}
               >
-                {EXPIRIES.map((secs) => (
+                {expiriesWith(expiry).map((secs) => (
                   <option key={secs} value={secs}>
-                    {t(EXPIRY_LABELS[secs])}
+                    {expiryLabel(secs, t)}
                   </option>
                 ))}
               </select>

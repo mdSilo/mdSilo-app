@@ -232,6 +232,8 @@ export type UserSettings = {
   /** the dialog of the CORS proxy (web), opened from the settings; not persisted */
   isCorsProxyOpen: boolean;
   setIsCorsProxyOpen: Setter<boolean>;
+  isSharingSettingsOpen: boolean;
+  setIsSharingSettingsOpen: Setter<boolean>;
 };
 
 // resizable panel widths in px
@@ -379,6 +381,8 @@ const userSettingsSlice = (
   setIsAiSettingsOpen: setter(set, "isAiSettingsOpen"),
   isCorsProxyOpen: false,
   setIsCorsProxyOpen: setter(set, "isCorsProxyOpen"),
+  isSharingSettingsOpen: false,
+  setIsSharingSettingsOpen: setter(set, "isSharingSettingsOpen"),
 });
 
 export default userSettingsSlice;

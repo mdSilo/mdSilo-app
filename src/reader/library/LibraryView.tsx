@@ -46,7 +46,8 @@ import { onAnnounce } from "@/state/windowSync";
 import { READING_DIR } from "@/workspace/layout";
 import { onRenamed } from "@/workspace/renames";
 import { tk, tn, useT } from "@/i18n";
-import { canShare } from "@/share/api";
+import { canShare as onDesktop } from "@/share/api";
+import { useShareConfig } from "@/share/config";
 import ShareDialog from "@/share/ShareDialog";
 import ReceiveDialog from "@/share/ReceiveDialog";
 import SharesDialog from "@/share/SharesDialog";
@@ -115,6 +116,9 @@ let lastOpened = { groupBy: "group" as GroupBy, key: "" };
  */
 export default function Library() {
   const t = useT();
+  // off in Settings > Sharing: no entry point
+  const shareConfig = useShareConfig();
+  const canShare = onDesktop && shareConfig.enabled;
   const { dispatch } = useCurrentViewContext();
   const initDir = useStore((state) => state.initDir);
   const layout = useStore((state) => state.layout);

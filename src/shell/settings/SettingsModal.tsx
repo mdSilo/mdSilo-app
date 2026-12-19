@@ -56,6 +56,9 @@ export default function SettingsModal({ isOpen, handleClose }: Props) {
   );
   const setIsAiSettingsOpen = useStore((state) => state.setIsAiSettingsOpen);
   const setIsCorsProxyOpen = useStore((state) => state.setIsCorsProxyOpen);
+  const setIsSharingSettingsOpen = useStore(
+    (state) => state.setIsSharingSettingsOpen,
+  );
   const sideMenuOrientation = useStore((state) => state.sideMenuOrientation);
   const setSideMenuOrientation = useStore(
     (state) => state.setSideMenuOrientation,
@@ -204,6 +207,16 @@ export default function SettingsModal({ isOpen, handleClose }: Props) {
               onClick={() => {
                 handleClose();
                 setIsPluginsOpen(true);
+              }}
+            />
+          ) : null}
+          {isTauri && !isWeb ? (
+            <SettingsLink
+              label={t("Sharing")}
+              action={t("Share books with other devices")}
+              onClick={() => {
+                handleClose();
+                setIsSharingSettingsOpen(true);
               }}
             />
           ) : null}

@@ -38,6 +38,8 @@ fn err(e: impl std::fmt::Display) -> String {
 const GC_INTERVAL: Duration = Duration::from_secs(60);
 /// waited for the home relay before telling our address
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(8);
+/// waited for the local addresses, with no relay
+const ADDRS_TIMEOUT: Duration = Duration::from_secs(3);
 /// waited for a direct path before telling how a peer is reached
 const DIRECT_WAIT: Duration = Duration::from_secs(5);
 /// the error of a transfer stopped as it went through a relay
@@ -57,14 +59,56 @@ pub enum PathKind {
   Unknown,
 }
 
-/// Where a node finds others
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Network {
-  /// n0's address lookup and relays, see docs/p2p-sharing.md
-  Default,
+/// How a node finds others and is found, see config.rs
+#[derive(Debug, Clone)]
+pub struct Net {
+  pub relay: RelayMode,
+  /// n0's DNS: publish and resolve
+  pub n0_dns: bool,
+  /// the Mainline DHT: publish and resolve
+  pub dht: bool,
+  /// mDNS in the local network
+  pub mdns: bool,
+  /// only local addresses in tickets, no port mapping
+  pub lan_only: bool,
+}
+
+impl Net {
   /// no lookup, no relay: addresses given, for the tests
-  #[cfg_attr(not(test), allow(dead_code))]
-  Local,
+  #[cfg(test)]
+  pub fn local() -> Self {
+    Self {
+      relay: RelayMode::Disabled,
+      n0_dns: false,
+      dht: false,
+      mdns: false,
+      lan_only: false,
+    }
+  }
+
+  fn builder(&self, key: SecretKey, mdns: bool) -> iroh::endpoint::Builder {
+    use iroh::address_lookup::{DnsAddressLookup, PkarrPublisher, PkarrResolver};
+    let mut b = Endpoint::builder(presets::Minimal)
+      .relay_mode(self.relay.clone())
+      .secret_key(key);
+    if self.n0_dns {
+      b = b
+        .address_lookup(PkarrPublisher::n0_dns())
+        .address_lookup(PkarrResolver::n0_dns())
+        .address_lookup(DnsAddressLookup::n0_dns());
+    }
+    if self.dht {
+      b =
+        b.address_lookup(iroh_mainline_address_lookup::DhtAddressLookup::builder());
+    }
+    if mdns {
+      b = b.address_lookup(iroh_mdns_address_lookup::MdnsAddressLookup::builder());
+    }
+    if self.lan_only {
+      b = b.portmapper_config(iroh::endpoint::PortmapperConfig::Disabled);
+    }
+    b
+  }
 }
 
 /// A share of another node, its manifest got, the rest not yet.
@@ -96,14 +140,12 @@ pub struct Node {
   router: Router,
   store: FsStore,
   allow: Arc<RwLock<Allow>>,
+  relays: bool,
+  lan_only: bool,
 }
 
 impl Node {
-  pub async fn start(
-    blobs_dir: &Path,
-    key: SecretKey,
-    network: Network,
-  ) -> Result<Self> {
+  pub async fn start(blobs_dir: &Path, key: SecretKey, net: &Net) -> Result<Self> {
     std::fs::create_dir_all(blobs_dir).map_err(err)?;
     let mut options = Options::new(blobs_dir);
     options.gc = Some(GcConfig {
@@ -113,13 +155,15 @@ impl Node {
     let store = FsStore::load_with_opts(blobs_dir.join("blobs.db"), options)
       .await
       .map_err(err)?;
-    let builder = match network {
-      Network::Default => Endpoint::builder(presets::N0),
-      Network::Local => {
-        Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled)
+    let endpoint = match net.builder(key.clone(), net.mdns).bind().await {
+      Ok(endpoint) => endpoint,
+      // no multicast here, e.g.: on without mDNS
+      Err(e) if net.mdns => {
+        crate::storage::log_error(format!("Error on [p2p mdns]: {e}"));
+        net.builder(key, false).bind().await.map_err(err)?
       }
+      Err(e) => return Err(err(e)),
     };
-    let endpoint = builder.secret_key(key).bind().await.map_err(err)?;
     let allow = Arc::new(RwLock::new(Allow::default()));
     let blobs = BlobsProtocol::new(&store, Some(guard(allow.clone())));
     let router = Router::builder(endpoint)
@@ -129,6 +173,8 @@ impl Node {
       router,
       store,
       allow,
+      relays: !matches!(net.relay, RelayMode::Disabled),
+      lan_only: net.lan_only,
     })
   }
 
@@ -146,10 +192,29 @@ impl Node {
     }
   }
 
-  /// Where others reach this node: with its home relay once known.
+  /// Where others reach this node: with its home relay once known; in the
+  /// LAN only, its local addresses only.
   pub async fn addr(&self) -> EndpointAddr {
-    let _ = tokio::time::timeout(ONLINE_TIMEOUT, self.endpoint().online()).await;
-    self.endpoint().addr()
+    let ep = self.endpoint();
+    if self.relays {
+      let _ = tokio::time::timeout(ONLINE_TIMEOUT, ep.online()).await;
+    } else {
+      // no relay to wait for: the addresses of the sockets, soon known
+      let start = tokio::time::Instant::now();
+      while ep.addr().ip_addrs().next().is_none() && start.elapsed() < ADDRS_TIMEOUT
+      {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+      }
+    }
+    let addr = ep.addr();
+    if !self.lan_only {
+      return addr;
+    }
+    let local = addr.addrs.iter().filter(|a| match a {
+      TransportAddr::Ip(ip) => is_local(ip.ip()),
+      _ => false,
+    });
+    EndpointAddr::from_parts(addr.id, local.cloned())
   }
 
   #[cfg(test)]
@@ -579,13 +644,12 @@ mod tests {
     let book_path = dir.join("A Book.epub");
     std::fs::write(&book_path, &book).unwrap();
 
-    let sender = Node::start(&dir.join("a"), SecretKey::generate(), Network::Local)
+    let sender = Node::start(&dir.join("a"), SecretKey::generate(), &Net::local())
       .await
       .unwrap();
-    let receiver =
-      Node::start(&dir.join("b"), SecretKey::generate(), Network::Local)
-        .await
-        .unwrap();
+    let receiver = Node::start(&dir.join("b"), SecretKey::generate(), &Net::local())
+      .await
+      .unwrap();
 
     let (root, hashes) = sender
       .add_share(
@@ -640,7 +704,7 @@ mod tests {
     // stopped: refused again
     sender.set_allow(Allow::default());
     sender.remove_share("s1").await.unwrap();
-    let other = Node::start(&dir.join("c"), SecretKey::generate(), Network::Local)
+    let other = Node::start(&dir.join("c"), SecretKey::generate(), &Net::local())
       .await
       .unwrap();
     assert!(other.preview(&ticket).await.is_err());
@@ -682,13 +746,12 @@ mod tests {
       ],
     })
     .unwrap();
-    let sender = Node::start(&dir.join("a"), SecretKey::generate(), Network::Local)
+    let sender = Node::start(&dir.join("a"), SecretKey::generate(), &Net::local())
       .await
       .unwrap();
-    let receiver =
-      Node::start(&dir.join("r"), SecretKey::generate(), Network::Local)
-        .await
-        .unwrap();
+    let receiver = Node::start(&dir.join("r"), SecretKey::generate(), &Net::local())
+      .await
+      .unwrap();
     let (root, hashes) = sender
       .add_share(
         "s",
@@ -729,6 +792,24 @@ mod tests {
     std::fs::remove_dir_all(&dir).unwrap();
   }
 
+  /// In the LAN only: no relay, only local addresses told.
+  #[tokio::test(flavor = "multi_thread")]
+  async fn tells_only_local_addresses_in_the_lan() {
+    let dir = temp_dir("lan");
+    let net = Net {
+      lan_only: true,
+      ..Net::local()
+    };
+    let node = Node::start(&dir.join("a"), SecretKey::generate(), &net)
+      .await
+      .unwrap();
+    let addr = node.addr().await;
+    assert!(addr.relay_urls().next().is_none());
+    assert!(addr.ip_addrs().all(|a| is_local(a.ip())));
+    node.shutdown().await;
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
+
   /// The same over the internet, by n0's address lookup and relays, the
   /// ticket telling only the node's address: run by hand, it needs a network,
   /// `cargo test over_the_internet -- --ignored --nocapture`.
@@ -739,14 +820,13 @@ mod tests {
     let book = vec![7u8; 100_000];
     let book_path = dir.join("b.epub");
     std::fs::write(&book_path, &book).unwrap();
-    let sender =
-      Node::start(&dir.join("a"), SecretKey::generate(), Network::Default)
-        .await
-        .unwrap();
-    let receiver =
-      Node::start(&dir.join("b"), SecretKey::generate(), Network::Default)
-        .await
-        .unwrap();
+    let net = super::super::config::Config::default().net();
+    let sender = Node::start(&dir.join("a"), SecretKey::generate(), &net)
+      .await
+      .unwrap();
+    let receiver = Node::start(&dir.join("b"), SecretKey::generate(), &net)
+      .await
+      .unwrap();
     let (root, hashes) = sender
       .add_share(
         "s",

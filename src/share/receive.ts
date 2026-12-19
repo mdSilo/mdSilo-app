@@ -10,11 +10,11 @@ export const totalOf = (preview: Preview) =>
  * A share reached directly is got as such, and stopped if it falls back to
  * a relay while too big.
  */
-export const relayOkOf = (total: number) => total <= RELAY_LIMIT;
+export const relayOkOf = (total: number, limit = RELAY_LIMIT) => total <= limit;
 
 /** asked before getting it: on a relay, and too big for one */
-export const asksRelay = (path: PathKind, total: number) =>
-  path === "relay" && !relayOkOf(total);
+export const asksRelay = (path: PathKind, total: number, limit = RELAY_LIMIT) =>
+  path === "relay" && !relayOkOf(total, limit);
 
 /** a name made fit for a file name, e.g. of the sender */
 const fileSafe = (name: string) =>

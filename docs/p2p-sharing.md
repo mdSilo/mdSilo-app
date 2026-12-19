@@ -62,7 +62,7 @@ Rust src-tauri/src/p2p/
 iroh (Endpoint, relays, hole punching, address lookup) + iroh-blobs (BLAKE3, collections, transfer)
 ```
 
-As implemented: sharing and receiving live in `node.rs` (with the path watching), the manifest in `manifest.rs`, the share list in `shares.rs`, the DRM check in `drm.rs`. `config.rs` will be split out when M3 needs it.
+As implemented: sharing and receiving live in `node.rs` (with the path watching), the manifest in `manifest.rs`, the share list in `shares.rs`, the DRM check in `drm.rs`. The settings are in `config.rs` (M3).
 
 **Dependencies**: `iroh`, `iroh-blobs`; for circles (§16), also `iroh-docs` and the `iroh-gossip` it depends on. Address lookup defaults to n0's DNS (pkarr); LAN mDNS lookup and Mainline DHT lookup are enabled through iroh features or separate crates. `iroh-relay` is added later if an embedded relay is needed (see M4).
 
@@ -155,23 +155,50 @@ An iroh connection usually starts through a relay and switches to a direct path 
 
 | Setting | Options | Default |
 |---|---|---|
-| Enable sharing | on / off | off |
+| Enable sharing | on / off | on (see the M3 notes) |
 | Display name | text | empty |
 | Relay | default (n0 public relays) / custom URLs (several allowed) / no relay (LAN and direct only) | default |
-| Address lookup | n0 DNS / Mainline DHT / LAN only | n0 DNS + LAN |
-| Relay transfer limit | MB | 20 |
+| Address lookup | n0 DNS / Mainline DHT; or the whole network LAN only | n0 DNS + LAN |
+| Relay transfer limit | MB (0: always ask) | 20 |
 | Default share expiry | 1 hour / 24 hours / 7 days / until stopped | 24 hours |
 | Node identity | show node id; reset | — |
 
-The "default" relay is n0's public relays (§13). Self-hosting gets its own guide: run `iroh-relay` in Docker, open 80, 443 and UDP 7842, rate limit with `[limits.client.rx]`; for your own devices only, configure an `access` allowlist.
+The "default" relay is n0's public relays (§13).
+
+### 8.1 Self-hosting a relay
+
+The guide is in Settings > Sharing too, folded. On a server with a public IP and a domain name pointing to it, open TCP 80 and 443 and UDP 7842 (QUIC address discovery), then:
+
+```toml
+# relay.toml
+enable_relay = true
+enable_quic_addr_discovery = true
+
+[tls]
+cert_mode = "LetsEncrypt"
+hostname = "relay.example.com"
+contact = "you@example.com"
+
+# at most 1 MB/s for each client
+[limits.client.rx]
+bytes_per_second = 1048576
+max_burst_bytes = 4194304
+```
+
+```sh
+cargo install iroh-relay --features server
+iroh-relay --config-path relay.toml
+```
+
+Then choose *My own relays* with `https://relay.example.com`. Both sides need a relay they can reach: a friend sharing with you can use the same one. To serve only your own devices, add `access.allowlist = ["<node id>", …]` (the node ids are shown in Settings > Sharing); `access.shared_token` and `access.http` also exist. The keys above were checked against `iroh-relay` 1.7.0's `main.rs`.
 
 ## 9. Rust commands
 
 | Command | Arguments → result | Notes |
 |---|---|---|
-| `p2p_status` | → `{ enabled, nodeId, relayUrl, online }` | |
-| `p2p_set_enabled` | `enabled` | start or stop the node |
-| `p2p_config` / `p2p_set_config` | settings | restarts the Endpoint when relays or lookup change |
+| `p2p_status` | → `{ enabled, running, nodeId }` | |
+| `p2p_config` / `p2p_set_config` | settings → `{ config, nodeId, waiting }` | turning sharing off stops the node; changing relays or lookup restarts it (after the transfers going on) |
+| `p2p_reset_identity` | → `{ config, nodeId, waiting }` | stops every share, a new key |
 | `share_create` | `paths, withAnnotations, expiresIn` → `{ id, ticket }` | paths relative to the workspace |
 | `share_list` | → `Share[]` | |
 | `share_revoke` | `id` | |
@@ -258,6 +285,35 @@ All commands run on tokio and never block the UI. Errors become messages users u
 - Manual: "Sharing books with another device" in `docs/manual/5 Reader.md` and `docs/manual-zh/5 阅读器.md`. Manual test checklist: `docs/p2p-testing.md`.
 - Tests: Rust 19 (new: the QR code SVG on white, a book with its annotations, annotations of no book left out, DRM detection, annotations in the manifest); frontend: `src/share/receive.test.ts` and `src/share/ReceiveDialog.test.tsx` (relay consent before and during a transfer, annotations placement, invalid codes).
 - Not done: the `tts/edge.rs` deprecation warning from the rustls bump of M1 stays; rustls 0.23.49 offers no drop-in replacement for `ring::default_provider`, and changing the TTS TLS provider is out of scope here.
+
+### M3 implementation notes (2026-12-18, `p2p` branch)
+
+- Settings > Sharing (Settings, *More*, desktop only), in `src/share/SharingSettings.tsx`. It has:
+  - sharing on or off
+  - the display name, used as the sender's name of new shares
+  - the network: internet and LAN, or LAN only
+  - the relay: n0's public relays (the default), your own relay URLs (up to 8, http or https), or none
+  - address lookup: n0 DNS (on by default) and the Mainline DHT (off by default)
+  - the relay transfer limit in MB (0 means always ask)
+  - the default share expiry
+  - the node id, and a button to make a new one
+  - the self-hosted relay guide (§8.1)
+- Saved in `<data dir>/p2p/config.json` by `p2p/config.rs`, not in the workspace: it belongs to the device. A broken or invalid file falls back to the defaults.
+- **Deviation from §8: sharing is on by default.** The node only runs on demand, and M1 and M2 already worked without a switch, so "off" would hide features users already have. Turned off: the library's share and receive buttons are hidden, the node stops, transfers are aborted, and shares are kept (they still expire, and are served again once sharing is back on).
+- How the endpoint is built: `presets::Minimal`, plus the chosen relay mode, plus:
+  - n0 DNS: the same publisher and resolvers as the `N0` preset, so the defaults behave as before
+  - Mainline DHT: `iroh-mainline-address-lookup` 0.6.1
+  - mDNS: `iroh-mdns-address-lookup` 0.6.1, always on. If the endpoint cannot bind with it (e.g. no multicast), it starts again without mDNS and logs the error.
+- LAN only turns off relays, n0 DNS, the DHT and port mapping. Share codes then hold only private, loopback and link-local addresses, so a code shows no public IP.
+- Changing the relay or lookup settings restarts the node. Pending previews are dropped, and the codes of current shares are remade with the new address. Old codes still work when the node id can be resolved, but they name the old relay. If books are being received, the restart waits until those transfers end; the page says so.
+- New node id: refused during a transfer. It stops every share and deletes `secret.key`; a new key is made at once.
+- Lifecycle fix: node restarts no longer start a second sweeper (`sweeping` flag).
+- `share_create` uses the display name and the default expiry when the dialog passes none. The share dialog preselects the default expiry, and the receive dialog uses the relay limit from the settings.
+- Tests:
+  - Rust: 24 in `p2p`, one of them ignored. New: config checks, saving and loading, the network for each setting, and the addresses of a LAN-only node.
+  - The by-hand `over_the_internet` test passes with the new endpoint builder.
+  - Frontend: `src/share/SharingSettings.test.tsx` covers saving your own relays, LAN only hiding the relay and lookup settings, refused settings, a new node id after confirming, and relay URL parsing and limits.
+- Not measured: the size added by the two lookup crates.
 
 ## 15. Tests
 

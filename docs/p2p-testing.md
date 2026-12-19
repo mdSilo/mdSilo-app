@@ -35,3 +35,15 @@ What the automated tests cannot cover: real networks, two machines, the UI. See 
 
 16. With no share and nothing received for a minute, the node stops (no UDP sockets of mdSilo left, e.g. `ss -ulpn`).
 17. After the expiry of a share, its code gets nothing, and it is gone from *Shared books*.
+
+## Settings > Sharing
+
+18. Turn sharing off: the library's *Receive books* and *Shared books* buttons and *Share* in the selection toolbar disappear; the node stops (`ss -ulpn`). On again: they come back, and a share still valid is served again.
+19. Set a display name, share: B's preview shows it as the sender.
+20. Local network only, save: a new share's code (decode it, or compare its length) holds no public IP and no relay; B on the same LAN receives it; B on another network cannot.
+21. *My own relays* with a relay you run (§8.1 of p2p-sharing.md): A and B on different networks, the direct path blocked, the transfer goes "Through a relay server", seen in the relay's logs.
+22. *No relay*, across networks behind NATs: the preview fails or connects directly, never via a relay.
+23. Mainline DHT on, n0 DNS off on both sides: a code still works after A's network changes (A's new address found through the DHT; may take a minute).
+24. Change the relay while B is receiving a big book: the page says the settings wait; the transfer finishes; then the codes in *Shared books* change.
+25. Relay limit 0: even a small book over a relay asks first. Default expiry 7 days: the share dialog preselects it.
+26. *New node id*, confirmed: the node id changes, *Shared books* is empty, old codes get nothing.

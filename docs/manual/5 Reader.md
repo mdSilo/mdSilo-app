@@ -34,6 +34,8 @@ On the desktop, books can go straight from one device to another, yours or a fri
 
 Both devices must have mdSilo open. Devices on the same network connect directly; across networks they try to connect directly too, and else go through a public relay server, which forwards the encrypted data without reading it. Over a relay, more than 20 MB is downloaded only after you confirm.
 
+**Settings > Sharing** (under *More*) controls all this for this device: turn sharing off, set the name others see, keep to the **local network only** (no relay, and codes hold no public IP), use **your own relay** or none, find devices through the **Mainline DHT** instead of or besides n0's DNS, change the relay limit and how long books are shared by default. It shows this device's node id, and can make a new one, which stops every share. A folded guide explains how to run a relay of your own.
+
 :::warning
 **A share code works like a password.** Anyone who has it can download the books while the share lasts, and sees the IP addresses of the device sharing. Share only books you have the right to share. Books under DRM cannot be shared.
 :::

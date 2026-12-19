@@ -1,0 +1,243 @@
+//! The settings of sharing, in `<data dir>/p2p/config.json`: how the node
+//! finds others and is found (Settings > Sharing, see docs/p2p-sharing.md §8).
+
+use super::node::Net;
+use iroh::{RelayMode, RelayUrl};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::str::FromStr;
+
+/// at most so many custom relays
+pub const MAX_RELAYS: usize = 8;
+const MAX_NAME_CHARS: usize = 64;
+/// over a relay, at most so many MB without asking (the frontend asks)
+pub const DEFAULT_RELAY_LIMIT_MB: u64 = 20;
+const MAX_RELAY_LIMIT_MB: u64 = 100_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Relay {
+  /// n0's public relays
+  Default,
+  /// the relays in `relay_urls`, e.g. one's own
+  Custom,
+  /// no relay: in the LAN, or directly
+  None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Config {
+  /// sharing on: the entry points shown, the node may run
+  pub enabled: bool,
+  /// told to whom gets a share
+  pub display_name: String,
+  pub relay: Relay,
+  pub relay_urls: Vec<String>,
+  /// found by n0's DNS (pkarr): needed to be reached by node id only
+  pub n0_dns: bool,
+  /// found by the Mainline DHT (BitTorrent's), with no server of n0
+  pub dht: bool,
+  /// only in the local network: no relay, no lookup out, no public address
+  pub lan_only: bool,
+  pub relay_limit_mb: u64,
+  /// seconds; 0 until stopped
+  pub default_expiry: i64,
+}
+
+impl Default for Config {
+  fn default() -> Self {
+    Self {
+      enabled: true,
+      display_name: String::new(),
+      relay: Relay::Default,
+      relay_urls: Vec::new(),
+      n0_dns: true,
+      dht: false,
+      lan_only: false,
+      relay_limit_mb: DEFAULT_RELAY_LIMIT_MB,
+      default_expiry: super::shares::DEFAULT_EXPIRES_IN,
+    }
+  }
+}
+
+impl Config {
+  /// The config saved, or the default one.
+  pub fn load(path: &Path) -> Self {
+    std::fs::read(path)
+      .ok()
+      .and_then(|b| serde_json::from_slice::<Config>(&b).ok())
+      .and_then(|c| c.checked().ok())
+      .unwrap_or_default()
+  }
+
+  pub fn save(&self, path: &Path) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(self)?;
+    if let Some(dir) = path.parent() {
+      std::fs::create_dir_all(dir)?;
+    }
+    crate::atomic::write_atomic(path, &bytes)
+  }
+
+  /// The config made tidy, or why it cannot be.
+  pub fn checked(mut self) -> Result<Self, String> {
+    self.display_name = self
+      .display_name
+      .trim()
+      .chars()
+      .filter(|c| !c.is_control())
+      .take(MAX_NAME_CHARS)
+      .collect();
+    let mut urls: Vec<String> = Vec::new();
+    for url in &self.relay_urls {
+      let url = url.trim();
+      if url.is_empty() {
+        continue;
+      }
+      let parsed = relay_url(url)?.to_string();
+      if !urls.contains(&parsed) {
+        urls.push(parsed);
+      }
+    }
+    if urls.len() > MAX_RELAYS {
+      return Err(format!("At most {MAX_RELAYS} relays"));
+    }
+    if self.relay == Relay::Custom && urls.is_empty() {
+      return Err("No relay URL given".into());
+    }
+    self.relay_urls = urls;
+    self.relay_limit_mb = self.relay_limit_mb.min(MAX_RELAY_LIMIT_MB);
+    if self.default_expiry != 0 {
+      self.default_expiry = self.default_expiry.clamp(60, 365 * 86400);
+    }
+    Ok(self)
+  }
+
+  /// How the node finds others, by this config.
+  pub fn net(&self) -> Net {
+    if self.lan_only {
+      return Net {
+        relay: RelayMode::Disabled,
+        n0_dns: false,
+        dht: false,
+        mdns: true,
+        lan_only: true,
+      };
+    }
+    let relay = match self.relay {
+      Relay::Default => RelayMode::Default,
+      Relay::None => RelayMode::Disabled,
+      Relay::Custom => {
+        RelayMode::custom(self.relay_urls.iter().filter_map(|u| relay_url(u).ok()))
+      }
+    };
+    Net {
+      relay,
+      n0_dns: self.n0_dns,
+      dht: self.dht,
+      mdns: true,
+      lan_only: false,
+    }
+  }
+
+  /// The node must start anew when this changes to `other`.
+  pub fn net_differs(&self, other: &Config) -> bool {
+    let key =
+      |c: &Config| (c.lan_only, c.relay, c.relay_urls.clone(), c.n0_dns, c.dht);
+    key(self) != key(other)
+  }
+}
+
+fn relay_url(url: &str) -> Result<RelayUrl, String> {
+  let bad = || format!("Not a relay URL: {url}");
+  let parsed = RelayUrl::from_str(url).map_err(|_| bad())?;
+  let ok = matches!(parsed.scheme(), "https" | "http")
+    && parsed.host_str().is_some_and(|h| !h.is_empty());
+  if ok { Ok(parsed) } else { Err(bad()) }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn checks_configs() {
+    let c = Config {
+      display_name: "  Bo\u{7}b  ".into(),
+      relay: Relay::Custom,
+      relay_urls: vec![
+        " https://relay.example.com ".into(),
+        "".into(),
+        "https://relay.example.com".into(),
+      ],
+      relay_limit_mb: u64::MAX,
+      default_expiry: 5,
+      ..Default::default()
+    }
+    .checked()
+    .unwrap();
+    assert_eq!(c.display_name, "Bob");
+    assert_eq!(c.relay_urls, ["https://relay.example.com/"]);
+    assert_eq!(c.relay_limit_mb, MAX_RELAY_LIMIT_MB);
+    assert_eq!(c.default_expiry, 60);
+    assert!(matches!(c.net().relay, RelayMode::Custom(_)));
+    let bad = |urls: &[&str]| Config {
+      relay: Relay::Custom,
+      relay_urls: urls.iter().map(|u| u.to_string()).collect(),
+      ..Default::default()
+    };
+    assert!(bad(&[]).checked().is_err());
+    assert!(bad(&["ftp://x.org"]).checked().is_err());
+    assert!(bad(&["not a url"]).checked().is_err());
+    let until_stopped = Config {
+      default_expiry: 0,
+      ..Default::default()
+    };
+    assert_eq!(until_stopped.checked().unwrap().default_expiry, 0);
+  }
+
+  #[test]
+  fn tells_the_network() {
+    let c = Config::default();
+    let net = c.net();
+    assert!(matches!(net.relay, RelayMode::Default));
+    assert!(net.n0_dns && !net.dht && !net.lan_only);
+    let lan = Config {
+      lan_only: true,
+      dht: true,
+      ..Default::default()
+    };
+    let net = lan.net();
+    assert!(matches!(net.relay, RelayMode::Disabled));
+    assert!(!net.n0_dns && !net.dht && net.lan_only && net.mdns);
+    assert!(c.net_differs(&lan));
+    let renamed = Config {
+      display_name: "x".into(),
+      relay_limit_mb: 1,
+      ..Default::default()
+    };
+    assert!(!c.net_differs(&renamed));
+  }
+
+  #[test]
+  fn loads_and_saves() {
+    let dir =
+      std::env::temp_dir().join(format!("mdsilo-p2p-config-{}", std::process::id()));
+    let path = dir.join("config.json");
+    assert_eq!(Config::load(&path), Config::default());
+    let c = Config {
+      dht: true,
+      display_name: "Ann".into(),
+      ..Default::default()
+    };
+    c.save(&path).unwrap();
+    assert_eq!(Config::load(&path), c);
+    // fields missing: their defaults
+    std::fs::write(&path, br#"{"dht":true}"#).unwrap();
+    let c = Config::load(&path);
+    assert!(c.dht && c.n0_dns && c.enabled);
+    std::fs::write(&path, b"nonsense").unwrap();
+    assert_eq!(Config::load(&path), Config::default());
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
+}

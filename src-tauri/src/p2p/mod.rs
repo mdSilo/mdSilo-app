@@ -5,22 +5,25 @@
 //! - manifest.rs: what a share tells it holds, made safe.
 //! - shares.rs: the books being shared, until when, what may be got.
 //! - node.rs: the iroh endpoint and blob store; shares and receives.
+//! - config.rs: the settings, how the node finds others.
 //!
 //! The node runs only while there is something to share or receive: started
 //! when needed, stopped when the last share ends (checked every minute).
-//! All in `<data dir>/p2p/`: `secret.key`, `blobs/`, `shares.json`,
+//! All in `<data dir>/p2p/`: `secret.key`, `config.json`, `blobs/`, `shares.json`,
 //! `inbox/<id>/` (the books received, until imported into the workspace).
 
+pub mod config;
 pub mod drm;
 pub mod identity;
 pub mod manifest;
 pub mod node;
 pub mod shares;
 
+use config::Config;
 use iroh_blobs::ticket::BlobTicket;
 use iroh_tickets::Ticket;
 use manifest::{Item, ItemKind, Manifest, Sender};
-use node::{Network, Node, PathKind, Pending, Received};
+use node::{Node, PathKind, Pending, Received};
 use serde::{Deserialize, Serialize};
 use shares::{Share, Shares};
 use std::collections::HashMap;
@@ -52,11 +55,16 @@ fn p2p_dir() -> Result<PathBuf> {
 #[derive(Default)]
 struct Inner {
   node: Option<Arc<Node>>,
+  config: Config,
   shares: Shares,
   /// shares of others previewed, by id
   pending: HashMap<String, Arc<Pending>>,
   /// transfers going on, by id
   receiving: HashMap<String, AbortHandle>,
+  /// a sweeper running
+  sweeping: bool,
+  /// the network changed while receiving: the node to start anew after
+  stale: bool,
 }
 
 impl Inner {
@@ -73,11 +81,18 @@ pub struct P2p(Arc<Mutex<Inner>>);
 
 impl Default for P2p {
   fn default() -> Self {
-    let shares = p2p_dir()
+    let dir = p2p_dir().ok();
+    let shares = dir
+      .as_ref()
       .map(|d| Shares::load(&d.join("shares.json")))
+      .unwrap_or_default();
+    let config = dir
+      .as_ref()
+      .map(|d| Config::load(&d.join("config.json")))
       .unwrap_or_default();
     Self(Arc::new(Mutex::new(Inner {
       shares,
+      config,
       ..Default::default()
     })))
   }
@@ -89,11 +104,14 @@ impl P2p {
     if let Some(node) = &inner.node {
       return Ok(node.clone());
     }
+    if !inner.config.enabled {
+      return Err("Sharing is off, see Settings".into());
+    }
     let dir = p2p_dir()?;
     let key = identity::load_or_create(&dir.join("secret.key"))
       .map_err(|e| e.to_string())?;
-    let node =
-      Arc::new(Node::start(&dir.join("blobs"), key, Network::Default).await?);
+    let net = inner.config.net();
+    let node = Arc::new(Node::start(&dir.join("blobs"), key, &net).await?);
     inner.shares.prune(now());
     save_shares(&inner.shares);
     let ids: Vec<String> = inner.shares.list.iter().map(|s| s.id.clone()).collect();
@@ -102,7 +120,11 @@ impl P2p {
     }
     node.set_allow(inner.shares.allow(now()));
     inner.node = Some(node.clone());
-    self.sweep_later();
+    inner.stale = false;
+    if !inner.sweeping {
+      inner.sweeping = true;
+      self.sweep_later();
+    }
     Ok(node)
   }
 
@@ -114,6 +136,7 @@ impl P2p {
         tokio::time::sleep(SWEEP_INTERVAL).await;
         let mut inner = this.0.lock().await;
         let Some(node) = inner.node.clone() else {
+          inner.sweeping = false;
           return;
         };
         let expired = inner.shares.prune(now());
@@ -126,6 +149,7 @@ impl P2p {
         }
         if inner.is_idle() {
           inner.node = None;
+          inner.sweeping = false;
           drop(inner);
           node.shutdown().await;
           return;
@@ -140,7 +164,8 @@ impl P2p {
     tauri::async_runtime::spawn(async move {
       let mut inner = this.0.lock().await;
       inner.shares.prune(now());
-      if !inner.shares.list.is_empty()
+      if inner.config.enabled
+        && !inner.shares.list.is_empty()
         && let Err(e) = this.node(&mut inner).await
       {
         crate::storage::log_error(format!("Error on [p2p resume]: {e}"));
@@ -161,6 +186,34 @@ impl P2p {
       })
       .await;
     });
+  }
+}
+
+impl P2p {
+  /// The node stopped, the previews of others with it (their connections
+  /// gone); started anew, with the codes of the shares remade, if books are
+  /// still shared and sharing is on. Not while receiving.
+  async fn restart(&self, inner: &mut Inner) -> Result<()> {
+    inner.pending.clear();
+    inner.stale = false;
+    if let Some(old) = inner.node.take() {
+      old.shutdown().await;
+    }
+    inner.shares.prune(now());
+    if !inner.config.enabled || inner.shares.list.is_empty() {
+      return Ok(());
+    }
+    let node = self.node(inner).await?;
+    let addr = node.addr().await;
+    for share in inner.shares.list.iter_mut() {
+      if let Ok(root) = iroh_blobs::Hash::from_str(&share.root) {
+        let ticket =
+          BlobTicket::new(addr.clone(), root, iroh_blobs::BlobFormat::HashSeq);
+        share.ticket = format!("{TICKET_PREFIX}{}", ticket.encode_string());
+      }
+    }
+    save_shares(&inner.shares);
+    Ok(())
   }
 }
 
@@ -195,6 +248,7 @@ pub fn parse_ticket(text: &str) -> Result<BlobTicket> {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
+  pub enabled: bool,
   pub running: bool,
   pub node_id: Option<String>,
 }
@@ -203,9 +257,98 @@ pub struct Status {
 pub async fn p2p_status(p2p: State<'_, P2p>) -> Result<Status> {
   let inner = p2p.0.lock().await;
   Ok(Status {
+    enabled: inner.config.enabled,
     running: inner.node.is_some(),
     node_id: inner.node.as_ref().map(|n| n.id()),
   })
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigInfo {
+  pub config: Config,
+  /// this device as a node: what others see of it
+  pub node_id: String,
+  /// the network settings wait for the transfers going on to end
+  pub waiting: bool,
+}
+
+fn node_id() -> Result<String> {
+  let key = identity::load_or_create(&p2p_dir()?.join("secret.key"))
+    .map_err(|e| e.to_string())?;
+  Ok(key.public().to_string())
+}
+
+fn info_of(inner: &Inner) -> Result<ConfigInfo> {
+  Ok(ConfigInfo {
+    config: inner.config.clone(),
+    node_id: node_id()?,
+    waiting: inner.stale,
+  })
+}
+
+#[tauri::command]
+pub async fn p2p_config(p2p: State<'_, P2p>) -> Result<ConfigInfo> {
+  let inner = p2p.0.lock().await;
+  info_of(&inner)
+}
+
+/// The settings saved; the node started anew if how it finds others
+/// changed (after the transfers going on), stopped if sharing is off.
+#[tauri::command]
+pub async fn p2p_set_config(
+  p2p: State<'_, P2p>,
+  config: Config,
+) -> Result<ConfigInfo> {
+  let config = config.checked()?;
+  let mut inner = p2p.0.lock().await;
+  config
+    .save(&p2p_dir()?.join("config.json"))
+    .map_err(|e| e.to_string())?;
+  let old = std::mem::replace(&mut inner.config, config);
+  if !inner.config.enabled {
+    for (_, task) in inner.receiving.drain() {
+      task.abort();
+    }
+    inner.pending.clear();
+    inner.stale = false;
+    if let Some(node) = inner.node.take() {
+      node.shutdown().await;
+    }
+  } else if !old.enabled || old.net_differs(&inner.config) {
+    if inner.receiving.is_empty() {
+      p2p.restart(&mut inner).await?;
+    } else {
+      inner.stale = true;
+    }
+  }
+  info_of(&inner)
+}
+
+/// A new identity for this device: every share stopped (their codes name
+/// the old one), the node started anew if needed later.
+#[tauri::command]
+pub async fn p2p_reset_identity(p2p: State<'_, P2p>) -> Result<ConfigInfo> {
+  let mut inner = p2p.0.lock().await;
+  if !inner.receiving.is_empty() {
+    return Err("Wait for the transfers to end".into());
+  }
+  let ids: Vec<String> = inner.shares.list.drain(..).map(|s| s.id).collect();
+  if let Some(node) = inner.node.clone() {
+    for id in &ids {
+      let _ = node.remove_share(id).await;
+    }
+  }
+  save_shares(&inner.shares);
+  inner.pending.clear();
+  if let Some(node) = inner.node.take() {
+    node.shutdown().await;
+  }
+  let path = p2p_dir()?.join("secret.key");
+  if path.exists() {
+    std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+  }
+  info_of(&inner)
 }
 
 /// A book to share, as the library knows it
@@ -335,7 +478,8 @@ fn unique_name(files: &[(String, PathBuf)], name: &str) -> String {
 }
 
 /// Share books: their ticket, to give whom to get them.
-/// `expires_in`: seconds; 0 until stopped; none a day.
+/// `expires_in`: seconds; 0 until stopped; none as set (a day by default).
+/// `from_name`: none as set.
 #[tauri::command]
 pub async fn share_create(
   p2p: State<'_, P2p>,
@@ -343,7 +487,15 @@ pub async fn share_create(
   from_name: Option<String>,
   expires_in: Option<i64>,
 ) -> Result<ShareInfo> {
-  let (manifest, files) = manifest_of(&items, from_name)?;
+  let (name, default_expiry) = {
+    let inner = p2p.0.lock().await;
+    let c = &inner.config;
+    (
+      from_name.unwrap_or_else(|| c.display_name.clone()),
+      c.default_expiry,
+    )
+  };
+  let (manifest, files) = manifest_of(&items, Some(name))?;
   let bytes = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
   let titles = manifest
     .items
@@ -364,10 +516,9 @@ pub async fn share_create(
     titles,
     ticket,
     created_at,
-    expires_at: match expires_in {
-      None => Some(created_at + shares::DEFAULT_EXPIRES_IN),
-      Some(0) => None,
-      Some(secs) => Some(created_at + secs.max(60)),
+    expires_at: match expires_in.unwrap_or(default_expiry) {
+      0 => None,
+      secs => Some(created_at + secs.max(60)),
     },
   };
   let info = ShareInfo::from(&share);
@@ -507,6 +658,13 @@ pub async fn receive_start(
   let res = res.unwrap_or_else(|_| Err("Canceled".into()));
   if !matches!(&res, Err(e) if e == node::RELAY_STOP) {
     inner.pending.remove(&id);
+  }
+  // the new network settings, now
+  if inner.stale
+    && inner.receiving.is_empty()
+    && let Err(e) = p2p.restart(&mut inner).await
+  {
+    crate::storage::log_error(format!("Error on [p2p restart]: {e}"));
   }
   res
 }
