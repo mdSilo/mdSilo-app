@@ -8,6 +8,7 @@ import {
   importBookFile,
   readLibrary,
 } from "@/reader/library/library";
+import { joinPath } from "@/workspace/util";
 import {
   cancelReceive,
   clearReceived,
@@ -25,17 +26,25 @@ import { relayLimitOf, useShareConfig } from "./config";
 import {
   annotationsTargetOf,
   asksRelay,
+  chosenOf,
+  itemsToGet,
   relayOkOf,
+  sizeOf,
   splitReceived,
-  totalOf,
 } from "./receive";
 
 type Step =
   | { step: "code" }
   | { step: "asking" }
-  /** `relay`: asked before getting it through a relay */
+  /** `relay`: fell back to a relay, asked before going on */
   | { step: "preview"; preview: Preview; relay: boolean }
-  | { step: "receiving"; preview: Preview; done: number; path: PathKind }
+  | {
+      step: "receiving";
+      preview: Preview;
+      done: number;
+      total: number;
+      path: PathKind;
+    }
   | { step: "done"; added: number; notes: number; failed: string[] };
 
 const PATH_LABELS: Record<PathKind, string> = {
@@ -74,8 +83,12 @@ export default function ReceiveDialog({
   const [code, setCode] = useState(initialCode ?? "");
   const [state, setState] = useState<Step>({ step: "code" });
   const [error, setError] = useState("");
-  // the books of the share already in the library, by name
-  const [inLibrary, setInLibrary] = useState<Set<string>>(() => new Set());
+  // the books of the share already in the library: by name, their path
+  const [inLibrary, setInLibrary] = useState<Map<string, string | undefined>>(
+    () => new Map(),
+  );
+  // the books of the share to get, by name
+  const [chosen, setChosen] = useState<Set<string>>(() => new Set());
   // the share previewed or being received, cancelled if the dialog closes
   const current = useRef<string | undefined>(undefined);
 
@@ -105,30 +118,46 @@ export default function ReceiveDialog({
       const preview = await previewShare(ticket);
       current.current = preview.id;
       const lib = await readLibrary(ws).catch(() => undefined);
-      setInLibrary(
-        new Set(
-          preview.manifest.items
-            .filter((i) => lib && i.bookHash && bookIdOf(lib, i.bookHash))
-            .map((i) => i.name),
-        ),
-      );
-      const relay = asksRelay(preview.path, totalOf(preview), limit);
-      if (auto && !relay) {
-        await receive(preview, relayOkOf(totalOf(preview), limit));
+      const here = new Map<string, string | undefined>();
+      for (const item of preview.manifest.items) {
+        const id = lib && item.bookHash && bookIdOf(lib, item.bookHash);
+        if (!id) continue;
+        const file = lib.books[id]?.file;
+        here.set(item.name, file ? joinPath(ws, file) : undefined);
+      }
+      setInLibrary(here);
+      const picked = chosenOf(preview, here);
+      setChosen(picked);
+      const items = itemsToGet(preview, picked, here);
+      const size = sizeOf(preview, items);
+      if (auto && items.length && !asksRelay(preview.path, size, limit)) {
+        await receive(preview, relayOkOf(size, limit), items, here);
         return;
       }
-      setState({ step: "preview", preview, relay });
+      setState({ step: "preview", preview, relay: false });
     } catch (e) {
       setError(String(e));
       setState({ step: "code" });
     }
   };
 
-  const receive = async (preview: Preview, relayOk: boolean) => {
+  const receive = async (
+    preview: Preview,
+    relayOk: boolean,
+    items: string[],
+    here = inLibrary,
+  ) => {
     setError("");
-    setState({ step: "receiving", preview, done: 0, path: preview.path });
+    const total = sizeOf(preview, items);
+    setState({
+      step: "receiving",
+      preview,
+      done: 0,
+      total,
+      path: preview.path,
+    });
     try {
-      const received = await receiveShare(preview.id, relayOk);
+      const received = await receiveShare(preview.id, relayOk, items);
       const { books, annotations } = splitReceived(received);
       const added: string[] = [];
       const failed: string[] = [];
@@ -144,7 +173,12 @@ export default function ReceiveDialog({
       const from = preview.manifest.from.name || shortId(preview.peer);
       let notes = 0;
       for (const file of annotations) {
-        const book = file.forName ? placed.get(file.forName) : undefined;
+        // beside their book got, or the reader's copy of it
+        const book = file.forName
+          ? placed.get(file.forName)
+          : file.book
+            ? here.get(file.book)
+            : undefined;
         const target = book
           ? await annotationsTargetOf(book, from, exists)
           : undefined;
@@ -172,6 +206,19 @@ export default function ReceiveDialog({
       setState({ step: "code" });
     }
   };
+
+  // what the preview would get, and whether to ask before a relay
+  const items =
+    state.step === "preview" || state.step === "receiving"
+      ? itemsToGet(state.preview, chosen, inLibrary)
+      : [];
+  const size =
+    state.step === "preview" || state.step === "receiving"
+      ? sizeOf(state.preview, items)
+      : 0;
+  const asking =
+    state.step === "preview" &&
+    (state.relay || asksRelay(state.preview.path, size, limit));
 
   // a code given: previewed once, at the start
   const started = useRef(false);
@@ -258,7 +305,22 @@ export default function ReceiveDialog({
               {state.preview.manifest.items
                 .filter((i) => i.kind === "book")
                 .map((item) => (
-                  <li key={item.name} className="flex gap-2">
+                  <li key={item.name} className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      className="checkbox checkbox-xs"
+                      aria-label={t("Receive {name}", {
+                        name: item.title || item.name,
+                      })}
+                      checked={chosen.has(item.name)}
+                      disabled={state.step === "receiving"}
+                      onChange={(e) => {
+                        const next = new Set(chosen);
+                        if (e.target.checked) next.add(item.name);
+                        else next.delete(item.name);
+                        setChosen(next);
+                      }}
+                    />
                     <span className="flex-1 truncate">
                       <span className="font-medium">
                         {item.title || item.name}
@@ -272,6 +334,15 @@ export default function ReceiveDialog({
                       {inLibrary.has(item.name) ? (
                         <span className="ms-2 badge badge-sm badge-ghost">
                           {t("In your library")}
+                        </span>
+                      ) : null}
+                      {!chosen.has(item.name) &&
+                      inLibrary.has(item.name) &&
+                      state.preview.manifest.items.some(
+                        (i) => i.kind === "annotations" && i.for === item.name,
+                      ) ? (
+                        <span className="ms-2 badge badge-sm badge-ghost">
+                          {t("Its annotations only")}
                         </span>
                       ) : null}
                     </span>
@@ -290,11 +361,11 @@ export default function ReceiveDialog({
                 )}
               </p>
             ) : null}
-            {state.step === "preview" && state.relay ? (
+            {asking ? (
               <p role="status" className="p-2 rounded-md bg-warning/15">
                 {t(
                   "The sender cannot be reached directly: the {size} would go through a relay server. Try it on the same local network, or receive anyway.",
-                  { size: formatSize(totalOf(state.preview)) },
+                  { size: formatSize(size) },
                 )}
               </p>
             ) : null}
@@ -303,11 +374,10 @@ export default function ReceiveDialog({
                 <progress
                   className="w-full progress progress-primary"
                   value={state.done}
-                  max={Math.max(totalOf(state.preview), 1)}
+                  max={Math.max(state.total, 1)}
                 />
                 <span className="text-xs text-base-content/60">
-                  {formatSize(state.done)} /{" "}
-                  {formatSize(totalOf(state.preview))}
+                  {formatSize(state.done)} / {formatSize(state.total)}
                 </span>
               </div>
             ) : null}
@@ -317,18 +387,17 @@ export default function ReceiveDialog({
               </button>
               <button
                 className="btn btn-sm btn-primary"
-                disabled={state.step === "receiving"}
+                disabled={state.step === "receiving" || !items.length}
                 onClick={() =>
                   state.step === "preview" &&
                   void receive(
                     state.preview,
-                    state.relay || relayOkOf(totalOf(state.preview), limit),
+                    asking || relayOkOf(size, limit),
+                    items,
                   )
                 }
               >
-                {state.step === "preview" && state.relay
-                  ? t("Receive anyway")
-                  : t("Receive")}
+                {asking ? t("Receive anyway") : t("Receive")}
               </button>
             </div>
           </>

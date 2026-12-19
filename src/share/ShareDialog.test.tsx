@@ -58,3 +58,36 @@ describe("ShareDialog: sent to a device", () => {
     expect(await screen.findByText("Laptop")).toBeInTheDocument();
   });
 });
+
+describe("ShareDialog: share code", () => {
+  it("shares for so many devices only, if asked", async () => {
+    const made: unknown[] = [];
+    mockInvoke(invoke, {
+      file_exist: false,
+      p2p_qr: "<svg/>",
+      share_create: (args: Record<string, unknown>) => {
+        made.push(args.maxDownloads);
+        return {
+          id: "s",
+          ticket: "mdsilo:blobx",
+          titles: ["A Book"],
+          createdAt: 0,
+          downloads: 0,
+          maxDownloads: 2,
+        };
+      },
+    });
+    render(
+      <ShareDialog
+        books={[{ path: "/ws/reading/a.epub", title: "A Book" }]}
+        onClose={() => {}}
+      />,
+    );
+    const limit = await screen.findByLabelText("Got by");
+    expect(limit).toHaveValue("0");
+    await userEvent.selectOptions(limit, "2");
+    await userEvent.click(screen.getByRole("button", { name: "Share" }));
+    expect(await screen.findByText(/mdsilo:blobx/)).toBeInTheDocument();
+    expect(made).toEqual([2]);
+  });
+});

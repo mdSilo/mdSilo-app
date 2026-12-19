@@ -14,11 +14,13 @@ What the automated tests cannot cover: real networks, two machines, the UI. See 
 3. Select the DRM-protected book: sharing fails with "protected by DRM".
 4. *Shared books* lists both shares with their expiry; *Show the code* shows the same code; *Stop sharing* removes one.
 5. Share for 1 hour, close mdSilo, open it again: the share is still in *Shared books*, and B can still receive it.
+5a. Share with *Got by* 1 device: B previews and receives it; *Shared books* shows "Got by 1 of 1 devices: used up". C's preview of the same code fails ("stopped or expired"); B can preview and receive it again. Close and reopen mdSilo on A: still the same.
 
 ## Receiving
 
 6. On the same LAN: on B, *Receive books*, paste the code: the books, the sender's name and short id, "In the local network". *Receive*: progress, then "added to the library"; the books open.
-7. The book B already has: marked "In your library"; receiving it adds no copy.
+7. The book B already has: marked "In your library" and unticked; with nothing else ticked, *Receive* is disabled. Tick it: receiving it adds no copy.
+7a. The EPUB with annotations, which B already has: unticked, "Its annotations only"; *Receive* gets only the annotations (a small transfer), put beside B's copy as in 8.
 8. The EPUB with annotations: when B has no notes for it, they become `Foo.epub.md` and show in the reader; when B has some, they arrive as `Foo.epub.from-<name>.md` and B's own are unchanged.
 9. A code pasted with words around it, or broken over two lines: still read. Random text: "This is not a share code of mdSilo."
 10. A code of a stopped share: the preview fails ("stopped or expired").

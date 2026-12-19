@@ -33,6 +33,14 @@ const DECLINED: Record<string, string> = {
   timeout: tk("{name} did not answer in time."),
 };
 
+/** how many devices may get a share; 0: any who has the code */
+const DOWNLOAD_LIMITS = [0, 1, 2, 3, 5, 10];
+
+export const downloadsLabel = (n: number, t: ReturnType<typeof useT>) =>
+  n
+    ? tn("{count} device at most", "{count} devices at most", n)
+    : t("Anyone with the code");
+
 /** the expiries to choose from, the one set among them */
 const expiriesWith = (secs: number) =>
   EXPIRIES.includes(secs) ? EXPIRIES : [...EXPIRIES, secs].sort(byLength);
@@ -83,6 +91,8 @@ export default function ShareDialog({
   // as set, until chosen here
   const [chosen, setExpiry] = useState<number | undefined>();
   const expiry = chosen ?? config.defaultExpiry;
+  // got by at most so many devices; 0: any
+  const [maxDownloads, setMaxDownloads] = useState(0);
   const [working, setWorking] = useState(false);
   const [share, setShare] = useState<ShareInfo | undefined>();
   const [error, setError] = useState("");
@@ -130,7 +140,12 @@ export default function ShareDialog({
     setWorking(true);
     setError("");
     try {
-      setShare(await shareBooks(items(), { expiresIn: expiry }));
+      setShare(
+        await shareBooks(items(), {
+          expiresIn: expiry,
+          maxDownloads: maxDownloads || undefined,
+        }),
+      );
     } catch (e) {
       setError(String(e));
     } finally {
@@ -271,6 +286,21 @@ export default function ShareDialog({
                     {expiriesWith(expiry).map((secs) => (
                       <option key={secs} value={secs}>
                         {expiryLabel(secs, t)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex items-center gap-2">
+                  <span>{t("Got by")}</span>
+                  <select
+                    className="select select-sm"
+                    value={maxDownloads}
+                    aria-label={t("Got by")}
+                    onChange={(e) => setMaxDownloads(Number(e.target.value))}
+                  >
+                    {DOWNLOAD_LIMITS.map((n) => (
+                      <option key={n} value={n}>
+                        {downloadsLabel(n, t)}
                       </option>
                     ))}
                   </select>

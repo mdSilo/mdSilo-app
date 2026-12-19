@@ -64,6 +64,18 @@ export default function SharesDialog({ onClose }: { onClose: () => void }) {
                         {until
                           ? t("Until {time}", { time: until })
                           : t("Until stopped")}
+                        {share.maxDownloads
+                          ? " · " +
+                            (share.downloads >= share.maxDownloads
+                              ? t("Got by {count} of {max} devices: used up", {
+                                  count: share.downloads,
+                                  max: share.maxDownloads,
+                                })
+                              : t("Got by {count} of {max} devices", {
+                                  count: share.downloads,
+                                  max: share.maxDownloads,
+                                }))
+                          : ""}
                       </p>
                     </div>
                     <button

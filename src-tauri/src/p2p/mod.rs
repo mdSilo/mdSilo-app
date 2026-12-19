@@ -187,6 +187,9 @@ impl P2p {
     if let Some(rx) = node.take_offers() {
       self.answer_later(rx);
     }
+    if let Some(rx) = node.take_downloads() {
+      self.count_later(rx);
+    }
     inner.node = Some(node.clone());
     inner.stale = false;
     if !inner.sweeping {
@@ -229,6 +232,19 @@ impl P2p {
           drop(inner);
           node.shutdown().await;
           return;
+        }
+      }
+    });
+  }
+
+  /// The devices counted by the node as having got a share, saved.
+  fn count_later(&self, mut rx: mpsc::UnboundedReceiver<(String, String)>) {
+    let this = self.clone();
+    tauri::async_runtime::spawn(async move {
+      while let Some((id, peer)) = rx.recv().await {
+        let mut inner = this.0.lock().await;
+        if inner.shares.count(&id, &peer) {
+          save_shares(&inner.shares);
         }
       }
     });
@@ -503,6 +519,10 @@ pub struct ShareInfo {
   pub titles: Vec<String>,
   pub created_at: i64,
   pub expires_at: Option<i64>,
+  /// got by at most so many devices; none: by any who has the code
+  pub max_downloads: Option<u32>,
+  /// the devices that got it so far
+  pub downloads: usize,
 }
 
 impl From<&Share> for ShareInfo {
@@ -514,9 +534,14 @@ impl From<&Share> for ShareInfo {
       titles: s.titles.clone(),
       created_at: s.created_at,
       expires_at: s.expires_at,
+      max_downloads: s.max_downloads,
+      downloads: s.downloaded_by.len(),
     }
   }
 }
+
+/// at most so many devices may be set to get a share
+pub const MAX_DOWNLOADS: u32 = 100;
 
 /// The manifest of the books and their names in the share, unique.
 fn manifest_of(
@@ -612,14 +637,21 @@ fn unique_name(files: &[(String, PathBuf)], name: &str) -> String {
 /// Share books: their ticket, to give whom to get them.
 /// `expires_in`: seconds; 0 until stopped; none as set (a day by default).
 /// `from_name`: none as set.
+/// `max_downloads`: got by at most so many devices (1 to 100); none or 0:
+/// by any who has the code.
 #[tauri::command]
 pub async fn share_create(
   p2p: State<'_, P2p>,
   items: Vec<ShareItem>,
   from_name: Option<String>,
   expires_in: Option<i64>,
+  max_downloads: Option<u32>,
 ) -> Result<ShareInfo> {
-  Ok(p2p.share(&items, from_name, expires_in, None).await?.0)
+  let max = max_downloads.filter(|m| *m > 0);
+  if max.is_some_and(|m| m > MAX_DOWNLOADS) {
+    return Err(format!("At most {MAX_DOWNLOADS} devices"));
+  }
+  Ok(p2p.share(&items, from_name, expires_in, None, max).await?.0)
 }
 
 impl P2p {
@@ -630,6 +662,7 @@ impl P2p {
     from_name: Option<String>,
     expires_in: Option<i64>,
     to: Option<String>,
+    max_downloads: Option<u32>,
   ) -> Result<(ShareInfo, Offer)> {
     let (name, default_expiry) = {
       let inner = self.0.lock().await;
@@ -666,6 +699,8 @@ impl P2p {
         secs => Some(created_at + secs.max(60)),
       },
       to,
+      max_downloads,
+      downloaded_by: vec![],
     };
     let info = ShareInfo::from(&share);
     inner.shares.list.push(share);
@@ -753,12 +788,14 @@ struct Progress {
 /// `p2p://progress`; the files there, to import, then `receive_clear`.
 /// Through a relay, unless `relay_ok`, it stops with the error `p2p:relay`,
 /// the preview kept to try again.
+/// `items`: the names of the manifest's items to get; none: all.
 #[tauri::command]
 pub async fn receive_start(
   app: AppHandle,
   p2p: State<'_, P2p>,
   id: String,
   relay_ok: Option<bool>,
+  items: Option<Vec<String>>,
 ) -> Result<Vec<Received>> {
   if !is_id(&id) {
     return Err("No such share".into());
@@ -769,26 +806,39 @@ pub async fn receive_start(
     (inner.node.clone().ok_or("Sharing has stopped")?, pending)
   };
   let inbox = p2p_dir()?.join("inbox").join(&id);
-  let total: u64 = pending.manifest.items.iter().map(|i| i.size).sum();
+  let total: u64 = pending
+    .manifest
+    .items
+    .iter()
+    .filter(|i| items.as_ref().is_none_or(|names| names.contains(&i.name)))
+    .map(|i| i.size)
+    .sum();
   let task_id = id.clone();
   let task = tauri::async_runtime::spawn(async move {
     let mut last = std::time::Instant::now();
+    let relay_ok = relay_ok.unwrap_or(false);
     node
-      .receive(&pending, &inbox, relay_ok.unwrap_or(false), |done, path| {
-        if last.elapsed() >= Duration::from_millis(200) {
-          last = std::time::Instant::now();
-          let id = task_id.clone();
-          let _ = app.emit(
-            PROGRESS_EVENT,
-            Progress {
-              id,
-              done,
-              total,
-              path,
-            },
-          );
-        }
-      })
+      .receive(
+        &pending,
+        &inbox,
+        relay_ok,
+        items.as_deref(),
+        |done, path| {
+          if last.elapsed() >= Duration::from_millis(200) {
+            last = std::time::Instant::now();
+            let id = task_id.clone();
+            let _ = app.emit(
+              PROGRESS_EVENT,
+              Progress {
+                id,
+                done,
+                total,
+                path,
+              },
+            );
+          }
+        },
+      )
       .await
   });
   p2p
@@ -905,7 +955,8 @@ pub async fn send_books(
     .map_err(|_| "Not a node id".to_string())?;
   let label = to_name.filter(|n| !n.trim().is_empty()).unwrap_or(to);
   let (info, offer) = p2p
-    .share(&items, None, Some(SENT_EXPIRES_IN), Some(label))
+    // for that device only: got once
+    .share(&items, None, Some(SENT_EXPIRES_IN), Some(label), Some(1))
     .await?;
   let node = p2p
     .0

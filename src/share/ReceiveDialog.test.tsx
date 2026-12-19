@@ -9,10 +9,14 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async () => () => {}),
 }));
 
-const { importBookFile } = vi.hoisted(() => ({ importBookFile: vi.fn() }));
+const { importBookFile, library } = vi.hoisted(() => ({
+  importBookFile: vi.fn(),
+  // the books of the library, by hash
+  library: { books: {} as Record<string, { file?: string }> },
+}));
 vi.mock("@/reader/library/library", () => ({
   importBookFile: (ws: string, src: string) => importBookFile(ws, src),
-  readLibrary: async () => ({ version: 1, books: { owned: {} } }),
+  readLibrary: async () => ({ version: 1, books: library.books }),
   bookIdOf: (lib: { books: Record<string, unknown> }, hash: string) =>
     lib.books[hash] ? hash : undefined,
 }));
@@ -59,6 +63,8 @@ async function preview() {
 
 describe("ReceiveDialog", () => {
   beforeEach(() => {
+    library.books = {};
+    importBookFile.mockClear();
     importBookFile.mockImplementation(async (_ws: string, src: string) =>
       src.replace("/inbox/", "/ws/reading/"),
     );
@@ -76,7 +82,6 @@ describe("ReceiveDialog", () => {
     });
     await preview();
     expect(await screen.findByText("A Book")).toBeTruthy();
-    expect(screen.getByText("In your library")).toBeTruthy();
     expect(screen.getByText(/cannot be reached directly/)).toBeTruthy();
     await userEvent.click(
       screen.getByRole("button", { name: "Receive anyway" }),
@@ -113,11 +118,82 @@ describe("ReceiveDialog", () => {
     expect(starts).toEqual([false, true]);
   });
 
+  it("leaves out a book in the library, unless chosen", async () => {
+    library.books = { owned: { file: "reading/a.epub" } };
+    const starts: unknown[] = [];
+    mockInvoke(invoke, {
+      receive_preview: previewOf("relay", RELAY_LIMIT + 1),
+      receive_start: (args: Record<string, unknown>) => {
+        starts.push([args.relayOk, args.items]);
+        return [book];
+      },
+      receive_clear: undefined,
+    });
+    await preview();
+    expect(await screen.findByText("In your library")).toBeTruthy();
+    const box = screen.getByLabelText("Receive A Book");
+    expect((box as HTMLInputElement).checked).toBe(false);
+    // nothing to get, so nothing to ask about
+    expect(screen.queryByText(/cannot be reached directly/)).toBeNull();
+    expect(
+      (screen.getByRole("button", { name: "Receive" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    await userEvent.click(box);
+    expect(screen.getByText(/cannot be reached directly/)).toBeTruthy();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Receive anyway" }),
+    );
+    expect(
+      await screen.findByText("1 book added to the library."),
+    ).toBeTruthy();
+    expect(starts).toEqual([[true, ["a.epub"]]]);
+  });
+
+  it("gets only the annotations of a book in the library", async () => {
+    library.books = { owned: { file: "reading/a.epub" } };
+    const starts: unknown[] = [];
+    const copies: unknown[] = [];
+    mockInvoke(invoke, {
+      receive_preview: previewOf("lan", 10, [
+        { kind: "annotations", name: "a.epub.md", size: 5, for: "a.epub" },
+      ]),
+      receive_start: (args: Record<string, unknown>) => {
+        starts.push(args.items);
+        return [
+          {
+            kind: "annotations",
+            name: "a.epub.md",
+            path: "/inbox/a.epub.md",
+            size: 5,
+            forName: null,
+            book: "a.epub",
+          },
+        ];
+      },
+      file_exist: false,
+      copy_file: (args: Record<string, unknown>) => {
+        copies.push(args.toPath);
+        return true;
+      },
+      receive_clear: undefined,
+    });
+    await preview();
+    expect(await screen.findByText("Its annotations only")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Receive" }));
+    expect(
+      await screen.findByText(/Annotations of 1 book received/),
+    ).toBeTruthy();
+    expect(starts).toEqual([["a.epub.md"]]);
+    expect(copies).toEqual(["/ws/reading/a.epub.md"]);
+    expect(importBookFile).not.toHaveBeenCalled();
+  });
+
   it("puts annotations beside their book, not over the reader's", async () => {
     const copies: unknown[] = [];
     mockInvoke(invoke, {
       receive_preview: previewOf("lan", 10, [
-        { kind: "annotations", name: "a.epub.md", size: 5 },
+        { kind: "annotations", name: "a.epub.md", size: 5, for: "a.epub" },
       ]),
       receive_start: [
         book,

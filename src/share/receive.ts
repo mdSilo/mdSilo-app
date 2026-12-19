@@ -1,10 +1,6 @@
 import { annotationsPathOf } from "@/reader/annotations/annotations";
 import { RELAY_LIMIT, type PathKind, type Preview, type Received } from "./api";
 
-/** the bytes a share tells it holds, its annotations too */
-export const totalOf = (preview: Preview) =>
-  preview.manifest.items.reduce((sum, i) => sum + i.size, 0);
-
 /**
  * Got through a relay without asking: small enough, see docs/p2p-sharing.md §7.
  * A share reached directly is got as such, and stopped if it falls back to
@@ -49,6 +45,44 @@ export async function annotationsTargetOf(
 export function splitReceived(received: Received[]) {
   return {
     books: received.filter((r) => r.kind === "book"),
-    annotations: received.filter((r) => r.kind === "annotations" && r.forName),
+    annotations: received.filter(
+      (r) => r.kind === "annotations" && (r.forName || r.book),
+    ),
   };
 }
+
+/**
+ * The names of the items to get: the books chosen, and the annotations of
+ * those and of the books in the library already (put beside the reader's
+ * copy). Annotations of a book neither got nor here are left out.
+ */
+export function itemsToGet(
+  preview: Preview,
+  chosen: ReadonlySet<string>,
+  inLibrary: { has: (name: string) => boolean },
+): string[] {
+  return preview.manifest.items
+    .filter((i) =>
+      i.kind === "book"
+        ? chosen.has(i.name)
+        : !!i.for && (chosen.has(i.for) || inLibrary.has(i.for)),
+    )
+    .map((i) => i.name);
+}
+
+/** the bytes of the items named */
+export const sizeOf = (preview: Preview, names: readonly string[]) =>
+  preview.manifest.items
+    .filter((i) => names.includes(i.name))
+    .reduce((sum, i) => sum + i.size, 0);
+
+/** the books of a share got by default: those not in the library */
+export const chosenOf = (
+  preview: Preview,
+  inLibrary: { has: (name: string) => boolean },
+) =>
+  new Set(
+    preview.manifest.items
+      .filter((i) => i.kind === "book" && !inLibrary.has(i.name))
+      .map((i) => i.name),
+  );

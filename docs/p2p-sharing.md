@@ -1,6 +1,6 @@
 # Sharing books peer to peer: integrating iroh
 
-> Status: M1 and M2 are implemented on the `p2p` branch, pending review (see the implementation notes under §14); the questions of §13 are decided. Last updated: 2026-12-18.
+> Status: M1 to M5 are implemented on the `p2p` branch, pending review (see the implementation notes under §14); M6 (mobile) is not started. The questions of §13 are decided. Last updated: 2026-12-19.
 > All iroh / iroh-blobs / iroh-docs API names here reflect our understanding at the time of writing. Check each one against the version in use before implementing (versions in §13).
 > A Chinese version is kept locally in `docs/p2p-sharing.zh-CN.md` (not committed). This English version is the reference: progress is recorded here first, and the two are kept in sync.
 
@@ -202,11 +202,11 @@ Then choose *My own relays* with `https://relay.example.com`. Both sides need a 
 | `p2p_nearby` | → `{ id, name, accepting, mine }[]` | the mdSilo devices found by mDNS, each asked for a hello; starts the node |
 | `send_books` | `items, to, toName` → `{ accepted, reason }` | a share for an hour, offered to the node `to`; waits for its answer (up to 2 minutes), stops the share if not accepted |
 | `offer_answer` | `id, accept` | answers an offer told by the `p2p://offer` event `{ id, from, fromName, mine, titles, size, ticket }` |
-| `share_create` | `paths, withAnnotations, expiresIn` → `{ id, ticket }` | paths relative to the workspace |
+| `share_create` | `items, fromName, expiresIn, maxDownloads` → `Share` | items: library books (path relative to the workspace, title, authors, annotations or not) |
 | `share_list` | → `Share[]` | |
 | `share_revoke` | `id` | |
-| `receive_preview` | `ticket` → `{ manifest, peer, path, inLibrary[] }` | starts the node if needed |
-| `receive_start` | `ticket, id, items` | progress `{ id, done, total, path }` through the `p2p://progress` event |
+| `receive_preview` | `ticket` → `{ id, manifest, peer, path }` | starts the node if needed; the frontend marks the books in the library |
+| `receive_start` | `id, relayOk, items` → `Received[]` | `items`: the names of the manifest items to get, all if left out; progress `{ id, done, total, path }` through the `p2p://progress` event |
 | `receive_cancel` | `id` | |
 
 **Node lifecycle**: `State<P2p>` holds `Mutex<Option<Node>>`. The Endpoint and Router (with the blobs protocol) are created on first need; when the user turns sharing off, when nothing is being shared or received, or when the app quits, the Router is shut down so peers learn quickly that the connection is gone.
@@ -389,6 +389,24 @@ All commands run on tokio and never block the UI. Errors become messages users u
   - `shares_books_in_a_circle` now also checks: a node outside the circle is refused the book; member E is refused while removed; once let back, E gets the book from A and B at once; after A withdraws it, B is the only holder left.
   - Frontend: `CirclesDialog.test.tsx` adds online status, covers, "Also offer it", removing a member, and rebuilding.
 - Not done: the large-circle notice (§16.7), filters by format and language in the search, and multi-source downloads for share codes.
+
+### Gaps of M1 and M2 closed (2026-12-19, `p2p` branch)
+
+Two parts of §6 that M1 and M2 left out.
+
+- **Annotations only** (§6.2, step 3): the preview has a checkbox per book. Books already in the library (by partial MD5) start unticked, the others ticked. The items received are the books ticked, plus the annotations of those and of the books in the library; a book that is in the library and unticked, with annotations in the share, shows "Its annotations only". *Receive* is disabled when nothing would be received. The relay limit and the progress count only what is received.
+  - `receive_start` takes `items`, the names of the manifest items to get (all if left out). Getting all still uses `fetch`; getting some sends one request of the hash seq with only those children, less what is in the store already.
+  - Annotations whose book is not got come back with `forName` empty and `book` (their book's name in the manifest). The frontend puts them beside the reader's copy, found by its partial MD5 in the library, with the same rule as before (its annotations file if it has none, else `<book>.from-<sender>.md`).
+- **Download limit** (§6.1): *Got by* in the share dialog: anyone with the code (the default), or 1, 2, 3, 5 or 10 devices (`share_create`'s `maxDownloads`, at most 100).
+  - A device is counted once, by the node id its connection proves, when a request of the share reaches one of its files: the hash seq with any child past the manifest, or a file as a single blob. A preview (names and manifest) is not counted. A transfer that fails afterwards still counts.
+  - Once the limit is reached, other devices are refused, previews included; the devices counted can still preview and receive it, e.g. to go on after a relay stop. The share stays until it expires or is stopped.
+  - The blob guard decides and counts under one lock, so two devices at once cannot both pass the last place. Counts go to `shares.json` (`downloadedBy`) through a channel; a new allowance (a share made, stopped or expired) keeps the counts made meanwhile.
+  - *Shared books* shows "Got by N of M devices" ("used up" at the limit).
+  - Books sent to a device (M4) are shared for that device only: a limit of 1.
+- Tests:
+  - Rust: 35 in `p2p`, two of them ignored. New: in `shares.rs`, counting the devices of a limited share and a share any may get winning over a limited one with the same book; in `node.rs`, `limits_the_devices_that_get_a_share` (two receivers over loopback, the second refused once the first got the book, the count kept through a new allowance), and the annotations-only receive in `receives_annotations_with_their_book` (the book not fetched, annotations of no book of the share refused).
+  - Frontend: `receive.test.ts` (choosing what to get), `ReceiveDialog.test.tsx` (a book in the library unticked unless chosen, annotations only), `ShareDialog.test.tsx` (a limit of 2 devices).
+  - Manual checklist: items 5a, 7 and 7a in `docs/p2p-testing.md`.
 
 ## 15. Tests
 

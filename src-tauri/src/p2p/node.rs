@@ -5,7 +5,7 @@
 use super::circle::{self, CircleProtocol, CircleStore};
 use super::manifest::{self, MANIFEST_NAME, Manifest};
 use super::offer::{self, Answer, Hello, Incoming, Offer, OfferProtocol, Request};
-use super::shares::Allow;
+use super::shares::{Allow, Verdict};
 use iroh::address_lookup::MemoryLookup;
 use iroh::endpoint::{Connection, presets};
 use iroh::protocol::Router;
@@ -20,7 +20,7 @@ use iroh_blobs::api::downloader::{
 use iroh_blobs::api::proto::BlobStatus;
 use iroh_blobs::api::remote::GetProgressItem;
 use iroh_blobs::format::collection::Collection;
-use iroh_blobs::protocol::{ChunkRanges, GetRequest};
+use iroh_blobs::protocol::{ChunkRanges, ChunkRangesSeq, GetRequest};
 use iroh_blobs::provider::events::{
   AbortReason, EventMask, EventSender, ProviderMessage, RequestMode,
 };
@@ -151,8 +151,12 @@ pub struct Received {
   pub name: String,
   pub path: PathBuf,
   pub size: u64,
-  /// of annotations: the name of their book, as received
+  /// of annotations: the name of their book, as received; none if their
+  /// book was not got (e.g. in the library already)
   pub for_name: Option<String>,
+  /// of annotations: the name of their book in the manifest
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub book: Option<String>,
 }
 
 pub struct Node {
@@ -173,6 +177,9 @@ pub struct Node {
   circle_changes: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
   /// the addresses known of other nodes, e.g. from an invite
   memory: MemoryLookup,
+  /// the devices counted as having got a share (share id, node id), once
+  /// taken
+  downloads: Mutex<Option<mpsc::UnboundedReceiver<(String, String)>>>,
 }
 
 impl Node {
@@ -211,10 +218,12 @@ impl Node {
     }
     let allow = Arc::new(RwLock::new(Allow::default()));
     let circle_members = Arc::new(Mutex::new(HashMap::new()));
+    let (counted, downloads) = mpsc::unbounded_channel();
     let blobs = BlobsProtocol::new(
       &store,
       Some(guard(
         allow.clone(),
+        counted,
         circles.clone(),
         circle_members.clone(),
       )),
@@ -241,6 +250,7 @@ impl Node {
       hellos: Mutex::new(HashMap::new()),
       circle_changes: Mutex::new(Some(circle_rx)),
       memory,
+      downloads: Mutex::new(Some(downloads)),
     })
   }
 
@@ -261,6 +271,12 @@ impl Node {
     if let Ok(mut current) = self.hello.write() {
       *current = hello;
     }
+  }
+
+  /// The devices counted as having got a share, told (share id, node id),
+  /// once.
+  pub fn take_downloads(&self) -> Option<mpsc::UnboundedReceiver<(String, String)>> {
+    self.downloads.lock().ok()?.take()
   }
 
   /// The offers of others come in, once.
@@ -553,6 +569,7 @@ impl Node {
       path: target,
       size: got,
       for_name: None,
+      book: None,
     })
   }
 
@@ -669,8 +686,10 @@ impl Node {
     self.export_book(hash, name, inbox).await
   }
 
-  pub fn set_allow(&self, allow: Allow) {
+  /// What may be got from now on; the devices counted meanwhile kept.
+  pub fn set_allow(&self, mut allow: Allow) {
     if let Ok(mut current) = self.allow.write() {
+      allow.keep_counted(&current);
       *current = allow;
     }
   }
@@ -861,38 +880,78 @@ impl Node {
   /// Get the books of a share, and their annotations, into `inbox`, telling
   /// the bytes got so far and how. Through a relay, if not `relay_ok`, the
   /// transfer stops with `RELAY_STOP` (the share can be got again).
+  /// `items`: the names of the items to get, e.g. only the annotations of a
+  /// book in the library already; none: all.
   pub async fn receive(
     &self,
     pending: &Pending,
     inbox: &Path,
     relay_ok: bool,
+    items: Option<&[String]>,
     mut progress: impl FnMut(u64, PathKind),
   ) -> Result<Vec<Received>> {
     use manifest::ItemKind;
-    let wanted: Vec<(&manifest::Item, Hash)> = pending
+    let books_of_share: HashSet<&str> = pending
+      .manifest
+      .items
+      .iter()
+      .filter(|i| i.kind == ItemKind::Book && manifest::is_book_name(&i.name))
+      .map(|i| i.name.as_str())
+      .collect();
+    // with their child in the collection's hash seq
+    let wanted: Vec<(&manifest::Item, Hash, u64)> = pending
       .files
       .iter()
-      .filter_map(|(name, hash)| {
+      .enumerate()
+      .filter_map(|(at, (name, hash))| {
+        if items.is_some_and(|items| !items.contains(name)) {
+          return None;
+        }
         let item = pending.manifest.items.iter().find(|i| &i.name == name)?;
         let ok = match item.kind {
           ItemKind::Book => manifest::is_book_name(name),
-          ItemKind::Annotations => manifest::is_annotations_name(name),
+          // of a book of the share, got or not
+          ItemKind::Annotations => {
+            manifest::is_annotations_name(name)
+              && item
+                .for_name
+                .as_deref()
+                .is_some_and(|b| books_of_share.contains(b))
+          }
           ItemKind::Unknown => false,
         };
-        ok.then_some((item, *hash))
+        // the names (meta) first, then the manifest
+        ok.then_some((item, *hash, at as u64 + 2))
       })
       .collect();
-    if !wanted.iter().any(|(i, _)| i.kind == ItemKind::Book) {
+    if items.is_none() && !wanted.iter().any(|(i, _, _)| i.kind == ItemKind::Book) {
       return Err("The share holds no book".into());
     }
+    if wanted.is_empty() {
+      return Err("Nothing of the share to receive".into());
+    }
     let most = manifest::MAX_BOOK_BYTES * pending.files.len() as u64;
-    let mut stream = Box::pin(
-      self
-        .store
-        .remote()
-        .fetch(pending.conn.clone(), HashAndFormat::hash_seq(pending.root))
-        .stream(),
-    );
+    let remote = self.store.remote();
+    let mut stream = if wanted.len() == pending.files.len() {
+      Box::pin(
+        remote
+          .fetch(pending.conn.clone(), HashAndFormat::hash_seq(pending.root))
+          .stream(),
+      )
+    } else {
+      // the files wanted only, what is here already left out
+      let mut request = GetRequest::builder().root(ChunkRanges::all());
+      for (_, _, child) in &wanted {
+        request = request.child(*child, ChunkRanges::all());
+      }
+      let request = request.build(pending.root);
+      let missing = remote
+        .local_for_request(request)
+        .await
+        .map_err(err)?
+        .missing();
+      Box::pin(remote.execute_get(pending.conn.clone(), missing).stream())
+    };
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     // two checks in a row, not a path changing
     let mut relayed = 0;
@@ -923,6 +982,7 @@ impl Node {
     // the books first, the names of their annotations after theirs
     let (books, notes): (Vec<_>, Vec<_>) = wanted
       .into_iter()
+      .map(|(i, h, _)| (i, h))
       .partition(|(i, _)| i.kind == ItemKind::Book);
     let mut book_names = std::collections::HashMap::new();
     for (item, hash) in books.into_iter().chain(notes) {
@@ -938,15 +998,12 @@ impl Node {
       if size > most {
         return Err(format!("{name} is too big"));
       }
-      let for_name = match item.kind {
-        ItemKind::Annotations => {
-          let book = item.for_name.as_ref().and_then(|b| book_names.get(b));
-          // annotations of no book of the share: left out
-          let Some(book) = book else { continue };
-          Some(String::clone(book))
-        }
-        _ => None,
-      };
+      // annotations: their book got (its name as got), or not
+      let for_name = item
+        .for_name
+        .as_ref()
+        .and_then(|b| book_names.get(b))
+        .cloned();
       let safe =
         manifest::safe_file_name(name).ok_or("A file of the share has no name")?;
       let target = unique_path(inbox, &safe);
@@ -964,12 +1021,17 @@ impl Node {
       if item.kind == ItemKind::Book {
         book_names.insert(name.clone(), got.clone());
       }
+      let book = match item.kind {
+        ItemKind::Annotations => item.for_name.clone(),
+        _ => None,
+      };
       received.push(Received {
         kind: item.kind,
         name: got,
         path: target,
         size,
         for_name,
+        book,
       });
     }
     Ok(received)
@@ -1031,6 +1093,7 @@ async fn hello_of(ep: &Endpoint, to: EndpointAddr) -> Result<Hello> {
 /// its connection.
 fn guard(
   allow: Arc<RwLock<Allow>>,
+  counted: mpsc::UnboundedSender<(String, String)>,
   circles: Arc<CircleStore>,
   synced: Arc<Mutex<HashMap<String, HashSet<String>>>>,
 ) -> EventSender {
@@ -1056,11 +1119,19 @@ fn guard(
         }
         ProviderMessage::GetRequestReceived(msg) => {
           let hash = msg.request.hash.to_hex().to_string();
-          let as_blob = msg.request.ranges.is_blob();
-          let shared = allow.read().is_ok_and(|a| a.allows(&hash, as_blob));
-          let ok = shared
+          let ranges = &msg.request.ranges;
+          let as_blob = ranges.is_blob();
+          let peer = peers.get(&msg.connection_id).map(String::as_str);
+          let verdict = allow
+            .write()
+            .map(|mut a| a.request(&hash, as_blob, reaches_files(ranges), peer))
+            .unwrap_or(Verdict::Refused);
+          if let Verdict::Counted { share, peer } = &verdict {
+            counted.send((share.clone(), peer.clone())).ok();
+          }
+          let ok = verdict != Verdict::Refused
             || (as_blob
-              && peers.get(&msg.connection_id).is_some_and(|peer| {
+              && peer.is_some_and(|peer| {
                 let synced = synced.lock().map(|s| s.clone()).unwrap_or_default();
                 circles.may_get(&hash, peer, &synced)
               }));
@@ -1077,6 +1148,19 @@ fn guard(
   });
   tx
 }
+
+/// A request of a collection reaching its files: the hash seq is at 0,
+/// then its children: the names (meta), the manifest, then the files.
+fn reaches_files(ranges: &ChunkRangesSeq) -> bool {
+  ranges.is_infinite()
+    || ranges
+      .iter()
+      .enumerate()
+      .any(|(i, r)| i >= FIRST_FILE && !r.is_empty())
+}
+
+/// The offset of the first file in the request of a collection
+const FIRST_FILE: usize = 3;
 
 fn path_kind(conn: &Connection) -> PathKind {
   for path in conn.paths().iter() {
@@ -1227,6 +1311,8 @@ mod tests {
         created_at: 0,
         expires_at: None,
         to: None,
+        max_downloads: None,
+        downloaded_by: vec![],
       }],
     };
     sender.set_allow(shares.allow(0));
@@ -1239,7 +1325,7 @@ mod tests {
     let inbox = dir.join("inbox");
     let mut last = 0;
     let received = receiver
-      .receive(&pending, &inbox, false, |done, _| last = done)
+      .receive(&pending, &inbox, false, None, |done, _| last = done)
       .await
       .unwrap();
     assert_eq!(received.len(), 1);
@@ -1328,22 +1414,145 @@ mod tests {
         created_at: 0,
         expires_at: None,
         to: None,
+        max_downloads: None,
+        downloaded_by: vec![],
       }],
     };
     sender.set_allow(shares.allow(0));
     let ticket = BlobTicket::new(sender.local_addr(), root, BlobFormat::HashSeq);
     let pending = receiver.preview(&ticket).await.unwrap();
     let got = receiver
-      .receive(&pending, &dir.join("inbox"), false, |_, _| {})
+      .receive(&pending, &dir.join("inbox"), false, None, |_, _| {})
       .await
       .unwrap();
     assert_eq!(got.len(), 2);
     assert_eq!(got[0].kind, ItemKind::Book);
     assert_eq!(got[1].kind, ItemKind::Annotations);
     assert_eq!(got[1].for_name.as_deref(), Some("b.epub"));
+    assert_eq!(got[1].book.as_deref(), Some("b.epub"));
     assert_eq!(std::fs::read(&got[1].path).unwrap(), b"# My notes");
+
+    // the book in the library already: its annotations only
+    let other = Node::start(&dir.join("o"), SecretKey::generate(), &Net::local())
+      .await
+      .unwrap();
+    let pending = other.preview(&ticket).await.unwrap();
+    let wanted = ["b.epub.md".to_string()];
+    let got = other
+      .receive(
+        &pending,
+        &dir.join("inbox2"),
+        false,
+        Some(&wanted),
+        |_, _| {},
+      )
+      .await
+      .unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].kind, ItemKind::Annotations);
+    assert_eq!(got[0].for_name, None);
+    assert_eq!(got[0].book.as_deref(), Some("b.epub"));
+    assert_eq!(std::fs::read(&got[0].path).unwrap(), b"# My notes");
+    // the book not got
+    let book = HashAndFormat::raw(hashes[1]);
+    assert!(
+      !other
+        .store
+        .remote()
+        .local(book)
+        .await
+        .unwrap()
+        .is_complete()
+    );
+    // annotations of no book of the share, or nothing: refused
+    let stray = ["x.epub.md".to_string()];
+    assert!(
+      other
+        .receive(
+          &pending,
+          &dir.join("inbox3"),
+          false,
+          Some(&stray),
+          |_, _| {}
+        )
+        .await
+        .is_err()
+    );
     sender.shutdown().await;
     receiver.shutdown().await;
+    other.shutdown().await;
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
+
+  /// A share got by one device only: counted once it gets the books, then
+  /// served to it alone.
+  #[tokio::test(flavor = "multi_thread")]
+  async fn limits_the_devices_that_get_a_share() {
+    let dir = temp_dir("limit");
+    let book_path = dir.join("b.epub");
+    std::fs::write(&book_path, vec![7u8; 20_000]).unwrap();
+    let start = |name: &str| {
+      let path = dir.join(name);
+      async move {
+        Node::start(&path, SecretKey::generate(), &Net::local())
+          .await
+          .unwrap()
+      }
+    };
+    let (sender, first, second) =
+      (start("a").await, start("b").await, start("c").await);
+    let (root, hashes) = sender
+      .add_share(
+        "s",
+        manifest_of("b.epub", 20_000),
+        &[("b.epub".into(), book_path)],
+      )
+      .await
+      .unwrap();
+    let mut shares = Shares {
+      list: vec![Share {
+        id: "s".into(),
+        root: root.to_hex().to_string(),
+        blobs: hashes.iter().map(|h| h.to_hex().to_string()).collect(),
+        titles: vec![],
+        ticket: String::new(),
+        created_at: 0,
+        expires_at: None,
+        to: None,
+        max_downloads: Some(1),
+        downloaded_by: vec![],
+      }],
+    };
+    sender.set_allow(shares.allow(0));
+    let mut counted = sender.take_downloads().unwrap();
+    let ticket = BlobTicket::new(sender.local_addr(), root, BlobFormat::HashSeq);
+
+    // both may preview: not counted
+    let pending = first.preview(&ticket).await.unwrap();
+    let later = second.preview(&ticket).await.unwrap();
+    assert!(counted.try_recv().is_err());
+    first
+      .receive(&pending, &dir.join("in-b"), false, None, |_, _| {})
+      .await
+      .unwrap();
+    let (id, peer) = counted.recv().await.unwrap();
+    assert_eq!((id.as_str(), peer.clone()), ("s", first.id()));
+    // the count kept through a new allowance, saved or not yet
+    sender.set_allow(shares.allow(0));
+    assert!(shares.count(&id, &peer));
+    // used up: the other refused, the first served again
+    assert!(
+      second
+        .receive(&later, &dir.join("in-c"), false, None, |_, _| {})
+        .await
+        .is_err()
+    );
+    assert!(second.preview(&ticket).await.is_err());
+    sender.set_allow(shares.allow(0));
+    assert!(first.preview(&ticket).await.is_ok());
+    for node in [sender, first, second] {
+      node.shutdown().await;
+    }
     std::fs::remove_dir_all(&dir).unwrap();
   }
 
@@ -1698,6 +1907,8 @@ mod tests {
       created_at: 0,
       expires_at: None,
       to: None,
+      max_downloads: None,
+      downloaded_by: vec![],
     });
     sender.set_allow(allow.allow(0));
     let ticket = sender.ticket(root).await;
@@ -1705,7 +1916,7 @@ mod tests {
     let pending = receiver.preview(&ticket).await.unwrap();
     println!("path: {:?}", pending.path);
     let received = receiver
-      .receive(&pending, &dir.join("inbox"), true, |_, _| {})
+      .receive(&pending, &dir.join("inbox"), true, None, |_, _| {})
       .await
       .unwrap();
     assert_eq!(std::fs::read(&received[0].path).unwrap(), book);

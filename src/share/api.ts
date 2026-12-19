@@ -27,6 +27,10 @@ export type ShareInfo = {
   createdAt: number;
   /** unix seconds; none: until stopped */
   expiresAt?: number | null;
+  /** got by at most so many devices; none: by any who has the code */
+  maxDownloads?: number | null;
+  /** the devices that got it so far */
+  downloads: number;
 };
 
 export type ManifestItem = {
@@ -37,6 +41,8 @@ export type ManifestItem = {
   authors?: string[];
   format?: string;
   bookHash?: string;
+  /** of annotations: the name of their book */
+  for?: string;
 };
 
 export type Manifest = {
@@ -62,8 +68,11 @@ export type Received = {
   name: string;
   path: string;
   size: number;
-  /** of annotations: the name of their book, as received */
+  /** of annotations: the name of their book, as received; none if their
+   * book was not got, e.g. in the library already */
   forName?: string | null;
+  /** of annotations: the name of their book in the manifest */
+  book?: string | null;
 };
 
 export type Progress = {
@@ -75,7 +84,11 @@ export type Progress = {
 
 export const shareBooks = (
   items: ShareItem[],
-  options: { fromName?: string; expiresIn?: number } = {},
+  options: {
+    fromName?: string;
+    expiresIn?: number;
+    maxDownloads?: number;
+  } = {},
 ) => invoke<ShareInfo>("share_create", { items, ...options });
 
 export const listShares = () => invoke<ShareInfo[]>("share_list");
@@ -91,8 +104,9 @@ export const RELAY_STOP = "p2p:relay";
 /** at most got through a relay without asking, see docs/p2p-sharing.md §7 */
 export const RELAY_LIMIT = 20 << 20;
 
-export const receiveShare = (id: string, relayOk = false) =>
-  invoke<Received[]>("receive_start", { id, relayOk });
+/** `items`: the names of the manifest's items to get; all if left out */
+export const receiveShare = (id: string, relayOk = false, items?: string[]) =>
+  invoke<Received[]>("receive_start", { id, relayOk, items });
 
 /** a device of mdSilo in the local network */
 export type NearbyDevice = {
