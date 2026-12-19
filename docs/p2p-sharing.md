@@ -348,6 +348,32 @@ All commands run on tokio and never block the UI. Errors become messages users u
     - `ShareDialog.test.tsx`: sent and accepted; declined because the device does not receive, then back
     - a test of adding a device in `SharingSettings.test.tsx`
 
+### M5 implementation notes, step C1 (2026-12-18, `p2p` branch)
+
+- Circles without iroh-docs, see "As implemented" in §16.2 and §16.4.
+- Rust: `p2p/circle.rs` (the model, signing and verifying, invites, the store, search, the sync protocol; no Tauri) and `p2p/circles.rs` (commands).
+- Commands: `circle_list`, `circle_create`, `circle_invite` (member or read-only), `circle_join`, `circle_leave`, `circle_publish`, `circle_unpublish`, `circle_search`, `circle_sync`, `circle_download`, plus the `p2p://circles` event when a catalog changes.
+- Invites: `mdsilo-circle:` followed by base64url JSON `{ circle, name, creator, secret?, peers }`. `peers` holds the inviter's address, the first node to sync with. An invite whose secret is not the circle's key is refused.
+- Lifecycle: the node runs while this device is in a circle (so it can sync and serve), only while mdSilo is open.
+- Publishing: a library book is imported in place (by reference) and kept by a tag `circle/<id>/<hash>`. Its entry goes into this device's catalog (title, authors, format, size, file name, partial MD5). The book is then served as a single blob. Withdrawing or leaving drops the tag, and leaving first syncs an empty catalog to the members reached.
+- Entries are checked: a BLAKE3 hash, a non-empty title, a book file name, a size within 512 MiB, at most 4 KB. Others are left out, and so are duplicates; at most 10,000 per member, 8 node ids per profile.
+- The creator's meta (name, description, `blocked`) is trusted only from the creator's author, as given in the invite. Removed members' entries are not shown. The UI to remove members comes in C2; the data model and the filtering are already in place and tested.
+- Downloads: from one holder at a time, trying the next one if a holder cannot be reached. They use the same relay policy as share codes, report progress through `p2p://progress`, can be cancelled with `receive_cancel`, and go through the inbox and `importBookFile`.
+- Frontend:
+  - *Circles* in the library toolbar opens `CirclesDialog`: choose a circle or all; make one; join with an invite (with the notice of §16.7); invite as a member or read-only (text and QR); leave (after confirming); sync now. The search is local, results come with their holders and "In your library", and each book can be got or, if it is your own, withdrawn.
+  - *Offer in a circle* in the library's selection toolbar opens `PublishDialog`.
+- Not done in C1, left for C2:
+  - multi-source downloads
+  - online probing
+  - "also offer this book"
+  - the UI to remove members, and rebuilding a circle
+  - covers
+  - the download permission check: in C1, a published book is served to whoever asks for its hash, as with share codes. The nodes that synced a circle are already recorded for C2.
+- Tests:
+  - Rust: 32 in `p2p`, two of them ignored. New: entry checks; invites, including a forged secret; signatures (tampered, another circle's, no membership); joining as a member and read-only, publishing, merged search results, removed members' entries hidden, a non-creator's meta ignored, leaving.
+  - The `shares_books_in_a_circle` integration test: A makes a circle and publishes a book; C joins with the invite, syncs, finds the book and gets it from A; A withdraws it, C learns of the change by syncing, and a fresh node can no longer get the book.
+  - Frontend: `CirclesDialog.test.tsx` covers making a circle and its invites, joining, getting a book with and without the relay question, withdrawing, and searching.
+
 ## 15. Tests
 
 - **Unit tests** (Rust, in `src-tauri/src/p2p/`): manifest parsing and version compatibility, file name cleaning (`../../x`, absolute paths, Windows reserved names), share expiry and download counting, DRM detection.
@@ -383,6 +409,13 @@ A circle is an **invite-only** group, such as a reading club, a lab, or friends.
 | `member/profile` | display name, node ids of this author | each member |
 | `book/<BLAKE3>` | catalog entry (§16.3) | publisher |
 
+**As implemented (C1): not iroh-docs.** iroh-docs 0.101.0, its latest release, depends on iroh-blobs 0.103 and iroh-gossip 0.101, while mdSilo uses iroh-blobs 0.105 (§13: the latest). Going back two versions would lose fixes the app relies on: streamed tag listings, garbage-collection fixes, syncing an import before it counts as complete. Running both versions would ship two blob stores and two redb versions, both registering the blobs ALPN. So `p2p/circle.rs` implements the same model on its own:
+
+- A circle is an ed25519 key, and its public key is the circle id. Knowing the id lets a node sync the catalog (read); holding the secret key lets it publish (write), as with an iroh-docs namespace. Member invites carry the secret, read-only invites only the id.
+- Each member has an author key per circle. Its catalog (profile, books, and for the creator the circle's meta) is one signed document with a sequence number. It also carries a membership signature, by the circle's key over the author, so only a writer can make one. The keys of the table above become fields of that document: `meta` (the creator's only), `profile`, `books`.
+- Syncing (`mdsilo/circle/1`, one stream, framed JSON): the asking node sends what it has (author → seq), the other answers with the newer catalogs and what it has, and the asker pushes back what it has newer. Catalogs are verified on receipt and kept only if newer.
+- No gossip: a node syncs with the members it can reach (their node ids from the profiles, plus the inviter) when it starts, when it joins or publishes, and every 5 minutes. The bidirectional exchange spreads changes in both directions.
+
 ### 16.3 Catalog entry
 
 ```json
@@ -412,6 +445,7 @@ A circle is an **invite-only** group, such as a reading club, a lab, or friends.
 - Entries by members removed by the creator (`meta/blocked/`) are not indexed.
 - Online status: when results show, try connecting to the first holders concurrently (at most 20, 3-second timeout) and show who is online. No resident presence broadcast.
 - The index can be rebuilt from iroh-docs any time, e.g. on a format version change.
+- **As implemented (C1)**: no tantivy index. The catalogs are kept verified in memory and on disk (`circles/<id>/catalogs/`), and searched by matching every word, case-insensitively, as a substring of title, authors and file name; this also works for CJK text without word breaking. That is fast enough for tens of thousands of entries. A tantivy index can come later if circles get big.
 
 ### 16.5 Downloads (multi-source)
 

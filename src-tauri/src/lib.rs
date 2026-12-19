@@ -184,6 +184,16 @@ pub fn run() {
       p2p::p2p_nearby,
       p2p::send_books,
       p2p::offer_answer,
+      p2p::circles::circle_list,
+      p2p::circles::circle_create,
+      p2p::circles::circle_invite,
+      p2p::circles::circle_join,
+      p2p::circles::circle_leave,
+      p2p::circles::circle_publish,
+      p2p::circles::circle_unpublish,
+      p2p::circles::circle_search,
+      p2p::circles::circle_sync,
+      p2p::circles::circle_download,
     ])
     // the main window gone, the app quits, other windows too
     .on_window_event(|window, event| {

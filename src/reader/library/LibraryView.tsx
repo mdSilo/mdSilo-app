@@ -29,6 +29,7 @@ import {
   TbPencil,
   TbSearch,
   TbShare,
+  TbUsersGroup,
   TbTrash,
   TbVocabulary,
   TbX,
@@ -50,6 +51,8 @@ import { canShare as onDesktop } from "@/share/api";
 import { useShareConfig } from "@/share/config";
 import { BOOKS_RECEIVED } from "@/share/OfferPrompt";
 import ShareDialog from "@/share/ShareDialog";
+import CirclesDialog from "@/share/CirclesDialog";
+import PublishDialog from "@/share/PublishDialog";
 import ReceiveDialog from "@/share/ReceiveDialog";
 import SharesDialog from "@/share/SharesDialog";
 import { BOOK_EXTS, CONVERTIBLE_EXTS } from "../document";
@@ -147,6 +150,8 @@ export default function Library() {
   const [sharing, setSharing] = useState<ShelfBook[] | undefined>();
   const [receiving, setReceiving] = useState(false);
   const [sharesOpen, setSharesOpen] = useState(false);
+  const [circlesOpen, setCirclesOpen] = useState(false);
+  const [publishing, setPublishing] = useState<ShelfBook[] | undefined>();
   const pageRef = useRef<HTMLDivElement>(null);
   // the page, scrolled: the shelf drawn in part in it, if long
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
@@ -574,6 +579,15 @@ export default function Library() {
                 <TbShare size={18} />
               </button>
             ) : null}
+            {canShare ? (
+              <button
+                className="btn btn-sm btn-ghost"
+                onClick={() => setCirclesOpen(true)}
+                title={t("Circles")}
+              >
+                <TbUsersGroup size={18} />
+              </button>
+            ) : null}
             <button
               className="btn btn-sm btn-ghost"
               onClick={() => setFolderDialog(true)}
@@ -722,6 +736,18 @@ export default function Library() {
                     <TbShare size={14} /> {t("Share")}
                   </button>
                 ) : null}
+                {canShare ? (
+                  <button
+                    className="btn btn-xs btn-ghost"
+                    disabled={!chosen.some((b) => b.here)}
+                    title={t(
+                      "List the books selected in a circle, for its members to get",
+                    )}
+                    onClick={() => setPublishing(chosen.filter((b) => b.here))}
+                  >
+                    <TbUsersGroup size={14} /> {t("Offer in a circle")}
+                  </button>
+                ) : null}
                 <button
                   className="btn btn-xs btn-ghost text-error"
                   disabled={chosen.length === 0}
@@ -803,6 +829,23 @@ export default function Library() {
       ) : null}
       {sharesOpen ? (
         <SharesDialog onClose={() => setSharesOpen(false)} />
+      ) : null}
+      {publishing ? (
+        <PublishDialog
+          books={publishing.map((b) => ({
+            path: b.path,
+            title: b.title,
+            authors: b.author ? [b.author] : [],
+          }))}
+          onClose={() => setPublishing(undefined)}
+        />
+      ) : null}
+      {circlesOpen && initDir ? (
+        <CirclesDialog
+          ws={initDir}
+          onClose={() => setCirclesOpen(false)}
+          onAdded={(paths) => void addBooks(paths)}
+        />
       ) : null}
       {receiving && initDir ? (
         <ReceiveDialog

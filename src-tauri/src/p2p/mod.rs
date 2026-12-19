@@ -7,12 +7,15 @@
 //! - node.rs: the iroh endpoint and blob store; shares and receives.
 //! - config.rs: the settings, how the node finds others.
 //! - offer.rs: books sent to a device, the devices nearby.
+//! - circle.rs: circles, their catalogs and sync; circles.rs: their commands.
 //!
 //! The node runs only while there is something to share or receive: started
 //! when needed, stopped when the last share ends (checked every minute).
 //! All in `<data dir>/p2p/`: `secret.key`, `config.json`, `blobs/`, `shares.json`,
 //! `inbox/<id>/` (the books received, until imported into the workspace).
 
+pub mod circle;
+pub mod circles;
 pub mod config;
 pub mod drm;
 pub mod identity;
@@ -21,6 +24,7 @@ pub mod node;
 pub mod offer;
 pub mod shares;
 
+use circle::{CircleStore, Profile};
 use config::Config;
 use iroh_blobs::ticket::BlobTicket;
 use iroh_tickets::Ticket;
@@ -43,6 +47,9 @@ const TICKET_PREFIX: &str = "mdsilo:";
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 const PROGRESS_EVENT: &str = "p2p://progress";
 const OFFER_EVENT: &str = "p2p://offer";
+const CIRCLES_EVENT: &str = "p2p://circles";
+/// the circles synced every so many sweeps (minutes)
+const SYNC_EVERY: u32 = 5;
 /// books sent to a device: shared so long, to be got
 const SENT_EXPIRES_IN: i64 = 60 * 60;
 
@@ -63,6 +70,7 @@ struct Inner {
   app: Option<AppHandle>,
   node: Option<Arc<Node>>,
   config: Config,
+  circles: Arc<CircleStore>,
   shares: Shares,
   /// shares of others previewed, by id
   pending: HashMap<String, Arc<Pending>>,
@@ -83,6 +91,24 @@ impl Inner {
       && self.receiving.is_empty()
       && self.offers.is_empty()
       && !self.config.listen
+      && self.circles.is_empty()
+  }
+
+  /// What may be got from this node: the shares, the books of circles
+  fn allow(&self) -> shares::Allow {
+    self
+      .shares
+      .allow(now())
+      .with_blobs(self.circles.my_hashes())
+  }
+
+  /// this device in the circles it publishes in
+  fn profile(&self, node_id: String) -> Profile {
+    let name = self.config.display_name.trim();
+    Profile {
+      name: (!name.is_empty()).then(|| name.to_string()),
+      node_ids: vec![node_id],
+    }
   }
 
   /// what this device tells who says hello
@@ -110,9 +136,14 @@ impl Default for P2p {
       .as_ref()
       .map(|d| Config::load(&d.join("config.json")))
       .unwrap_or_default();
+    let circles = Arc::new(match &dir {
+      Some(d) => CircleStore::open(&d.join("circles")),
+      None => CircleStore::open(&std::env::temp_dir().join("mdsilo-no-circles")),
+    });
     Self(Arc::new(Mutex::new(Inner {
       shares,
       config,
+      circles,
       ..Default::default()
     })))
   }
@@ -131,14 +162,29 @@ impl P2p {
     let key = identity::load_or_create(&dir.join("secret.key"))
       .map_err(|e| e.to_string())?;
     let net = inner.config.net();
-    let node = Arc::new(Node::start(&dir.join("blobs"), key, &net).await?);
+    let node = Arc::new(
+      Node::start_with(&dir.join("blobs"), key, &net, inner.circles.clone()).await?,
+    );
+    inner.circles.refresh_profiles(&inner.profile(node.id()));
+    if let Err(e) = node.keep_books(&inner.circles.my_keys()).await {
+      crate::storage::log_error(format!("Error on [p2p keep books]: {e}"));
+    }
+    if let Some(rx) = node.take_circle_changes() {
+      self.tell_circles_later(rx);
+    }
+    if !inner.circles.is_empty() {
+      let this = self.clone();
+      tauri::async_runtime::spawn(async move {
+        this.sync_circles(None).await;
+      });
+    }
     inner.shares.prune(now());
     save_shares(&inner.shares);
     let ids: Vec<String> = inner.shares.list.iter().map(|s| s.id.clone()).collect();
     if let Err(e) = node.keep_shares(&ids).await {
       crate::storage::log_error(format!("Error on [p2p keep shares]: {e}"));
     }
-    node.set_allow(inner.shares.allow(now()));
+    node.set_allow(inner.allow());
     node.set_hello(inner.hello());
     if let Some(rx) = node.take_offers() {
       self.answer_later(rx);
@@ -156,8 +202,16 @@ impl P2p {
   fn sweep_later(&self) {
     let this = self.clone();
     tauri::async_runtime::spawn(async move {
+      let mut sweeps = 0u32;
       loop {
         tokio::time::sleep(SWEEP_INTERVAL).await;
+        sweeps += 1;
+        if sweeps.is_multiple_of(SYNC_EVERY) {
+          let this = this.clone();
+          tauri::async_runtime::spawn(async move {
+            this.sync_circles(None).await;
+          });
+        }
         let mut inner = this.0.lock().await;
         let Some(node) = inner.node.clone() else {
           inner.sweeping = false;
@@ -168,7 +222,7 @@ impl P2p {
           for id in &expired {
             let _ = node.remove_share(id).await;
           }
-          node.set_allow(inner.shares.allow(now()));
+          node.set_allow(inner.allow());
           save_shares(&inner.shares);
         }
         if inner.is_idle() {
@@ -224,8 +278,9 @@ impl P2p {
       let mut inner = this.0.lock().await;
       inner.app = Some(app);
       inner.shares.prune(now());
+      let circles = !inner.circles.is_empty();
       if inner.config.enabled
-        && (!inner.shares.list.is_empty() || inner.config.listen)
+        && (!inner.shares.list.is_empty() || inner.config.listen || circles)
         && let Err(e) = this.node(&mut inner).await
       {
         crate::storage::log_error(format!("Error on [p2p resume]: {e}"));
@@ -262,7 +317,9 @@ impl P2p {
     inner.offers.clear();
     inner.shares.prune(now());
     if !inner.config.enabled
-      || (inner.shares.list.is_empty() && !inner.config.listen)
+      || (inner.shares.list.is_empty()
+        && !inner.config.listen
+        && inner.circles.is_empty())
     {
       return Ok(());
     }
@@ -614,7 +671,7 @@ impl P2p {
     };
     let info = ShareInfo::from(&share);
     inner.shares.list.push(share);
-    node.set_allow(inner.shares.allow(now()));
+    node.set_allow(inner.allow());
     save_shares(&inner.shares);
     let offer = Offer {
       ticket,
@@ -890,7 +947,7 @@ impl P2p {
       return;
     }
     if let Some(node) = inner.node.clone() {
-      node.set_allow(inner.shares.allow(now()));
+      node.set_allow(inner.allow());
       let _ = node.remove_share(id).await;
     }
     save_shares(&inner.shares);

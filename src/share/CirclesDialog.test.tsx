@@ -1,0 +1,178 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { invoke } from "@tauri-apps/api/core";
+import { mockInvoke } from "@/testUtils";
+import { RELAY_STOP } from "./api";
+import type { CircleBook, CircleInfo } from "./circles";
+import { inviteIn } from "./circles";
+import CirclesDialog from "./CirclesDialog";
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async () => () => {}),
+}));
+const { importBookFile } = vi.hoisted(() => ({ importBookFile: vi.fn() }));
+vi.mock("@/reader/library/library", () => ({
+  importBookFile: (ws: string, src: string) => importBookFile(ws, src),
+  readLibrary: async () => ({ version: 1, books: { owned: {} } }),
+  bookIdOf: (lib: { books: Record<string, unknown> }, hash: string) =>
+    lib.books[hash] ? hash : undefined,
+}));
+
+const INVITE = `mdsilo-circle:${"A".repeat(40)}`;
+
+const club: CircleInfo = {
+  id: "c".repeat(64),
+  name: "Club",
+  description: "Whales",
+  creator: true,
+  readOnly: false,
+  members: 2,
+  books: 2,
+  mine: 1,
+  author: "a".repeat(64),
+};
+
+const bookOf = (
+  title: string,
+  extra: Partial<CircleBook> = {},
+): CircleBook => ({
+  circle: club.id,
+  circleName: "Club",
+  hash: title.charCodeAt(0).toString(16).repeat(32).slice(0, 64),
+  title,
+  authors: ["Herman Melville"],
+  format: "epub",
+  size: 1000,
+  name: `${title}.epub`,
+  publishedAt: "",
+  holders: [{ author: "b".repeat(64), name: "Bo", nodeIds: ["d".repeat(64)] }],
+  mine: false,
+  ...extra,
+});
+
+describe("inviteIn", () => {
+  it("reads invites pasted with words around, or broken", () => {
+    expect(inviteIn(`join us: ${INVITE} thanks`)).toBe(INVITE);
+    expect(inviteIn(`${INVITE.slice(0, 30)}\n${INVITE.slice(30)}`)).toBe(
+      INVITE,
+    );
+    expect(inviteIn("hello")).toBeUndefined();
+  });
+});
+
+describe("CirclesDialog", () => {
+  beforeEach(() => {
+    importBookFile.mockImplementation(async () => "/ws/reading/Moby Dick.epub");
+  });
+
+  it("makes a circle, and shows its invite", async () => {
+    const circles: CircleInfo[] = [];
+    mockInvoke(invoke, {
+      circle_list: () => circles,
+      circle_search: [],
+      circle_create: (args: Record<string, unknown>) => {
+        const made = { ...club, name: String(args.name) };
+        circles.push(made);
+        return made;
+      },
+      circle_invite: (args: Record<string, unknown>) =>
+        args.readOnly ? "mdsilo-circle:READ" : INVITE,
+      p2p_qr: "<svg/>",
+    });
+    render(<CirclesDialog ws="/ws" onClose={() => {}} onAdded={() => {}} />);
+    expect(
+      await screen.findByText(/A circle is an invite-only group/),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "New circle" }));
+    await userEvent.type(screen.getByLabelText("Name of the circle"), "Club");
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    expect(await screen.findByDisplayValue(INVITE)).toBeInTheDocument();
+    await userEvent.click(
+      screen.getByLabelText("Read only: can search and get books"),
+    );
+    expect(
+      await screen.findByDisplayValue("mdsilo-circle:READ"),
+    ).toBeInTheDocument();
+  });
+
+  it("joins a circle by an invite", async () => {
+    const joined: unknown[] = [];
+    const circles: CircleInfo[] = [];
+    mockInvoke(invoke, {
+      circle_list: () => circles,
+      circle_search: [],
+      circle_join: (args: Record<string, unknown>) => {
+        joined.push(args.invite);
+        circles.push(club);
+        return club;
+      },
+    });
+    render(<CirclesDialog ws="/ws" onClose={() => {}} onAdded={() => {}} />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Join a circle" }),
+    );
+    await userEvent.type(screen.getByLabelText("Invite"), `here: ${INVITE}`);
+    await userEvent.click(screen.getByRole("button", { name: "Join" }));
+    expect(await screen.findByText("Whales")).toBeInTheDocument();
+    expect(joined).toEqual([INVITE]);
+  });
+
+  it("finds books, gets one, and asks before a relay", async () => {
+    const downloads: unknown[] = [];
+    const added: string[][] = [];
+    const queries: unknown[] = [];
+    mockInvoke(invoke, {
+      circle_list: [club],
+      circle_search: (args: Record<string, unknown>) => {
+        queries.push(args.query);
+        return [
+          bookOf("Billy Budd", { size: 100 << 20 }),
+          bookOf("Moby Dick"),
+          bookOf("Typee", { mine: true }),
+        ];
+      },
+      circle_download: (args: Record<string, unknown>) => {
+        downloads.push([args.hash, args.relayOk]);
+        if (downloads.length === 2) throw RELAY_STOP;
+        return [
+          { kind: "book", name: "x.epub", path: "/inbox/x.epub", size: 1 },
+        ];
+      },
+      receive_clear: undefined,
+      receive_cancel: undefined,
+    });
+    render(
+      <CirclesDialog
+        ws="/ws"
+        onClose={() => {}}
+        onAdded={(paths) => added.push(paths)}
+      />,
+    );
+    expect(await screen.findByText("Moby Dick")).toBeInTheDocument();
+    expect(screen.getAllByText(/Held by Bo/).length).toBe(3);
+    // one's own: withdrawn, not got
+    expect(screen.getAllByRole("button", { name: "Withdraw" }).length).toBe(1);
+    const gets = screen.getAllByRole("button", { name: "Get" });
+    // small: through a relay without asking
+    await userEvent.click(gets[1]);
+    expect(await screen.findByText("Added")).toBeInTheDocument();
+    expect(added).toEqual([["/ws/reading/Moby Dick.epub"]]);
+    // big: stopped on a relay, then asked
+    await userEvent.click(screen.getByRole("button", { name: "Get" }));
+    expect(
+      await screen.findByRole("button", { name: "Get anyway" }),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Get anyway" }));
+    await waitFor(() => expect(downloads.length).toBe(3));
+    expect((downloads as unknown[][]).map((d) => d[1])).toEqual([
+      true,
+      false,
+      true,
+    ]);
+    await userEvent.type(
+      screen.getByLabelText("Search the books of your circles"),
+      "moby",
+    );
+    await waitFor(() => expect(queries).toContain("moby"));
+  });
+});

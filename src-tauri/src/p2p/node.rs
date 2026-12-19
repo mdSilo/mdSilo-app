@@ -2,6 +2,7 @@
 //! `<data dir>/p2p/blobs`. It serves only the hashes of the shares (see
 //! `Allow`), and gets the shares of others. No Tauri in here, for the tests.
 
+use super::circle::{self, CircleProtocol, CircleStore};
 use super::manifest::{self, MANIFEST_NAME, Manifest};
 use super::offer::{self, Answer, Hello, Incoming, Offer, OfferProtocol, Request};
 use super::shares::Allow;
@@ -52,6 +53,8 @@ const DIRECT_WAIT: Duration = Duration::from_secs(5);
 /// the error of a transfer stopped as it went through a relay
 pub const RELAY_STOP: &str = "p2p:relay";
 const SHARE_TAG: &str = "share/";
+/// the books published in a circle: `circle/<circle id>/<hash>`
+const CIRCLE_TAG: &str = "circle/";
 /// the mDNS service of mdSilo's nodes: only they are found nearby
 const MDNS_SERVICE: &str = "mdsilo1";
 /// a hello of a device nearby, kept so long
@@ -162,10 +165,28 @@ pub struct Node {
   nearby_task: Option<AbortHandle>,
   /// their hellos, and when got
   hellos: Mutex<HashMap<EndpointId, (Hello, Instant)>>,
+  /// the circles synced by others, told, once taken
+  circle_changes: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
+  /// the nodes that synced a circle with this one, by circle (C2: who may
+  /// get its books)
+  #[allow(dead_code)]
+  circle_members: Arc<Mutex<HashMap<String, HashSet<String>>>>,
 }
 
 impl Node {
+  /// A node with no circle, for the tests
+  #[cfg(test)]
   pub async fn start(blobs_dir: &Path, key: SecretKey, net: &Net) -> Result<Self> {
+    let circles = Arc::new(CircleStore::open(&blobs_dir.join("circles")));
+    Self::start_with(blobs_dir, key, net, circles).await
+  }
+
+  pub async fn start_with(
+    blobs_dir: &Path,
+    key: SecretKey,
+    net: &Net,
+    circles: Arc<CircleStore>,
+  ) -> Result<Self> {
     std::fs::create_dir_all(blobs_dir).map_err(err)?;
     let mut options = Options::new(blobs_dir);
     options.gc = Some(GcConfig {
@@ -186,9 +207,13 @@ impl Node {
     let blobs = BlobsProtocol::new(&store, Some(guard(allow.clone())));
     let hello = Arc::new(RwLock::new(Hello::default()));
     let (offers, rx) = OfferProtocol::new(hello.clone());
+    let circle_members = Arc::new(Mutex::new(HashMap::new()));
+    let (circle_proto, circle_rx) =
+      CircleProtocol::new(circles, circle_members.clone());
     let router = Router::builder(endpoint)
       .accept(iroh_blobs::ALPN, blobs)
       .accept(offer::ALPN, offers)
+      .accept(circle::ALPN, circle_proto)
       .spawn();
     Ok(Self {
       router,
@@ -201,6 +226,8 @@ impl Node {
       nearby,
       nearby_task,
       hellos: Mutex::new(HashMap::new()),
+      circle_changes: Mutex::new(Some(circle_rx)),
+      circle_members,
     })
   }
 
@@ -282,6 +309,169 @@ impl Node {
     tokio::time::timeout(wait, offer::ask(&conn, &Request::Offer(offer)))
       .await
       .map_err(|_| "No answer from the device".to_string())?
+  }
+
+  /// The circles synced by others, as they are, once.
+  pub fn take_circle_changes(&self) -> Option<mpsc::UnboundedReceiver<String>> {
+    self.circle_changes.lock().ok()?.take()
+  }
+
+  /// Sync a circle with a node: the catalogs got, how many.
+  pub async fn sync_circle(
+    &self,
+    store: &CircleStore,
+    id: &str,
+    peer: EndpointAddr,
+  ) -> Result<usize> {
+    let conn = tokio::time::timeout(
+      CONNECT_WAIT,
+      self.endpoint().connect(peer, circle::ALPN),
+    )
+    .await
+    .map_err(|_| "The member cannot be reached".to_string())?
+    .map_err(err)?;
+    circle::sync(&conn, store, id).await
+  }
+
+  /// A book put in the store to publish it in a circle (in place, not
+  /// copied), kept by a tag of the circle: its hash and size.
+  pub async fn add_book(&self, circle_id: &str, path: &Path) -> Result<(Hash, u64)> {
+    let tag = self
+      .store
+      .add_path_with_opts(AddPathOptions {
+        path: path.to_path_buf(),
+        format: BlobFormat::Raw,
+        mode: ImportMode::TryReference,
+      })
+      .temp_tag()
+      .await
+      .map_err(|e| format!("{}: {e}", path.display()))?;
+    let hash = tag.hash();
+    self
+      .store
+      .tags()
+      .set(
+        format!("{CIRCLE_TAG}{circle_id}/{hash}"),
+        HashAndFormat::raw(hash),
+      )
+      .await
+      .map_err(err)?;
+    let size = match self.store.blobs().status(hash).await.map_err(err)? {
+      BlobStatus::Complete { size } => size,
+      _ => return Err(format!("{} could not be read", path.display())),
+    };
+    Ok((hash, size))
+  }
+
+  /// The books of circles not in `keep` (`<circle>/<hash>`) left to the gc:
+  /// withdrawn, or of a circle left.
+  pub async fn keep_books(&self, keep: &HashSet<String>) -> Result<()> {
+    let tags = self.store.tags();
+    let mut list = tags.list_prefix(CIRCLE_TAG).await.map_err(err)?;
+    let mut stale = Vec::new();
+    while let Some(info) = list.next().await {
+      let info = info.map_err(err)?;
+      let name = String::from_utf8_lossy(info.name.as_ref()).to_string();
+      let key = name.strip_prefix(CIRCLE_TAG).unwrap_or_default();
+      if !keep.contains(key) {
+        stale.push(name);
+      }
+    }
+    for name in stale {
+      tags.delete(name).await.map_err(err)?;
+    }
+    Ok(())
+  }
+
+  /// Get a book of a circle from a holder into `inbox`, telling the bytes
+  /// got so far and how; through a relay, if not `relay_ok`, stopped with
+  /// `RELAY_STOP`.
+  #[allow(clippy::too_many_arguments)]
+  pub async fn fetch_book(
+    &self,
+    peer: EndpointAddr,
+    hash: Hash,
+    name: &str,
+    size: u64,
+    inbox: &Path,
+    relay_ok: bool,
+    mut progress: impl FnMut(u64, PathKind),
+  ) -> Result<Received> {
+    let conn = tokio::time::timeout(
+      CONNECT_WAIT,
+      self.endpoint().connect(peer, iroh_blobs::ALPN),
+    )
+    .await
+    .map_err(|_| "The holder cannot be reached".to_string())?
+    .map_err(|e| format!("The holder cannot be reached: {e}"))?;
+    let _tag = self
+      .store
+      .tags()
+      .temp_tag(HashAndFormat::raw(hash))
+      .await
+      .map_err(err)?;
+    let most = size.min(manifest::MAX_BOOK_BYTES);
+    let mut stream = Box::pin(
+      self
+        .store
+        .remote()
+        .fetch(conn.clone(), HashAndFormat::raw(hash))
+        .stream(),
+    );
+    let mut ticker = tokio::time::interval(Duration::from_secs(1));
+    let mut relayed = 0;
+    loop {
+      tokio::select! {
+        item = stream.next() => match item {
+          Some(GetProgressItem::Progress(done)) => {
+            if done > most {
+              return Err("The book is bigger than its entry tells".into());
+            }
+            progress(done, path_kind(&conn));
+          }
+          Some(GetProgressItem::Done(_)) | None => break,
+          Some(GetProgressItem::Error(e)) => {
+            return Err(format!("The transfer failed: {e}"));
+          }
+        },
+        _ = ticker.tick(), if !relay_ok => {
+          relayed = if path_kind(&conn) == PathKind::Relay { relayed + 1 } else { 0 };
+          if relayed >= 2 {
+            return Err(RELAY_STOP.into());
+          }
+        }
+      }
+    }
+    conn.close(0u32.into(), b"done");
+    let got = match self.store.blobs().status(hash).await.map_err(err)? {
+      BlobStatus::Complete { size } => size,
+      _ => return Err(format!("{name} was not received whole")),
+    };
+    if got > manifest::MAX_BOOK_BYTES {
+      return Err(format!("{name} is too big"));
+    }
+    let safe = manifest::safe_file_name(name)
+      .filter(|n| manifest::is_book_name(n))
+      .ok_or("Not a book")?;
+    std::fs::create_dir_all(inbox).map_err(err)?;
+    let target = unique_path(inbox, &safe);
+    self
+      .store
+      .blobs()
+      .export(hash, &target)
+      .finish()
+      .await
+      .map_err(err)?;
+    Ok(Received {
+      kind: manifest::ItemKind::Book,
+      name: target
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or(safe),
+      path: target,
+      size: got,
+      for_name: None,
+    })
   }
 
   pub fn set_allow(&self, allow: Allow) {
@@ -1040,6 +1230,111 @@ mod tests {
     assert_eq!(found[0].1.name.as_deref(), Some("Other"));
     one.shutdown().await;
     other.shutdown().await;
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
+
+  /// A circle: A makes it and publishes a book; C joins by an invite,
+  /// syncs the catalog, finds the book and gets it from A.
+  #[tokio::test(flavor = "multi_thread")]
+  async fn shares_books_in_a_circle() {
+    use super::super::circle::{Invite, Profile, tests::entry};
+    let dir = temp_dir("circle");
+    let net = Net::local();
+    let store_a = Arc::new(CircleStore::open(&dir.join("ca")));
+    let store_c = Arc::new(CircleStore::open(&dir.join("cc")));
+    let (a, c) = (dir.join("a"), dir.join("c"));
+    let node_a = Node::start_with(&a, SecretKey::generate(), &net, store_a.clone())
+      .await
+      .unwrap();
+    let node_c = Node::start_with(&c, SecretKey::generate(), &net, store_c.clone())
+      .await
+      .unwrap();
+    let mut changes = node_c.take_circle_changes().unwrap();
+
+    let book: Vec<u8> = (0..200_000u32).map(|i| (i % 241) as u8).collect();
+    let book_path = dir.join("Moby Dick.epub");
+    std::fs::write(&book_path, &book).unwrap();
+    let profile = |n: &Node| Profile {
+      name: None,
+      node_ids: vec![n.id()],
+    };
+    let info = store_a.create("Club", "", profile(&node_a)).unwrap();
+    let (hash, size) = node_a.add_book(&info.id, &book_path).await.unwrap();
+    assert_eq!(size, book.len() as u64);
+    let hex = hash.to_hex().to_string();
+    store_a
+      .publish(
+        &info.id,
+        vec![super::super::circle::BookEntry {
+          size,
+          ..entry(&hex, "Moby Dick")
+        }],
+      )
+      .unwrap();
+    node_a.set_allow(Allow::default().with_blobs(store_a.my_hashes()));
+
+    let invite = store_a
+      .invite(&info.id, false, vec![node_a.local_addr()])
+      .unwrap();
+    let invite = Invite::decode(&invite).unwrap();
+    store_c.join(&invite, profile(&node_c)).unwrap();
+    let got = node_c
+      .sync_circle(&store_c, &info.id, node_a.local_addr())
+      .await
+      .unwrap();
+    assert_eq!(got, 1);
+    // C's own catalog pushed to A
+    assert_eq!(store_a.list()[0].members, 2);
+    let found = store_c.search("moby", None);
+    assert_eq!(found.len(), 1);
+    let (_, holders) = store_c.holders(&info.id, &hex, &node_c.id()).unwrap();
+    assert_eq!(holders, vec![node_a.id()]);
+
+    let inbox = dir.join("inbox");
+    let received = node_c
+      .fetch_book(
+        node_a.local_addr(),
+        hash,
+        "Moby Dick.epub",
+        size,
+        &inbox,
+        true,
+        |_, _| {},
+      )
+      .await
+      .unwrap();
+    assert_eq!(std::fs::read(&received.path).unwrap(), book);
+
+    // A syncs with C: C told its circle changed
+    store_a
+      .unpublish(&info.id, std::slice::from_ref(&hex))
+      .unwrap();
+    node_a.set_allow(Allow::default().with_blobs(store_a.my_hashes()));
+    node_a
+      .sync_circle(&store_a, &info.id, node_c.local_addr())
+      .await
+      .unwrap();
+    assert_eq!(changes.recv().await.as_deref(), Some(info.id.as_str()));
+    assert!(store_c.search("moby", None).is_empty());
+    // withdrawn: not served any more, to a node that has not got it
+    let d = dir.join("d");
+    let node_d = Node::start(&d, SecretKey::generate(), &net).await.unwrap();
+    let other = dir.join("inbox2");
+    let res = node_d
+      .fetch_book(
+        node_a.local_addr(),
+        hash,
+        "Moby Dick.epub",
+        size,
+        &other,
+        true,
+        |_, _| {},
+      )
+      .await;
+    assert!(res.is_err());
+    node_d.shutdown().await;
+    node_a.shutdown().await;
+    node_c.shutdown().await;
     std::fs::remove_dir_all(&dir).unwrap();
   }
 

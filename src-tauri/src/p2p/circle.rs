@@ -1,0 +1,1319 @@
+//! Circles: invite-only groups whose members publish the books they share
+//! into a catalog that syncs to every member; searched locally, the books
+//! got from their holders. See docs/p2p-sharing.md §16.
+//!
+//! Not iroh-docs (§16.2 as first designed): its latest release needs an
+//! older iroh-blobs than the one used here. The same model, on our own:
+//!
+//! - A circle is an ed25519 key: its public key is the circle id. Knowing
+//!   the id lets a node sync the catalog (read); the secret key lets it
+//!   publish (write), as with an iroh-docs namespace. Member invites carry
+//!   the secret, read-only invites only the id.
+//! - Each member has an author key in each circle. Its catalog (profile,
+//!   books, and for the creator the circle's meta) is one signed document,
+//!   with a sequence number; it carries a membership signature, by the
+//!   circle's key over the author: only writers can make one.
+//! - Syncing: two nodes tell each other what they have (author → seq), and
+//!   send the newer catalogs (`ALPN`, one stream, framed JSON).
+//! - The creator's meta is trusted from the creator's author only, as told
+//!   by the invite: name, description, members removed.
+//!
+//! On disk, in `<data dir>/p2p/circles/<id>/`: `circle.json` (its secrets,
+//! private) and `catalogs/<author>.json`.
+
+use super::manifest;
+use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::protocol::{AcceptError, ProtocolHandler};
+use iroh::{EndpointAddr, PublicKey, SecretKey, Signature};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::sync::{Arc, Mutex};
+use tokio::sync::mpsc;
+
+pub const ALPN: &[u8] = b"mdsilo/circle/1";
+pub const INVITE_PREFIX: &str = "mdsilo-circle:";
+pub const FORMAT_VERSION: u32 = 1;
+/// an entry, as JSON, at most
+pub const MAX_ENTRY_BYTES: usize = 4096;
+/// entries of a member, at most
+pub const MAX_ENTRIES: usize = 10_000;
+/// a message of the sync, at most
+const MAX_FRAME: usize = 48 << 20;
+const MAX_NAME_CHARS: usize = 80;
+const MAX_DESCRIPTION_CHARS: usize = 1000;
+/// results of a search, at most
+pub const MAX_RESULTS: usize = 500;
+const MEMBER_CONTEXT: &[u8] = b"mdsilo-circle-member\0";
+
+type Result<T> = std::result::Result<T, String>;
+
+fn err(e: impl std::fmt::Display) -> String {
+  e.to_string()
+}
+
+fn hex(bytes: &[u8]) -> String {
+  bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
+  if text.len() != N * 2 {
+    return None;
+  }
+  let mut out = [0u8; N];
+  for (i, chunk) in text.as_bytes().chunks(2).enumerate() {
+    let s = std::str::from_utf8(chunk).ok()?;
+    out[i] = u8::from_str_radix(s, 16).ok()?;
+  }
+  Some(out)
+}
+
+fn key_of(hex_secret: &str) -> Option<SecretKey> {
+  unhex::<32>(hex_secret).map(|b| SecretKey::from_bytes(&b))
+}
+
+fn sig_of(text: &str) -> Option<Signature> {
+  unhex::<64>(text).map(|b| Signature::from_bytes(&b))
+}
+
+fn clean(text: &str, most: usize) -> String {
+  text
+    .trim()
+    .chars()
+    .filter(|c| !c.is_control())
+    .take(most)
+    .collect()
+}
+
+fn is_hash(text: &str) -> bool {
+  text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A book in a catalog
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookEntry {
+  /// BLAKE3 of the file, hex: what is got, and verified
+  pub hash: String,
+  pub title: String,
+  #[serde(default)]
+  pub authors: Vec<String>,
+  #[serde(default)]
+  pub lang: Option<String>,
+  #[serde(default)]
+  pub format: Option<String>,
+  pub size: u64,
+  /// its file name
+  pub name: String,
+  /// partial MD5, as the library's book hash: "in your library"
+  #[serde(default)]
+  pub book_hash: Option<String>,
+  pub published_at: String,
+}
+
+impl BookEntry {
+  /// Fit to show and to get, else none: not indexed.
+  fn checked(&self) -> Option<Self> {
+    let name =
+      manifest::safe_file_name(&self.name).filter(|n| manifest::is_book_name(n))?;
+    let title = clean(&self.title, 300);
+    if !is_hash(&self.hash)
+      || title.is_empty()
+      || self.size == 0
+      || self.size > manifest::MAX_BOOK_BYTES
+    {
+      return None;
+    }
+    let entry = Self {
+      hash: self.hash.clone(),
+      title,
+      authors: self
+        .authors
+        .iter()
+        .take(20)
+        .map(|a| clean(a, 200))
+        .collect(),
+      lang: self.lang.as_deref().map(|l| clean(l, 20)),
+      format: self.format.as_deref().map(|f| clean(f, 10).to_lowercase()),
+      size: self.size,
+      name,
+      book_hash: self.book_hash.clone().filter(|h| h.len() <= 64),
+      published_at: clean(&self.published_at, 40),
+    };
+    let bytes = serde_json::to_vec(&entry).ok()?;
+    (bytes.len() <= MAX_ENTRY_BYTES).then_some(entry)
+  }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Profile {
+  #[serde(default)]
+  pub name: Option<String>,
+  /// the node ids of this member: where its books are got
+  #[serde(default)]
+  pub node_ids: Vec<String>,
+}
+
+/// The circle as its creator tells it
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CircleMeta {
+  pub name: String,
+  #[serde(default)]
+  pub description: String,
+  /// authors removed: their entries not shown, their books not got
+  #[serde(default)]
+  pub blocked: Vec<String>,
+}
+
+/// What a member publishes in a circle: signed as a whole
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogBody {
+  pub version: u32,
+  pub circle: String,
+  pub author: String,
+  /// higher: newer
+  pub seq: u64,
+  pub updated_at: String,
+  #[serde(default)]
+  pub profile: Profile,
+  /// the creator's only
+  #[serde(default)]
+  pub meta: Option<CircleMeta>,
+  #[serde(default)]
+  pub books: Vec<BookEntry>,
+}
+
+/// A catalog with its signatures, as synced: `payload` is the body's JSON,
+/// signed as these bytes
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignedCatalog {
+  pub payload: String,
+  /// by the circle's key, over the author: a writer made it
+  pub membership: String,
+  /// by the author, over the payload
+  pub sig: String,
+}
+
+fn membership_message(author: &PublicKey) -> Vec<u8> {
+  [MEMBER_CONTEXT, author.as_bytes()].concat()
+}
+
+impl SignedCatalog {
+  fn sign(
+    body: &CatalogBody,
+    author: &SecretKey,
+    circle: &SecretKey,
+  ) -> Result<Self> {
+    let payload = serde_json::to_string(body).map_err(err)?;
+    let membership = circle.sign(&membership_message(&author.public()));
+    let sig = author.sign(payload.as_bytes());
+    Ok(Self {
+      payload,
+      membership: hex(&membership.to_bytes()),
+      sig: hex(&sig.to_bytes()),
+    })
+  }
+
+  /// The body, if signed by its author, a writer of the circle `circle`;
+  /// its entries not fit left out.
+  pub fn verify(&self, circle: &str) -> Result<CatalogBody> {
+    let bad = |why: &str| format!("Catalog refused: {why}");
+    let circle_key = PublicKey::from_str(circle).map_err(|_| bad("circle"))?;
+    let mut body: CatalogBody =
+      serde_json::from_str(&self.payload).map_err(|_| bad("not a catalog"))?;
+    if body.circle != circle {
+      return Err(bad("another circle"));
+    }
+    let author = PublicKey::from_str(&body.author).map_err(|_| bad("author"))?;
+    let membership = sig_of(&self.membership).ok_or_else(|| bad("membership"))?;
+    circle_key
+      .verify(&membership_message(&author), &membership)
+      .map_err(|_| bad("not a member"))?;
+    let sig = sig_of(&self.sig).ok_or_else(|| bad("signature"))?;
+    author
+      .verify(self.payload.as_bytes(), &sig)
+      .map_err(|_| bad("signature"))?;
+    let mut seen = HashSet::new();
+    body.books = body
+      .books
+      .iter()
+      .filter_map(BookEntry::checked)
+      .filter(|b| seen.insert(b.hash.clone()))
+      .take(MAX_ENTRIES)
+      .collect();
+    body.profile = Profile {
+      name: body
+        .profile
+        .name
+        .as_deref()
+        .map(|n| clean(n, 64))
+        .filter(|n| !n.is_empty()),
+      node_ids: body
+        .profile
+        .node_ids
+        .iter()
+        .filter(|id| PublicKey::from_str(id).is_ok())
+        .take(8)
+        .cloned()
+        .collect(),
+    };
+    Ok(body)
+  }
+}
+
+/// A circle as this device knows it: its secrets kept private
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CircleState {
+  pub id: String,
+  /// as invited, until the creator's meta tells otherwise
+  pub name: String,
+  #[serde(default)]
+  pub description: String,
+  /// the creator's author id
+  pub creator: String,
+  /// this device's author key in the circle
+  pub author_secret: String,
+  /// the circle's key: publishing, member invites. None: read only
+  #[serde(default)]
+  pub circle_secret: Option<String>,
+  pub joined_at: i64,
+  /// whom to sync with first: the inviter
+  #[serde(default)]
+  pub peers: Vec<EndpointAddr>,
+}
+
+impl CircleState {
+  fn author(&self) -> Option<SecretKey> {
+    key_of(&self.author_secret)
+  }
+
+  pub fn author_id(&self) -> String {
+    self
+      .author()
+      .map(|k| k.public().to_string())
+      .unwrap_or_default()
+  }
+
+  pub fn writable(&self) -> bool {
+    self.circle_secret.is_some()
+  }
+}
+
+/// An invite to a circle, as text
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Invite {
+  pub v: u32,
+  pub circle: String,
+  pub name: String,
+  pub creator: String,
+  /// the circle's key: a member invite
+  #[serde(default)]
+  pub secret: Option<String>,
+  #[serde(default)]
+  pub peers: Vec<EndpointAddr>,
+}
+
+impl Invite {
+  pub fn encode(&self) -> String {
+    use base64::Engine;
+    let json = serde_json::to_vec(self).unwrap_or_default();
+    format!(
+      "{INVITE_PREFIX}{}",
+      base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json)
+    )
+  }
+
+  pub fn decode(text: &str) -> Result<Self> {
+    use base64::Engine;
+    let bad = || "This is not an invite to a circle".to_string();
+    let text: String = text.split_whitespace().collect();
+    let body = text.strip_prefix(INVITE_PREFIX).ok_or_else(bad)?;
+    let json = base64::engine::general_purpose::URL_SAFE_NO_PAD
+      .decode(body)
+      .map_err(|_| bad())?;
+    let invite: Invite = serde_json::from_slice(&json).map_err(|_| bad())?;
+    let circle = PublicKey::from_str(&invite.circle).map_err(|_| bad())?;
+    PublicKey::from_str(&invite.creator).map_err(|_| bad())?;
+    if let Some(secret) = &invite.secret {
+      // the key of this circle, not another's
+      let key = key_of(secret).ok_or_else(bad)?;
+      if key.public() != circle {
+        return Err(bad());
+      }
+    }
+    Ok(invite)
+  }
+}
+
+/// A circle, as listed
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CircleInfo {
+  pub id: String,
+  pub name: String,
+  pub description: String,
+  /// this device made it
+  pub creator: bool,
+  pub read_only: bool,
+  /// members whose catalogs are known, this one too
+  pub members: usize,
+  pub books: usize,
+  /// the books this device publishes
+  pub mine: usize,
+  pub author: String,
+}
+
+/// A holder of a book in a circle
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Holder {
+  pub author: String,
+  pub name: Option<String>,
+  pub node_ids: Vec<String>,
+}
+
+/// A book found: one result for a file, however many hold it
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CircleBook {
+  pub circle: String,
+  pub circle_name: String,
+  #[serde(flatten)]
+  pub entry: BookEntry,
+  pub holders: Vec<Holder>,
+  /// this device publishes it
+  pub mine: bool,
+}
+
+pub struct CircleData {
+  pub state: CircleState,
+  /// by author: verified
+  pub catalogs: HashMap<String, (SignedCatalog, CatalogBody)>,
+}
+
+impl CircleData {
+  /// the creator's meta, if known
+  fn meta(&self) -> Option<&CircleMeta> {
+    self
+      .catalogs
+      .get(&self.state.creator)
+      .and_then(|(_, b)| b.meta.as_ref())
+  }
+
+  fn blocked(&self) -> HashSet<&str> {
+    self
+      .meta()
+      .map(|m| m.blocked.iter().map(|s| s.as_str()).collect())
+      .unwrap_or_default()
+  }
+
+  /// the catalogs of the members not removed
+  fn members(&self) -> impl Iterator<Item = &CatalogBody> {
+    let blocked = self.blocked();
+    self
+      .catalogs
+      .values()
+      .map(|(_, b)| b)
+      .filter(move |b| !blocked.contains(b.author.as_str()))
+  }
+
+  fn info(&self) -> CircleInfo {
+    let meta = self.meta();
+    let author = self.state.author_id();
+    let mut hashes = HashSet::new();
+    let mut members = 0;
+    for body in self.members() {
+      members += 1;
+      hashes.extend(body.books.iter().map(|b| b.hash.as_str()));
+    }
+    CircleInfo {
+      id: self.state.id.clone(),
+      name: meta
+        .map(|m| m.name.clone())
+        .unwrap_or_else(|| self.state.name.clone()),
+      description: meta
+        .map(|m| m.description.clone())
+        .unwrap_or_else(|| self.state.description.clone()),
+      creator: self.state.creator == author,
+      read_only: !self.state.writable(),
+      members,
+      books: hashes.len(),
+      mine: self
+        .catalogs
+        .get(&author)
+        .map(|(_, b)| b.books.len())
+        .unwrap_or(0),
+      author,
+    }
+  }
+}
+
+/// The circles of this device, on disk and in memory
+pub struct CircleStore {
+  dir: PathBuf,
+  circles: Mutex<HashMap<String, CircleData>>,
+}
+
+fn now_rfc3339() -> String {
+  chrono::Utc::now().to_rfc3339()
+}
+
+impl CircleStore {
+  /// The circles in `dir`, those readable.
+  pub fn open(dir: &Path) -> Self {
+    let mut circles = HashMap::new();
+    if let Ok(list) = std::fs::read_dir(dir) {
+      for entry in list.flatten() {
+        if let Some(data) = load_circle(&entry.path()) {
+          circles.insert(data.state.id.clone(), data);
+        }
+      }
+    }
+    Self {
+      dir: dir.to_path_buf(),
+      circles: Mutex::new(circles),
+    }
+  }
+
+  fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, CircleData>> {
+    self.circles.lock().unwrap_or_else(|e| e.into_inner())
+  }
+
+  fn circle_dir(&self, id: &str) -> PathBuf {
+    self.dir.join(id)
+  }
+
+  pub fn is_empty(&self) -> bool {
+    self.lock().is_empty()
+  }
+
+  pub fn ids(&self) -> Vec<String> {
+    self.lock().keys().cloned().collect()
+  }
+
+  pub fn list(&self) -> Vec<CircleInfo> {
+    let mut list: Vec<CircleInfo> = self.lock().values().map(|c| c.info()).collect();
+    list.sort_by_key(|c| c.name.to_lowercase());
+    list
+  }
+
+  pub fn info(&self, id: &str) -> Option<CircleInfo> {
+    self.lock().get(id).map(|c| c.info())
+  }
+
+  fn save_state(&self, state: &CircleState) -> Result<()> {
+    let dir = self.circle_dir(&state.id);
+    std::fs::create_dir_all(dir.join("catalogs")).map_err(err)?;
+    let bytes = serde_json::to_vec_pretty(state).map_err(err)?;
+    crate::atomic::write_atomic_private(&dir.join("circle.json"), &bytes)
+      .map_err(err)
+  }
+
+  fn save_catalog(&self, circle: &str, author: &str, signed: &SignedCatalog) {
+    let path = self
+      .circle_dir(circle)
+      .join("catalogs")
+      .join(format!("{author}.json"));
+    let res = serde_json::to_vec(signed)
+      .map_err(err)
+      .and_then(|b| crate::atomic::write_atomic(&path, &b).map_err(err));
+    if let Err(e) = res {
+      crate::storage::log_error(format!("Error on [circle save]: {e}"));
+    }
+  }
+
+  /// A new circle, made by this device.
+  pub fn create(
+    &self,
+    name: &str,
+    description: &str,
+    profile: Profile,
+  ) -> Result<CircleInfo> {
+    let name = clean(name, MAX_NAME_CHARS);
+    if name.is_empty() {
+      return Err("A circle needs a name".into());
+    }
+    let circle = SecretKey::generate();
+    let author = SecretKey::generate();
+    let state = CircleState {
+      id: circle.public().to_string(),
+      name: name.clone(),
+      description: clean(description, MAX_DESCRIPTION_CHARS),
+      creator: author.public().to_string(),
+      author_secret: hex(&author.to_bytes()),
+      circle_secret: Some(hex(&circle.to_bytes())),
+      joined_at: chrono::Utc::now().timestamp(),
+      peers: vec![],
+    };
+    self.save_state(&state)?;
+    let id = state.id.clone();
+    let meta = CircleMeta {
+      name,
+      description: state.description.clone(),
+      blocked: vec![],
+    };
+    self.lock().insert(
+      id.clone(),
+      CircleData {
+        state,
+        catalogs: HashMap::new(),
+      },
+    );
+    self.write_mine(&id, |body| {
+      body.profile = profile;
+      body.meta = Some(meta);
+    })?;
+    self.info(&id).ok_or_else(|| "No such circle".into())
+  }
+
+  /// Join by an invite: none of its catalogs yet, to sync.
+  pub fn join(&self, invite: &Invite, profile: Profile) -> Result<CircleInfo> {
+    if let Some(info) = self.info(&invite.circle) {
+      // a member invite given to one who could only read: now a member
+      let upgrade = invite.secret.is_some() && info.read_only;
+      if !upgrade {
+        return Ok(info);
+      }
+    }
+    let existing = self.lock().get(&invite.circle).map(|c| c.state.clone());
+    let author = existing
+      .as_ref()
+      .and_then(|s| s.author())
+      .unwrap_or_else(SecretKey::generate);
+    let state = CircleState {
+      id: invite.circle.clone(),
+      name: clean(&invite.name, MAX_NAME_CHARS),
+      description: String::new(),
+      creator: invite.creator.clone(),
+      author_secret: hex(&author.to_bytes()),
+      circle_secret: invite.secret.clone(),
+      joined_at: chrono::Utc::now().timestamp(),
+      peers: invite.peers.clone(),
+    };
+    self.save_state(&state)?;
+    let id = state.id.clone();
+    {
+      let mut circles = self.lock();
+      let catalogs = circles.remove(&id).map(|c| c.catalogs).unwrap_or_default();
+      circles.insert(id.clone(), CircleData { state, catalogs });
+    }
+    if invite.secret.is_some() {
+      self.write_mine(&id, |body| body.profile = profile)?;
+    }
+    self.info(&id).ok_or_else(|| "No such circle".into())
+  }
+
+  /// An invite to give: a member one (to publish) or a read-only one.
+  pub fn invite(
+    &self,
+    id: &str,
+    read_only: bool,
+    peers: Vec<EndpointAddr>,
+  ) -> Result<String> {
+    let circles = self.lock();
+    let data = circles.get(id).ok_or("No such circle")?;
+    if !read_only && !data.state.writable() {
+      return Err("Only members who publish can invite members".into());
+    }
+    let info = data.info();
+    Ok(
+      Invite {
+        v: FORMAT_VERSION,
+        circle: id.to_string(),
+        name: info.name,
+        creator: data.state.creator.clone(),
+        secret: if read_only {
+          None
+        } else {
+          data.state.circle_secret.clone()
+        },
+        peers,
+      }
+      .encode(),
+    )
+  }
+
+  /// Leave: this device's catalog emptied (and synced by the caller
+  /// before), then all forgotten.
+  pub fn leave(&self, id: &str) -> Result<()> {
+    self.lock().remove(id);
+    let dir = self.circle_dir(id);
+    if dir.exists() {
+      std::fs::remove_dir_all(dir).map_err(err)?;
+    }
+    Ok(())
+  }
+
+  /// This device's catalog changed by `change`, signed anew, saved.
+  pub fn write_mine(
+    &self,
+    id: &str,
+    change: impl FnOnce(&mut CatalogBody),
+  ) -> Result<()> {
+    let mut circles = self.lock();
+    let data = circles.get_mut(id).ok_or("No such circle")?;
+    let circle = data
+      .state
+      .circle_secret
+      .as_deref()
+      .and_then(key_of)
+      .ok_or("This circle is read only for you")?;
+    let author = data.state.author().ok_or("No author key")?;
+    let author_id = author.public().to_string();
+    let mut body = data
+      .catalogs
+      .get(&author_id)
+      .map(|(_, b)| b.clone())
+      .unwrap_or(CatalogBody {
+        version: FORMAT_VERSION,
+        circle: id.to_string(),
+        author: author_id.clone(),
+        seq: 0,
+        updated_at: String::new(),
+        profile: Profile::default(),
+        meta: None,
+        books: vec![],
+      });
+    let prev = body.seq;
+    change(&mut body);
+    if body.books.len() > MAX_ENTRIES {
+      return Err(format!("At most {MAX_ENTRIES} books in a circle"));
+    }
+    // never back, even with the local state lost: the time
+    let millis = chrono::Utc::now().timestamp_millis().max(0) as u64;
+    body.seq = millis.max(prev + 1);
+    body.updated_at = now_rfc3339();
+    let signed = SignedCatalog::sign(&body, &author, &circle)?;
+    let body = signed.verify(id)?;
+    self.save_catalog(id, &author_id, &signed);
+    data.catalogs.insert(author_id, (signed, body));
+    Ok(())
+  }
+
+  /// Books published by this device in the circle: those new added, the
+  /// same file replacing its entry.
+  pub fn publish(&self, id: &str, entries: Vec<BookEntry>) -> Result<usize> {
+    let entries: Vec<BookEntry> =
+      entries.iter().filter_map(BookEntry::checked).collect();
+    let count = entries.len();
+    self.write_mine(id, |body| {
+      for entry in entries {
+        body.books.retain(|b| b.hash != entry.hash);
+        body.books.push(entry);
+      }
+    })?;
+    Ok(count)
+  }
+
+  pub fn unpublish(&self, id: &str, hashes: &[String]) -> Result<()> {
+    self.write_mine(id, |body| body.books.retain(|b| !hashes.contains(&b.hash)))
+  }
+
+  /// This device's name and node id in its profiles, where they changed.
+  pub fn refresh_profiles(&self, profile: &Profile) {
+    for id in self.ids() {
+      let stale = {
+        let circles = self.lock();
+        circles.get(&id).is_some_and(|c| {
+          c.state.writable()
+            && c
+              .catalogs
+              .get(&c.state.author_id())
+              .is_none_or(|(_, b)| &b.profile != profile)
+        })
+      };
+      if stale {
+        let profile = profile.clone();
+        let _ = self.write_mine(&id, |b| b.profile = profile);
+      }
+    }
+  }
+
+  /// The hashes of the books this device publishes, in any circle
+  pub fn my_hashes(&self) -> HashSet<String> {
+    let circles = self.lock();
+    circles
+      .values()
+      .filter_map(|c| c.catalogs.get(&c.state.author_id()))
+      .flat_map(|(_, b)| b.books.iter().map(|e| e.hash.clone()))
+      .collect()
+  }
+
+  /// The books this device publishes, as `<circle>/<hash>`: those kept
+  pub fn my_keys(&self) -> HashSet<String> {
+    let circles = self.lock();
+    circles
+      .values()
+      .filter_map(|c| {
+        let (_, b) = c.catalogs.get(&c.state.author_id())?;
+        Some(b.books.iter().map(|e| format!("{}/{}", c.state.id, e.hash)))
+      })
+      .flatten()
+      .collect()
+  }
+
+  pub fn writable(&self, id: &str) -> bool {
+    self.lock().get(id).is_some_and(|c| c.state.writable())
+  }
+
+  /// What this device has of a circle: author → seq
+  pub fn summary(&self, id: &str) -> Option<HashMap<String, u64>> {
+    let circles = self.lock();
+    let data = circles.get(id)?;
+    Some(
+      data
+        .catalogs
+        .iter()
+        .map(|(a, (_, b))| (a.clone(), b.seq))
+        .collect(),
+    )
+  }
+
+  /// The catalogs newer than the peer has
+  pub fn newer_than(
+    &self,
+    id: &str,
+    have: &HashMap<String, u64>,
+  ) -> Vec<SignedCatalog> {
+    let circles = self.lock();
+    let Some(data) = circles.get(id) else {
+      return vec![];
+    };
+    data
+      .catalogs
+      .iter()
+      .filter(|(a, (_, b))| have.get(*a).is_none_or(|seq| *seq < b.seq))
+      .map(|(_, (s, _))| s.clone())
+      .collect()
+  }
+
+  /// Catalogs got from a peer: those valid and newer kept. How many.
+  pub fn accept(&self, id: &str, catalogs: Vec<SignedCatalog>) -> usize {
+    let mut changed = 0;
+    for signed in catalogs {
+      let Ok(body) = signed.verify(id) else {
+        continue;
+      };
+      let mut circles = self.lock();
+      let Some(data) = circles.get_mut(id) else {
+        return changed;
+      };
+      let newer = data
+        .catalogs
+        .get(&body.author)
+        .is_none_or(|(_, b)| b.seq < body.seq);
+      // our own catalog is ours to write: not one come back older or
+      // forged elsewhere (it would need our author key anyway)
+      if newer {
+        let author = body.author.clone();
+        self.save_catalog(id, &author, &signed);
+        data.catalogs.insert(author, (signed, body));
+        changed += 1;
+      }
+    }
+    changed
+  }
+
+  /// The nodes to sync with: the members' and the inviter's, not this one.
+  pub fn peers(&self, id: &str, me: &str) -> Vec<EndpointAddr> {
+    let circles = self.lock();
+    let Some(data) = circles.get(id) else {
+      return vec![];
+    };
+    let mut seen = HashSet::new();
+    let mut peers = Vec::new();
+    for addr in &data.state.peers {
+      if addr.id.to_string() != me && seen.insert(addr.id) {
+        peers.push(addr.clone());
+      }
+    }
+    for body in data.members() {
+      for node in &body.profile.node_ids {
+        if let Ok(key) = PublicKey::from_str(node)
+          && node != me
+          && seen.insert(key)
+        {
+          peers.push(EndpointAddr::new(key));
+        }
+      }
+    }
+    peers
+  }
+
+  /// The entry of a book in a circle, and the nodes holding it (members
+  /// not removed, this one left out).
+  pub fn holders(
+    &self,
+    id: &str,
+    hash: &str,
+    me: &str,
+  ) -> Option<(BookEntry, Vec<String>)> {
+    let circles = self.lock();
+    let data = circles.get(id)?;
+    let mut entry = None;
+    let mut nodes = Vec::new();
+    for body in data.members() {
+      if let Some(e) = body.books.iter().find(|b| b.hash == hash) {
+        entry.get_or_insert_with(|| e.clone());
+        nodes.extend(body.profile.node_ids.iter().filter(|n| *n != me).cloned());
+      }
+    }
+    Some((entry?, nodes))
+  }
+
+  /// Books matching all the words of `query` in title, authors or file
+  /// name; all, if none. One result per circle and file.
+  pub fn search(&self, query: &str, circle: Option<&str>) -> Vec<CircleBook> {
+    let words: Vec<String> =
+      query.split_whitespace().map(|w| w.to_lowercase()).collect();
+    let circles = self.lock();
+    let mut found: Vec<CircleBook> = Vec::new();
+    for data in circles.values() {
+      if circle.is_some_and(|c| c != data.state.id) {
+        continue;
+      }
+      let info = data.info();
+      let mut by_hash: HashMap<&str, usize> = HashMap::new();
+      for body in data.members() {
+        let holder = Holder {
+          author: body.author.clone(),
+          name: body.profile.name.clone(),
+          node_ids: body.profile.node_ids.clone(),
+        };
+        for entry in &body.books {
+          let text =
+            format!("{} {} {}", entry.title, entry.authors.join(" "), entry.name)
+              .to_lowercase();
+          if !words.iter().all(|w| text.contains(w.as_str())) {
+            continue;
+          }
+          let mine = body.author == info.author;
+          match by_hash.get(entry.hash.as_str()) {
+            Some(&i) => {
+              found[i].holders.push(holder.clone());
+              found[i].mine |= mine;
+            }
+            None => {
+              by_hash.insert(&entry.hash, found.len());
+              found.push(CircleBook {
+                circle: data.state.id.clone(),
+                circle_name: info.name.clone(),
+                entry: entry.clone(),
+                holders: vec![holder.clone()],
+                mine,
+              });
+            }
+          }
+        }
+      }
+    }
+    found.sort_by(|a, b| {
+      a.entry
+        .title
+        .to_lowercase()
+        .cmp(&b.entry.title.to_lowercase())
+        .then(a.circle.cmp(&b.circle))
+    });
+    found.truncate(MAX_RESULTS);
+    found
+  }
+}
+
+fn load_circle(dir: &Path) -> Option<CircleData> {
+  let bytes = std::fs::read(dir.join("circle.json")).ok()?;
+  let state: CircleState = serde_json::from_slice(&bytes).ok()?;
+  PublicKey::from_str(&state.id).ok()?;
+  let mut catalogs = HashMap::new();
+  if let Ok(list) = std::fs::read_dir(dir.join("catalogs")) {
+    for entry in list.flatten() {
+      let Ok(bytes) = std::fs::read(entry.path()) else {
+        continue;
+      };
+      let Ok(signed) = serde_json::from_slice::<SignedCatalog>(&bytes) else {
+        continue;
+      };
+      if let Ok(body) = signed.verify(&state.id) {
+        catalogs.insert(body.author.clone(), (signed, body));
+      }
+    }
+  }
+  Some(CircleData { state, catalogs })
+}
+
+// --- syncing ---
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum SyncMessage {
+  /// the circle, and what the asker has of it
+  Hello {
+    circle: String,
+    have: HashMap<String, u64>,
+  },
+  /// not a circle of this node's
+  Unknown,
+  /// the catalogs newer than the asker has, and what this node has
+  Reply {
+    catalogs: Vec<SignedCatalog>,
+    have: HashMap<String, u64>,
+  },
+  /// the catalogs newer than the answerer has
+  Push { catalogs: Vec<SignedCatalog> },
+}
+
+async fn write_frame(send: &mut SendStream, msg: &SyncMessage) -> Result<()> {
+  let bytes = serde_json::to_vec(msg).map_err(err)?;
+  if bytes.len() > MAX_FRAME {
+    return Err("Catalog too big".into());
+  }
+  send
+    .write_all(&(bytes.len() as u32).to_be_bytes())
+    .await
+    .map_err(err)?;
+  send.write_all(&bytes).await.map_err(err)
+}
+
+async fn read_frame(recv: &mut RecvStream) -> Result<SyncMessage> {
+  let mut len = [0u8; 4];
+  recv.read_exact(&mut len).await.map_err(err)?;
+  let len = u32::from_be_bytes(len) as usize;
+  if len > MAX_FRAME {
+    return Err("Catalog too big".into());
+  }
+  let mut bytes = vec![0u8; len];
+  recv.read_exact(&mut bytes).await.map_err(err)?;
+  serde_json::from_slice(&bytes).map_err(err)
+}
+
+/// Sync a circle with a node connected: what each lacks, sent. The
+/// catalogs got, how many.
+pub async fn sync(
+  conn: &Connection,
+  store: &CircleStore,
+  id: &str,
+) -> Result<usize> {
+  let have = store.summary(id).ok_or("No such circle")?;
+  let (mut send, mut recv) = conn.open_bi().await.map_err(err)?;
+  write_frame(
+    &mut send,
+    &SyncMessage::Hello {
+      circle: id.to_string(),
+      have,
+    },
+  )
+  .await?;
+  let got = match read_frame(&mut recv).await? {
+    SyncMessage::Reply { catalogs, have } => {
+      let got = store.accept(id, catalogs);
+      let push = store.newer_than(id, &have);
+      write_frame(&mut send, &SyncMessage::Push { catalogs: push }).await?;
+      got
+    }
+    SyncMessage::Unknown => 0,
+    _ => return Err("Unexpected answer".into()),
+  };
+  send.finish().map_err(err)?;
+  // the peer reads the push to its end, then closes
+  let _ =
+    tokio::time::timeout(std::time::Duration::from_secs(10), conn.closed()).await;
+  Ok(got)
+}
+
+/// The syncs of others answered; the circles changed told by `changed`
+#[derive(Debug, Clone)]
+pub struct CircleProtocol {
+  store: Arc<CircleStore>,
+  changed: mpsc::UnboundedSender<String>,
+  /// the nodes that proved to know a circle (its id), by circle
+  members: Arc<Mutex<HashMap<String, HashSet<String>>>>,
+}
+
+/// No circle, nowhere: a stand-in until the store is opened
+impl Default for CircleStore {
+  fn default() -> Self {
+    Self {
+      dir: std::env::temp_dir().join("mdsilo-circles-none"),
+      circles: Mutex::new(HashMap::new()),
+    }
+  }
+}
+
+impl std::fmt::Debug for CircleStore {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("CircleStore")
+      .field("dir", &self.dir)
+      .finish()
+  }
+}
+
+impl CircleProtocol {
+  pub fn new(
+    store: Arc<CircleStore>,
+    members: Arc<Mutex<HashMap<String, HashSet<String>>>>,
+  ) -> (Self, mpsc::UnboundedReceiver<String>) {
+    let (changed, rx) = mpsc::unbounded_channel();
+    (
+      Self {
+        store,
+        changed,
+        members,
+      },
+      rx,
+    )
+  }
+}
+
+impl ProtocolHandler for CircleProtocol {
+  async fn accept(&self, conn: Connection) -> std::result::Result<(), AcceptError> {
+    let peer = conn.remote_id().to_string();
+    let (mut send, mut recv) = conn.accept_bi().await?;
+    let io = |e: String| AcceptError::from_err(std::io::Error::other(e));
+    let SyncMessage::Hello { circle, have } =
+      read_frame(&mut recv).await.map_err(io)?
+    else {
+      conn.close(1u32.into(), b"bad request");
+      return Ok(());
+    };
+    let Some(mine) = self.store.summary(&circle) else {
+      write_frame(&mut send, &SyncMessage::Unknown)
+        .await
+        .map_err(io)?;
+      send.finish()?;
+      let _ =
+        tokio::time::timeout(std::time::Duration::from_secs(5), conn.closed()).await;
+      return Ok(());
+    };
+    if let Ok(mut m) = self.members.lock() {
+      m.entry(circle.clone()).or_default().insert(peer);
+    }
+    let catalogs = self.store.newer_than(&circle, &have);
+    write_frame(
+      &mut send,
+      &SyncMessage::Reply {
+        catalogs,
+        have: mine,
+      },
+    )
+    .await
+    .map_err(io)?;
+    if let SyncMessage::Push { catalogs } =
+      read_frame(&mut recv).await.map_err(io)?
+      && self.store.accept(&circle, catalogs) > 0
+    {
+      let _ = self.changed.send(circle);
+    }
+    send.finish()?;
+    conn.close(0u32.into(), b"done");
+    Ok(())
+  }
+}
+
+#[cfg(test)]
+pub mod tests {
+  use super::*;
+
+  pub fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir()
+      .join(format!("mdsilo-circle-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+  }
+
+  pub fn entry(hash: &str, title: &str) -> BookEntry {
+    BookEntry {
+      hash: hash.into(),
+      title: title.into(),
+      authors: vec!["Herman Melville".into()],
+      lang: Some("en".into()),
+      format: Some("epub".into()),
+      size: 10,
+      name: format!("{title}.epub"),
+      book_hash: None,
+      published_at: "2026-12-18T10:00:00Z".into(),
+    }
+  }
+
+  fn profile(name: &str) -> Profile {
+    Profile {
+      name: Some(name.into()),
+      node_ids: vec![SecretKey::generate().public().to_string()],
+    }
+  }
+
+  #[test]
+  fn checks_entries() {
+    let ok = entry(&"a".repeat(64), "Moby Dick");
+    assert!(ok.checked().is_some());
+    let bad_hash = BookEntry {
+      hash: "xyz".into(),
+      ..ok.clone()
+    };
+    assert!(bad_hash.checked().is_none());
+    let not_a_book = BookEntry {
+      name: "virus.exe".into(),
+      ..ok.clone()
+    };
+    assert!(not_a_book.checked().is_none());
+    let too_big = BookEntry {
+      authors: vec!["x".repeat(200); 20],
+      ..ok.clone()
+    };
+    assert!(too_big.checked().is_none());
+    let empty = BookEntry {
+      title: " ".into(),
+      ..ok
+    };
+    assert!(empty.checked().is_none());
+  }
+
+  #[test]
+  fn reads_invites() {
+    let circle = SecretKey::generate();
+    let invite = Invite {
+      v: 1,
+      circle: circle.public().to_string(),
+      name: "Club".into(),
+      creator: SecretKey::generate().public().to_string(),
+      secret: Some(hex(&circle.to_bytes())),
+      peers: vec![],
+    };
+    let text = invite.encode();
+    assert!(text.starts_with(INVITE_PREFIX));
+    // broken over lines by a chat app
+    let broken = format!("{}\n{}", &text[..30], &text[30..]);
+    assert_eq!(Invite::decode(&broken).unwrap(), invite);
+    // the key of another circle: refused
+    let forged = Invite {
+      secret: Some(hex(&SecretKey::generate().to_bytes())),
+      ..invite
+    };
+    assert!(Invite::decode(&forged.encode()).is_err());
+    assert!(Invite::decode("mdsilo-circle:nonsense").is_err());
+  }
+
+  #[test]
+  fn signs_and_verifies_catalogs() {
+    let dir = temp_dir("sign");
+    let store = CircleStore::open(&dir);
+    let info = store.create("Club", "Books", profile("Ann")).unwrap();
+    assert!(info.creator && !info.read_only);
+    store
+      .publish(&info.id, vec![entry(&"a".repeat(64), "Moby Dick")])
+      .unwrap();
+    let catalogs = store.newer_than(&info.id, &HashMap::new());
+    assert_eq!(catalogs.len(), 1);
+    let body = catalogs[0].verify(&info.id).unwrap();
+    assert_eq!(body.books.len(), 1);
+    assert_eq!(body.meta.as_ref().unwrap().name, "Club");
+    // another circle's: refused
+    let other = SecretKey::generate().public().to_string();
+    assert!(catalogs[0].verify(&other).is_err());
+    // changed: refused
+    let tampered = SignedCatalog {
+      payload: catalogs[0].payload.replace("Moby Dick", "Moby Duck"),
+      ..catalogs[0].clone()
+    };
+    assert!(tampered.verify(&info.id).is_err());
+    // signed by an author with no membership of the circle's key
+    let mut body2 = body.clone();
+    let stranger = SecretKey::generate();
+    body2.author = stranger.public().to_string();
+    let not_member =
+      SignedCatalog::sign(&body2, &stranger, &SecretKey::generate()).unwrap();
+    assert!(not_member.verify(&info.id).is_err());
+    // kept on disk
+    let again = CircleStore::open(&dir);
+    assert_eq!(again.list()[0].books, 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
+  fn joins_publishes_and_searches() {
+    let (da, db, dc) = (temp_dir("a"), temp_dir("b"), temp_dir("c"));
+    let (a, b, c) = (
+      CircleStore::open(&da),
+      CircleStore::open(&db),
+      CircleStore::open(&dc),
+    );
+    let info = a.create("Club", "", profile("Ann")).unwrap();
+    let member =
+      Invite::decode(&a.invite(&info.id, false, vec![]).unwrap()).unwrap();
+    let reader = Invite::decode(&a.invite(&info.id, true, vec![]).unwrap()).unwrap();
+    assert!(reader.secret.is_none());
+    b.join(&member, profile("Bo")).unwrap();
+    let joined = c.join(&reader, profile("Cy")).unwrap();
+    assert!(joined.read_only);
+    assert!(
+      c.publish(&info.id, vec![entry(&"c".repeat(64), "X")])
+        .is_err()
+    );
+    assert!(c.invite(&info.id, false, vec![]).is_err());
+
+    a.publish(&info.id, vec![entry(&"a".repeat(64), "Moby Dick")])
+      .unwrap();
+    b.publish(
+      &info.id,
+      vec![
+        entry(&"a".repeat(64), "Moby Dick"),
+        entry(&"b".repeat(64), "Billy Budd"),
+      ],
+    )
+    .unwrap();
+    // synced by hand: a ↔ c, b ↔ c
+    for from in [&a, &b] {
+      let have = c.summary(&info.id).unwrap();
+      c.accept(&info.id, from.newer_than(&info.id, &have));
+    }
+    let all = c.search("", None);
+    assert_eq!(all.len(), 2);
+    let moby = c.search("moby melville", Some(&info.id));
+    assert_eq!(moby.len(), 1);
+    assert_eq!(moby[0].holders.len(), 2);
+    assert!(!moby[0].mine);
+    assert_eq!(c.list()[0].members, 2);
+    assert_eq!(c.peers(&info.id, "").len(), 2);
+    // the same seq again: nothing new
+    let have = c.summary(&info.id).unwrap();
+    assert!(a.newer_than(&info.id, &have).is_empty());
+
+    // removed by the creator: its entries no more shown
+    let bo = b.list()[0].author.clone();
+    a.write_mine(&info.id, |body| {
+      body.meta.as_mut().unwrap().blocked.push(bo.clone());
+    })
+    .unwrap();
+    let have = c.summary(&info.id).unwrap();
+    c.accept(&info.id, a.newer_than(&info.id, &have));
+    assert_eq!(c.search("", None).len(), 1);
+    assert_eq!(c.search("moby", None)[0].holders.len(), 1);
+    // a member not the creator: its meta not trusted
+    b.write_mine(&info.id, |body| {
+      body.meta = Some(CircleMeta {
+        name: "Taken".into(),
+        description: String::new(),
+        blocked: vec![],
+      });
+    })
+    .unwrap();
+    let have = c.summary(&info.id).unwrap();
+    c.accept(&info.id, b.newer_than(&info.id, &have));
+    assert_eq!(c.list()[0].name, "Club");
+
+    a.unpublish(&info.id, &["a".repeat(64)]).unwrap();
+    assert!(a.my_hashes().is_empty());
+    c.leave(&info.id).unwrap();
+    assert!(c.is_empty());
+    assert!(!dc.join(&info.id).exists());
+    for d in [da, db, dc] {
+      std::fs::remove_dir_all(d).unwrap();
+    }
+  }
+}

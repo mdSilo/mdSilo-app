@@ -57,3 +57,15 @@ What the automated tests cannot cover: real networks, two machines, the UI. See 
 31. With A among B's devices and B among A's, A and B on different networks (n0 DNS on): A sends to B under *My devices*; B receives without asking.
 32. Receiving off on B: sending from A says B "does not receive books sent".
 33. B with no workspace open: the offer is declined.
+
+## Circles, step C1 (M5)
+
+34. On A, *Circles* → *New circle* "Club": the member invite shows (text and QR); *Read only* shows another.
+35. On B, *Join a circle* with the member invite: the notice shows; B is in "Club", 1 member (A) after the sync, then 2 on A after B's next sync.
+36. On A, select two books, *Offer in a circle* → Club: B finds them (after *Sync now*, or within 5 minutes), with "Held by <A's name>"; a search for a word of a title or author finds them, also in Chinese.
+37. On B, *Get*: progress, then "Added"; the book is in B's library. The book B already has shows "In your library".
+38. On C, join with the read-only invite: C finds and gets the books; *Offer in a circle* says there is no circle to offer in.
+39. On A, *Withdraw* a book: after a sync, B no longer finds it; *Get* from an old result fails.
+40. B goes offline, A offers another book, B comes back: after the sync B finds it.
+41. B *Leave*: confirmed, the circle is gone on B; after a sync A shows 1 member less and B's books are gone.
+42. With A and B both holding a book and A offline: *Get* on C still works, from B.
