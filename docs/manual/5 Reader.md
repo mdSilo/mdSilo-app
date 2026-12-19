@@ -24,6 +24,20 @@ Books are recognised by their content (a partial MD5 hash), so a renamed or move
 **Sync, book by book.** Books can be large, so they are *not* synced with git by default. Each book and each group has a sync switch; the annotations and the reading progress are always synced. See [[9 Sync and Publish|Sync and Publish]].
 :::
 
+### Sharing books with another device
+
+On the desktop, books can go straight from one device to another, yours or a friend's, with no server in between and nothing published.
+
+- **Share**: select books in the library (the check icon), then *Share*. Choose whether to include their annotations (off by default: they may hold your own thoughts) and for how long: 1 hour, 1 day (the default), 7 days or until stopped. You get a share code, as text and as a QR code.
+- **Receive**: on the other device, *Receive books* (the download icon), paste the code. You see what is shared and from whom before anything is downloaded; books already in your library are marked. The books go into `reading/`; annotations go beside their book, as its notes if it has none, else as `Foo.epub.from-<sender>.md`, never over yours.
+- **Shared books** (the share icon) lists what this device is sharing: show a code again, or stop a share. A share stopped or expired gets nothing any more.
+
+Both devices must have mdSilo open. Devices on the same network connect directly; across networks they try to connect directly too, and else go through a public relay server, which forwards the encrypted data without reading it. Over a relay, more than 20 MB is downloaded only after you confirm.
+
+:::warning
+**A share code works like a password.** Anyone who has it can download the books while the share lasts, and sees the IP addresses of the device sharing. Share only books you have the right to share. Books under DRM cannot be shared.
+:::
+
 ## Reading
 
 Open a book and the page fills the window. The bars appear when you move the mouse to the top or bottom edge, or click the middle of the page.

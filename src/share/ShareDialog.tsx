@@ -1,13 +1,36 @@
-import { useEffect, useRef, useState } from "react";
-import { TbCopy, TbCheck } from "react-icons/tb";
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { BaseModal } from "@/ui/BaseModal";
 import { Spinner } from "@/ui/ui";
-import { tn, useT } from "@/i18n";
-import { shareBooks, stopSharing, type ShareInfo, type ShareItem } from "./api";
+import { tk, tn, useT } from "@/i18n";
+import { annotationsPathOf } from "@/reader/annotations/annotations";
+import {
+  DEFAULT_EXPIRY,
+  EXPIRIES,
+  shareBooks,
+  stopSharing,
+  type ShareInfo,
+  type ShareItem,
+} from "./api";
+import ShareCode from "./ShareCode";
+
+const EXPIRY_LABELS: Record<number, string> = {
+  [60 * 60]: tk("1 hour"),
+  [24 * 60 * 60]: tk("1 day"),
+  [7 * 24 * 60 * 60]: tk("7 days"),
+  0: tk("Until stopped"),
+};
+
+/** When a share ends, as shown */
+export const untilOf = (share: ShareInfo) =>
+  share.expiresAt
+    ? new Date(share.expiresAt * 1000).toLocaleString()
+    : undefined;
 
 /**
- * Books shared peer to peer: their code, to give whom to get them, shared
- * for a day unless stopped; closing the dialog does not stop the share.
+ * Books shared peer to peer: how (with their annotations? for how long?),
+ * then their code, to give whom to get them. Closing the dialog does not
+ * stop the share: it is in the list of the shares until it ends.
  */
 export default function ShareDialog({
   books,
@@ -17,26 +40,48 @@ export default function ShareDialog({
   onClose: () => void;
 }) {
   const t = useT();
+  // the annotations files of the books, those there
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [withNotes, setWithNotes] = useState(false);
+  const [expiry, setExpiry] = useState(DEFAULT_EXPIRY);
+  const [working, setWorking] = useState(false);
   const [share, setShare] = useState<ShareInfo | undefined>();
   const [error, setError] = useState("");
-  const [copied, setCopied] = useState(false);
   const [stopped, setStopped] = useState(false);
-  const started = useRef(false);
 
   useEffect(() => {
-    // once, not again in StrictMode
-    if (started.current) return;
-    started.current = true;
-    shareBooks(books)
-      .then(setShare)
-      .catch((e: unknown) => setError(String(e)));
+    let live = true;
+    void Promise.all(
+      books.map(async (b) => {
+        const path = annotationsPathOf(b.path);
+        const there = await invoke<boolean>("file_exist", {
+          filePath: path,
+        }).catch(() => false);
+        return there ? ([b.path, path] as const) : undefined;
+      }),
+    ).then((found) => {
+      if (live)
+        setNotes(Object.fromEntries(found.filter((f) => f !== undefined)));
+    });
+    return () => {
+      live = false;
+    };
   }, [books]);
 
-  const copy = async () => {
-    if (!share) return;
-    await navigator.clipboard.writeText(share.ticket);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const start = async () => {
+    setWorking(true);
+    setError("");
+    try {
+      const items = books.map((b) => ({
+        ...b,
+        annotations: withNotes ? notes[b.path] : undefined,
+      }));
+      setShare(await shareBooks(items, { expiresIn: expiry }));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setWorking(false);
+    }
   };
 
   const stop = async () => {
@@ -45,9 +90,8 @@ export default function ShareDialog({
     setStopped(true);
   };
 
-  const until = share?.expiresAt
-    ? new Date(share.expiresAt * 1000).toLocaleString()
-    : undefined;
+  const noted = Object.keys(notes).length;
+  const until = share ? untilOf(share) : undefined;
 
   return (
     <BaseModal
@@ -61,13 +105,75 @@ export default function ShareDialog({
           <p role="alert" className="text-error">
             {t("The books cannot be shared: {error}", { error })}
           </p>
-        ) : !share ? (
-          <div className="flex items-center gap-2">
-            <Spinner />
-            <span>{t("Getting the books ready…")}</span>
-          </div>
+        ) : null}
+        {!share ? (
+          <>
+            <ul className="list-disc ps-5 text-base-content/70">
+              {books.map((b) => (
+                <li key={b.path}>{b.title || b.path.split(/[\\/]/).pop()}</li>
+              ))}
+            </ul>
+            {noted ? (
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  className="checkbox checkbox-sm"
+                  checked={withNotes}
+                  onChange={(e) => setWithNotes(e.target.checked)}
+                />
+                {tn(
+                  "Include the annotations ({count} book has some)",
+                  "Include the annotations ({count} books have some)",
+                  noted,
+                )}
+              </label>
+            ) : null}
+            <label className="flex items-center gap-2">
+              <span>{t("Shared for")}</span>
+              <select
+                className="select select-sm"
+                value={expiry}
+                onChange={(e) => setExpiry(Number(e.target.value))}
+              >
+                {EXPIRIES.map((secs) => (
+                  <option key={secs} value={secs}>
+                    {t(EXPIRY_LABELS[secs])}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p className="text-xs text-base-content/60">
+              {t(
+                "Anyone with the code can get the books while it is valid, and sees the IP addresses of this device. Share only books you have the right to share. mdSilo must stay open on this device.",
+              )}
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              {working ? (
+                <span className="flex items-center gap-2 me-auto">
+                  <Spinner /> {t("Getting the books ready…")}
+                </span>
+              ) : null}
+              <button className="btn btn-sm btn-ghost" onClick={onClose}>
+                {t("Cancel")}
+              </button>
+              <button
+                className="btn btn-sm btn-primary"
+                disabled={working}
+                onClick={() => void start()}
+              >
+                {t("Share")}
+              </button>
+            </div>
+          </>
         ) : stopped ? (
-          <p>{t("Sharing stopped: the code gets nothing any more.")}</p>
+          <>
+            <p>{t("Sharing stopped: the code gets nothing any more.")}</p>
+            <div className="flex justify-end">
+              <button className="btn btn-sm btn-ghost" onClick={onClose}>
+                {t("Close")}
+              </button>
+            </div>
+          </>
         ) : (
           <>
             <p>
@@ -75,52 +181,30 @@ export default function ShareDialog({
                 "Give this code to whom you share with. In mdSilo, they paste it in Receive books in the library.",
               )}
             </p>
-            <textarea
-              className="w-full h-24 font-mono text-xs break-all textarea textarea-sm"
-              readOnly
-              value={share.ticket}
-              aria-label={t("Share code")}
-              onFocus={(e) => e.currentTarget.select()}
-            />
-            <ul className="list-disc ps-5 text-base-content/70">
-              {share.titles.map((title, i) => (
-                <li key={i}>{title}</li>
-              ))}
-            </ul>
+            <ShareCode ticket={share.ticket} />
             <p className="text-xs text-base-content/60">
               {until
                 ? t(
-                    "Shared until {time}, while mdSilo is open on this device. Anyone with the code can get the books: share only books you have the right to share.",
+                    "Shared until {time}. You can stop it in Shared books in the library.",
                     { time: until },
                   )
                 : t(
-                    "Shared until stopped, while mdSilo is open on this device. Anyone with the code can get the books: share only books you have the right to share.",
+                    "Shared until stopped. You can stop it in Shared books in the library.",
                   )}
             </p>
-          </>
-        )}
-        <div className="flex justify-end gap-2">
-          {share && !stopped ? (
-            <>
+            <div className="flex justify-end gap-2">
               <button
                 className="btn btn-sm btn-ghost text-error"
                 onClick={() => void stop()}
               >
                 {t("Stop sharing")}
               </button>
-              <button
-                className="btn btn-sm btn-primary"
-                onClick={() => void copy()}
-              >
-                {copied ? <TbCheck size={16} /> : <TbCopy size={16} />}
-                {copied ? t("Copied") : t("Copy the code")}
+              <button className="btn btn-sm btn-ghost" onClick={onClose}>
+                {t("Close")}
               </button>
-            </>
-          ) : null}
-          <button className="btn btn-sm btn-ghost" onClick={onClose}>
-            {t("Close")}
-          </button>
-        </div>
+            </div>
+          </>
+        )}
       </div>
     </BaseModal>
   );

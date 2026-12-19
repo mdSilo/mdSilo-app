@@ -11,6 +11,7 @@
 //! All in `<data dir>/p2p/`: `secret.key`, `blobs/`, `shares.json`,
 //! `inbox/<id>/` (the books received, until imported into the workspace).
 
+pub mod drm;
 pub mod identity;
 pub mod manifest;
 pub mod node;
@@ -215,6 +216,9 @@ pub struct ShareItem {
   pub title: Option<String>,
   #[serde(default)]
   pub authors: Vec<String>,
+  /// its annotations file, to share with it
+  #[serde(default)]
+  pub annotations: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -264,6 +268,9 @@ fn manifest_of(
     if meta.len() > manifest::MAX_BOOK_BYTES {
       return Err(format!("Too big to share: {}", item.path));
     }
+    if drm::is_protected(&path) {
+      return Err(format!("{base} is protected by DRM: it cannot be shared"));
+    }
     let name = unique_name(&files, &name);
     let format = name
       .rsplit_once('.')
@@ -278,7 +285,28 @@ fn manifest_of(
       book_hash: crate::books::partial_md5_file(&path).ok(),
       for_name: None,
     });
-    files.push((name, path));
+    files.push((name.clone(), path));
+    // its annotations, if any
+    if let Some(notes) = item.annotations.as_deref().map(PathBuf::from) {
+      let size = std::fs::metadata(&notes)
+        .ok()
+        .filter(|m| m.is_file() && m.len() <= manifest::MAX_ANNOTATIONS_BYTES)
+        .map(|m| m.len());
+      if let Some(size) = size {
+        let notes_name = format!("{name}.md");
+        entries.push(Item {
+          kind: ItemKind::Annotations,
+          name: notes_name.clone(),
+          size,
+          title: None,
+          authors: vec![],
+          format: None,
+          book_hash: None,
+          for_name: Some(name),
+        });
+        files.push((notes_name, notes));
+      }
+    }
   }
   let manifest = Manifest {
     version: manifest::MANIFEST_VERSION,
@@ -320,6 +348,7 @@ pub async fn share_create(
   let titles = manifest
     .items
     .iter()
+    .filter(|i| i.kind == ItemKind::Book)
     .map(|i| i.title.clone().unwrap_or_else(|| i.name.clone()))
     .collect();
   let mut inner = p2p.0.lock().await;
@@ -421,15 +450,19 @@ struct Progress {
   id: String,
   done: u64,
   total: u64,
+  path: PathKind,
 }
 
 /// Get the books previewed into the inbox, telling the progress by
 /// `p2p://progress`; the files there, to import, then `receive_clear`.
+/// Through a relay, unless `relay_ok`, it stops with the error `p2p:relay`,
+/// the preview kept to try again.
 #[tauri::command]
 pub async fn receive_start(
   app: AppHandle,
   p2p: State<'_, P2p>,
   id: String,
+  relay_ok: Option<bool>,
 ) -> Result<Vec<Received>> {
   if !is_id(&id) {
     return Err("No such share".into());
@@ -445,15 +478,17 @@ pub async fn receive_start(
   let task = tauri::async_runtime::spawn(async move {
     let mut last = std::time::Instant::now();
     node
-      .receive(&pending, &inbox, |done| {
+      .receive(&pending, &inbox, relay_ok.unwrap_or(false), |done, path| {
         if last.elapsed() >= Duration::from_millis(200) {
           last = std::time::Instant::now();
+          let id = task_id.clone();
           let _ = app.emit(
             PROGRESS_EVENT,
             Progress {
-              id: task_id.clone(),
+              id,
               done,
               total,
+              path,
             },
           );
         }
@@ -469,11 +504,26 @@ pub async fn receive_start(
   let res = task.await;
   let mut inner = p2p.0.lock().await;
   inner.receiving.remove(&id);
-  inner.pending.remove(&id);
-  match res {
-    Ok(res) => res,
-    Err(_) => Err("Canceled".into()),
+  let res = res.unwrap_or_else(|_| Err("Canceled".into()));
+  if !matches!(&res, Err(e) if e == node::RELAY_STOP) {
+    inner.pending.remove(&id);
   }
+  res
+}
+
+/// A QR code of the text, e.g. a share code: SVG.
+#[tauri::command]
+pub fn p2p_qr(text: String) -> Result<String> {
+  let code =
+    qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::L)
+      .map_err(|e| e.to_string())?;
+  Ok(
+    code
+      .render::<qrcode::render::svg::Color>()
+      .min_dimensions(240, 240)
+      .quiet_zone(true)
+      .build(),
+  )
 }
 
 /// Stop getting a share, or forget its preview.
@@ -536,6 +586,14 @@ mod tests {
   }
 
   #[test]
+  fn makes_qr_codes_on_white() {
+    let svg = p2p_qr("mdsilo:blobabc".into()).unwrap();
+    assert!(svg.contains("<svg"));
+    // light by itself, on any theme: scanned
+    assert!(svg.contains("fill=\"#fff\""));
+  }
+
+  #[test]
   fn tells_ids() {
     assert!(is_id(&new_id()));
     assert_ne!(new_id(), new_id());
@@ -556,6 +614,7 @@ mod tests {
       path: p.to_string_lossy().into(),
       title: Some("T".into()),
       authors: vec![],
+      annotations: None,
     };
     let (m, files) =
       manifest_of(&[item(&a), item(&b)], Some(" Bo ".into())).unwrap();
@@ -572,6 +631,21 @@ mod tests {
     assert!(manifest_of(&[item(&txt)], None).is_err());
     assert!(manifest_of(&[item(&dir.join("missing.epub"))], None).is_err());
     assert!(manifest_of(&[], None).is_err());
+    // with its annotations, if there
+    let notes = dir.join("a.epub.md");
+    std::fs::write(&notes, b"# notes").unwrap();
+    let with = |p: &Path, n: &Path| ShareItem {
+      annotations: Some(n.to_string_lossy().into()),
+      ..item(p)
+    };
+    let (m, files) = manifest_of(&[with(&a, &notes)], None).unwrap();
+    assert_eq!(m.items.len(), 2);
+    assert_eq!(m.items[1].kind, ItemKind::Annotations);
+    assert_eq!(m.items[1].name, "a.epub.md");
+    assert_eq!(m.items[1].for_name.as_deref(), Some("a.epub"));
+    assert_eq!(files[1].1, notes);
+    let (m, _) = manifest_of(&[with(&a, &dir.join("none.md"))], None).unwrap();
+    assert_eq!(m.items.len(), 1);
     std::fs::remove_dir_all(&dir).unwrap();
   }
 }

@@ -1,6 +1,6 @@
 # Sharing books peer to peer: integrating iroh
 
-> Status: M1 is implemented on the `p2p` branch, pending review (see "M1 implementation notes" under §14); the questions of §13 are decided. Last updated: 2026-12-18.
+> Status: M1 and M2 are implemented on the `p2p` branch, pending review (see the implementation notes under §14); the questions of §13 are decided. Last updated: 2026-12-18.
 > All iroh / iroh-blobs / iroh-docs API names here reflect our understanding at the time of writing. Check each one against the version in use before implementing (versions in §13).
 > A Chinese version is kept locally in `docs/p2p-sharing.zh-CN.md` (not committed). This English version is the reference: progress is recorded here first, and the two are kept in sync.
 
@@ -62,7 +62,7 @@ Rust src-tauri/src/p2p/
 iroh (Endpoint, relays, hole punching, address lookup) + iroh-blobs (BLAKE3, collections, transfer)
 ```
 
-As implemented in M1: sharing and receiving live in `node.rs`, the manifest in `manifest.rs`, and the share list in `shares.rs`. `config.rs` and `path.rs` will be split out when M2 and M3 need them.
+As implemented: sharing and receiving live in `node.rs` (with the path watching), the manifest in `manifest.rs`, the share list in `shares.rs`, the DRM check in `drm.rs`. `config.rs` will be split out when M3 needs it.
 
 **Dependencies**: `iroh`, `iroh-blobs`; for circles (§16), also `iroh-docs` and the `iroh-gossip` it depends on. Address lookup defaults to n0's DNS (pkarr); LAN mDNS lookup and Mainline DHT lookup are enabled through iroh features or separate crates. `iroh-relay` is added later if an embedded relay is needed (see M4).
 
@@ -242,15 +242,29 @@ All commands run on tokio and never block the UI. Errors become messages users u
 - Frontend: `src/share/` (`api.ts`, `ShareDialog.tsx`, `ReceiveDialog.tsx`); "Share" in the library's multi-select toolbar and "Receive books" in the library toolbar, desktop only.
 - Tests: 15 Rust unit and integration tests (including two nodes in one process transferring a book over loopback, refused before sharing and after stopping); plus an ignored `over_the_internet` test through n0's address lookup and relays, run by hand and passing. Frontend: `src/share/api.test.ts`.
 - Size: the release executable grew from 47.4 MB to 55.0 MB (+7.2 MiB, about +16%, Linux x86_64, opt-level "s" + LTO + strip). The compressed installer increase is not measured yet.
-- Left for M2: annotations, QR codes, a share list UI (a share cannot be stopped after its dialog is closed, only left to expire), the relay size limit, the DRM check.
+- Left for M2: annotations, QR codes, a share list UI (a share cannot be stopped after its dialog is closed, only left to expire), the relay size limit, the DRM check. All done in M2, see below.
 - Found: a share code holds the sender's public and LAN IPs (needed for direct connections), so whoever has the code sees them. To be stated in the first-share notice in M2.
+
+### M2 implementation notes (2026-12-18, `p2p` branch)
+
+- Annotations: the share dialog offers "Include the annotations" when a book has a `Foo.epub.md`, unticked. They travel as `annotations` items of the manifest, named after their book. The receiver drops annotations of no book of the share, then puts them beside their book: as its annotations file if it has none, else `<book>.from-<sender>.md` (sender name made safe), never over the reader's.
+- Expiry: 1 hour / 1 day (default) / 7 days / until stopped, chosen in the share dialog.
+- Share list: *Shared books* in the library toolbar lists the shares with their expiry, shows a code again (text and QR), and stops a share.
+- QR codes: SVG made in Rust by the `qrcode` crate (`p2p_qr`), shown as an image.
+- Relay policy (§7): the preview waits up to 5 seconds for a direct path. Over a relay, a share over 20 MB (`RELAY_LIMIT`, fixed until the M3 settings) is received only after "Receive anyway". A transfer started without that consent stops with `p2p:relay` if the path stays on a relay for two checks a second apart; the preview is kept, and the dialog asks before going on. Progress events carry the current path.
+- DRM (§11): an EPUB with `META-INF/rights.xml` or `license.lcpl`, or with an `encryption.xml` encrypting more than fonts, and an encrypted MOBI/AZW/AZW3, are refused for sharing. PDF is not checked: a permissions-only password is common and harmless.
+- The first-share notice (§10) is shown in the share dialog every time, above *Share*, and now also says that the code shows the sender's IPs.
+- "In your library": the preview marks books whose partial MD5 is in the library.
+- Manual: "Sharing books with another device" in `docs/manual/5 Reader.md` and `docs/manual-zh/5 阅读器.md`. Manual test checklist: `docs/p2p-testing.md`.
+- Tests: Rust 19 (new: the QR code SVG on white, a book with its annotations, annotations of no book left out, DRM detection, annotations in the manifest); frontend: `src/share/receive.test.ts` and `src/share/ReceiveDialog.test.tsx` (relay consent before and during a transfer, annotations placement, invalid codes).
+- Not done: the `tts/edge.rs` deprecation warning from the rustls bump of M1 stays; rustls 0.23.49 offers no drop-in replacement for `ring::default_provider`, and changing the TTS TLS provider is out of scope here.
 
 ## 15. Tests
 
 - **Unit tests** (Rust, in `src-tauri/src/p2p/`): manifest parsing and version compatibility, file name cleaning (`../../x`, absolute paths, Windows reserved names), share expiry and download counting, DRM detection.
 - **Integration tests**: two Endpoints in one process, relays off, local addresses only; share a test EPUB → receive → compare bytes; requests after stopping must fail. iroh has test utilities and a local relay; use them as the version allows.
 - **Frontend tests** (vitest): dialog states (preview → confirm → progress → done or failed), entry points hidden on the web.
-- **Manual checklist** (in a separate `docs/p2p-testing.md`): two machines on one LAN; across networks (home broadband ↔ phone hotspot); the relay limit prompt; stopping or losing the network mid-transfer; expired codes; a book already in the library.
+- **Manual checklist** (in `docs/p2p-testing.md`): two machines on one LAN; across networks (home broadband ↔ phone hotspot); the relay limit prompt; stopping or losing the network mid-transfer; expired codes; a book already in the library.
 
 ## 16. Circles: search and download in invite-only groups
 

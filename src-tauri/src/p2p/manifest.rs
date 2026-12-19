@@ -12,6 +12,8 @@ const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 /// as `MAX_BOOK_BYTES` of src/feed/opds.ts
 pub const MAX_BOOK_BYTES: u64 = 512 << 20;
 pub const MAX_ITEMS: usize = 64;
+/// the annotations of a book, Markdown
+pub const MAX_ANNOTATIONS_BYTES: u64 = 16 << 20;
 const MAX_NAME_BYTES: usize = 200;
 
 /// The extensions of the book files, as `BOOK_EXTS` of src/reader/document.ts
@@ -151,6 +153,15 @@ pub fn safe_file_name(name: &str) -> Option<String> {
   Some(format!("{stem}{ext}"))
 }
 
+/// The annotations file of a book, `<book>.md`, as `annotationsPathOf`
+/// of src/reader/annotations/annotations.ts
+pub fn is_annotations_name(name: &str) -> bool {
+  name.len() > 3
+    && name.is_char_boundary(name.len() - 3)
+    && name[name.len() - 3..].eq_ignore_ascii_case(".md")
+    && is_book_name(&name[..name.len() - 3])
+}
+
 /// A book file, by its extension
 pub fn is_book_name(name: &str) -> bool {
   name.rsplit_once('.').is_some_and(|(stem, ext)| {
@@ -259,5 +270,10 @@ mod tests {
     assert!(!is_book_name("a.exe"));
     assert!(!is_book_name(".epub"));
     assert!(!is_book_name("epub"));
+    assert!(is_annotations_name("a.epub.md"));
+    assert!(is_annotations_name("a.PDF.MD"));
+    assert!(!is_annotations_name("a.md"));
+    assert!(!is_annotations_name("a.epub"));
+    assert!(!is_annotations_name(".md"));
   }
 }

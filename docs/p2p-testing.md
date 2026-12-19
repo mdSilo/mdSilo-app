@@ -1,0 +1,37 @@
+# P2P sharing: manual tests
+
+What the automated tests cannot cover: real networks, two machines, the UI. See the design in `docs/p2p-sharing.md`. Run on desktop builds of the same version; note the OS, the networks and the result of each.
+
+## Setup
+
+- Two machines, A (sends) and B (receives), each with a workspace holding a few books: an EPUB with annotations (`Foo.epub.md`), a big PDF (over 20 MB), a book that both already have.
+- A DRM-protected EPUB or AZW3, if at hand.
+
+## Sharing
+
+1. On A, select one book, *Share*: the dialog lists it, offers no annotations checkbox if it has none, defaults to 1 day. *Share*: a code and a QR code appear; *Copy the code* copies it.
+2. Select the EPUB with annotations: the checkbox appears, unticked. Share with it ticked.
+3. Select the DRM-protected book: sharing fails with "protected by DRM".
+4. *Shared books* lists both shares with their expiry; *Show the code* shows the same code; *Stop sharing* removes one.
+5. Share for 1 hour, close mdSilo, open it again: the share is still in *Shared books*, and B can still receive it.
+
+## Receiving
+
+6. On the same LAN: on B, *Receive books*, paste the code: the books, the sender's name and short id, "In the local network". *Receive*: progress, then "added to the library"; the books open.
+7. The book B already has: marked "In your library"; receiving it adds no copy.
+8. The EPUB with annotations: when B has no notes for it, they become `Foo.epub.md` and show in the reader; when B has some, they arrive as `Foo.epub.from-<name>.md` and B's own are unchanged.
+9. A code pasted with words around it, or broken over two lines: still read. Random text: "This is not a share code of mdSilo."
+10. A code of a stopped share: the preview fails ("stopped or expired").
+11. Close the dialog during a transfer: it stops; nothing is left in the library; *Receive books* again works.
+
+## Across networks and relays
+
+12. A on home broadband, B on a phone hotspot: the preview says "Directly" or "Through a relay server".
+13. Through a relay, the big PDF: the warning shows the size and *Receive anyway*; small books are received without asking.
+14. Start a big transfer directly, then make the direct path fail (e.g. switch B's network): the transfer stops and asks before going on through the relay.
+15. A offline (mdSilo closed or no network): the preview fails with "The sender cannot be reached".
+
+## Lifecycle
+
+16. With no share and nothing received for a minute, the node stops (no UDP sockets of mdSilo left, e.g. `ss -ulpn`).
+17. After the expiry of a share, its code gets nothing, and it is gone from *Shared books*.

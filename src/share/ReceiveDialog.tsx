@@ -1,8 +1,13 @@
 import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { BaseModal } from "@/ui/BaseModal";
 import { Spinner } from "@/ui/ui";
 import { tk, tn, useT } from "@/i18n";
-import { importBookFile } from "@/reader/library/library";
+import {
+  bookIdOf,
+  importBookFile,
+  readLibrary,
+} from "@/reader/library/library";
 import {
   cancelReceive,
   clearReceived,
@@ -10,18 +15,27 @@ import {
   onProgress,
   previewShare,
   receiveShare,
+  RELAY_STOP,
   shortId,
   ticketIn,
   type PathKind,
   type Preview,
 } from "./api";
+import {
+  annotationsTargetOf,
+  asksRelay,
+  relayOkOf,
+  splitReceived,
+  totalOf,
+} from "./receive";
 
 type Step =
   | { step: "code" }
   | { step: "asking" }
-  | { step: "preview"; preview: Preview }
-  | { step: "receiving"; preview: Preview; done: number }
-  | { step: "done"; added: number; failed: string[] };
+  /** `relay`: asked before getting it through a relay */
+  | { step: "preview"; preview: Preview; relay: boolean }
+  | { step: "receiving"; preview: Preview; done: number; path: PathKind }
+  | { step: "done"; added: number; notes: number; failed: string[] };
 
 const PATH_LABELS: Record<PathKind, string> = {
   lan: tk("In the local network"),
@@ -30,9 +44,13 @@ const PATH_LABELS: Record<PathKind, string> = {
   unknown: tk("Connected"),
 };
 
+const exists = (filePath: string) =>
+  invoke<boolean>("file_exist", { filePath }).catch(() => false);
+
 /**
  * Books shared by another device got with their code: what they are asked
- * first, then got if wanted, then imported into the library.
+ * first, then got if wanted, then imported into the library, their
+ * annotations beside them.
  */
 export default function ReceiveDialog({
   ws,
@@ -48,13 +66,17 @@ export default function ReceiveDialog({
   const [code, setCode] = useState("");
   const [state, setState] = useState<Step>({ step: "code" });
   const [error, setError] = useState("");
+  // the books of the share already in the library, by name
+  const [inLibrary, setInLibrary] = useState<Set<string>>(() => new Set());
   // the share previewed or being received, cancelled if the dialog closes
   const current = useRef<string | undefined>(undefined);
 
   useEffect(() => {
-    const unlisten = onProgress(({ id, done }) =>
+    const unlisten = onProgress(({ id, done, path }) =>
       setState((s) =>
-        s.step === "receiving" && s.preview.id === id ? { ...s, done } : s,
+        s.step === "receiving" && s.preview.id === id
+          ? { ...s, done, path }
+          : s,
       ),
     );
     return () => {
@@ -74,37 +96,73 @@ export default function ReceiveDialog({
     try {
       const preview = await previewShare(ticket);
       current.current = preview.id;
-      setState({ step: "preview", preview });
+      const lib = await readLibrary(ws).catch(() => undefined);
+      setInLibrary(
+        new Set(
+          preview.manifest.items
+            .filter((i) => lib && i.bookHash && bookIdOf(lib, i.bookHash))
+            .map((i) => i.name),
+        ),
+      );
+      setState({
+        step: "preview",
+        preview,
+        relay: asksRelay(preview.path, totalOf(preview)),
+      });
     } catch (e) {
       setError(String(e));
       setState({ step: "code" });
     }
   };
 
-  const receive = async (preview: Preview) => {
-    setState({ step: "receiving", preview, done: 0 });
+  const receive = async (preview: Preview, relayOk: boolean) => {
+    setError("");
+    setState({ step: "receiving", preview, done: 0, path: preview.path });
     try {
-      const received = await receiveShare(preview.id);
+      const received = await receiveShare(preview.id, relayOk);
+      const { books, annotations } = splitReceived(received);
       const added: string[] = [];
       const failed: string[] = [];
-      for (const file of received) {
+      // the books in the workspace, by the name received
+      const placed = new Map<string, string>();
+      for (const file of books) {
         const path = await importBookFile(ws, file.path);
-        if (path) added.push(path);
+        if (path) {
+          added.push(path);
+          placed.set(file.name, path);
+        } else failed.push(file.name);
+      }
+      const from = preview.manifest.from.name || shortId(preview.peer);
+      let notes = 0;
+      for (const file of annotations) {
+        const book = file.forName ? placed.get(file.forName) : undefined;
+        const target = book
+          ? await annotationsTargetOf(book, from, exists)
+          : undefined;
+        const copied =
+          target &&
+          (await invoke<boolean>("copy_file", {
+            srcPath: file.path,
+            toPath: target,
+          }).catch(() => false));
+        if (copied) notes += 1;
         else failed.push(file.name);
       }
       current.current = undefined;
       await clearReceived(preview.id);
       onAdded(added);
-      setState({ step: "done", added: added.length, failed });
+      setState({ step: "done", added: added.length, notes, failed });
     } catch (e) {
+      if (String(e) === RELAY_STOP) {
+        // fell back to a relay: asked, the share still there
+        setState({ step: "preview", preview, relay: true });
+        return;
+      }
       current.current = undefined;
       setError(String(e));
       setState({ step: "code" });
     }
   };
-
-  const total = (preview: Preview) =>
-    preview.manifest.items.reduce((sum, i) => sum + i.size, 0);
 
   return (
     <BaseModal
@@ -171,7 +229,11 @@ export default function ReceiveDialog({
                   })
                 : t("From {id}", { id: shortId(state.preview.peer) })}
               {" · "}
-              {t(PATH_LABELS[state.preview.path])}
+              {t(
+                PATH_LABELS[
+                  state.step === "receiving" ? state.path : state.preview.path
+                ],
+              )}
             </p>
             <ul className="flex flex-col gap-1">
               {state.preview.manifest.items
@@ -188,6 +250,11 @@ export default function ReceiveDialog({
                           {item.authors.join(", ")}
                         </span>
                       ) : null}
+                      {inLibrary.has(item.name) ? (
+                        <span className="ms-2 badge badge-sm badge-ghost">
+                          {t("In your library")}
+                        </span>
+                      ) : null}
                     </span>
                     <span className="text-base-content/60">
                       {item.format?.toUpperCase()} {formatSize(item.size)}
@@ -195,15 +262,33 @@ export default function ReceiveDialog({
                   </li>
                 ))}
             </ul>
+            {state.preview.manifest.items.some(
+              (i) => i.kind === "annotations",
+            ) ? (
+              <p className="text-base-content/70">
+                {t(
+                  "With annotations: put beside their book, never over yours.",
+                )}
+              </p>
+            ) : null}
+            {state.step === "preview" && state.relay ? (
+              <p role="status" className="p-2 rounded-md bg-warning/15">
+                {t(
+                  "The sender cannot be reached directly: the {size} would go through a relay server. Try it on the same local network, or receive anyway.",
+                  { size: formatSize(totalOf(state.preview)) },
+                )}
+              </p>
+            ) : null}
             {state.step === "receiving" ? (
               <div className="flex flex-col gap-1">
                 <progress
                   className="w-full progress progress-primary"
                   value={state.done}
-                  max={Math.max(total(state.preview), 1)}
+                  max={Math.max(totalOf(state.preview), 1)}
                 />
                 <span className="text-xs text-base-content/60">
-                  {formatSize(state.done)} / {formatSize(total(state.preview))}
+                  {formatSize(state.done)} /{" "}
+                  {formatSize(totalOf(state.preview))}
                 </span>
               </div>
             ) : null}
@@ -214,9 +299,17 @@ export default function ReceiveDialog({
               <button
                 className="btn btn-sm btn-primary"
                 disabled={state.step === "receiving"}
-                onClick={() => void receive(state.preview)}
+                onClick={() =>
+                  state.step === "preview" &&
+                  void receive(
+                    state.preview,
+                    state.relay || relayOkOf(totalOf(state.preview)),
+                  )
+                }
               >
-                {t("Receive")}
+                {state.step === "preview" && state.relay
+                  ? t("Receive anyway")
+                  : t("Receive")}
               </button>
             </div>
           </>
@@ -230,6 +323,13 @@ export default function ReceiveDialog({
                     state.added,
                   )
                 : t("No book added.")}
+              {state.notes
+                ? ` ${tn(
+                    "Annotations of {count} book received.",
+                    "Annotations of {count} books received.",
+                    state.notes,
+                  )}`
+                : ""}
             </p>
             {state.failed.length ? (
               <p className="text-warning">

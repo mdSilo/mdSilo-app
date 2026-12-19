@@ -49,6 +49,7 @@ import { tk, tn, useT } from "@/i18n";
 import { canShare } from "@/share/api";
 import ShareDialog from "@/share/ShareDialog";
 import ReceiveDialog from "@/share/ReceiveDialog";
+import SharesDialog from "@/share/SharesDialog";
 import { BOOK_EXTS, CONVERTIBLE_EXTS } from "../document";
 import {
   breadcrumbs,
@@ -140,6 +141,7 @@ export default function Library() {
   // books shared peer to peer, or the dialog to receive some
   const [sharing, setSharing] = useState<ShelfBook[] | undefined>();
   const [receiving, setReceiving] = useState(false);
+  const [sharesOpen, setSharesOpen] = useState(false);
   const pageRef = useRef<HTMLDivElement>(null);
   // the page, scrolled: the shelf drawn in part in it, if long
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
@@ -551,6 +553,15 @@ export default function Library() {
                 <TbDownload size={18} />
               </button>
             ) : null}
+            {canShare ? (
+              <button
+                className="btn btn-sm btn-ghost"
+                onClick={() => setSharesOpen(true)}
+                title={t("Shared books")}
+              >
+                <TbShare size={18} />
+              </button>
+            ) : null}
             <button
               className="btn btn-sm btn-ghost"
               onClick={() => setFolderDialog(true)}
@@ -777,6 +788,9 @@ export default function Library() {
           }))}
           onClose={() => setSharing(undefined)}
         />
+      ) : null}
+      {sharesOpen ? (
+        <SharesDialog onClose={() => setSharesOpen(false)} />
       ) : null}
       {receiving && initDir ? (
         <ReceiveDialog

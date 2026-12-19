@@ -177,6 +177,7 @@ pub fn run() {
       p2p::receive_start,
       p2p::receive_cancel,
       p2p::receive_clear,
+      p2p::p2p_qr,
     ])
     // the main window gone, the app quits, other windows too
     .on_window_event(|window, event| {

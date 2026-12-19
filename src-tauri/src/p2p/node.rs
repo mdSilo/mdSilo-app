@@ -39,7 +39,9 @@ const GC_INTERVAL: Duration = Duration::from_secs(60);
 /// waited for the home relay before telling our address
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(8);
 /// waited for a direct path before telling how a peer is reached
-const DIRECT_WAIT: Duration = Duration::from_secs(3);
+const DIRECT_WAIT: Duration = Duration::from_secs(5);
+/// the error of a transfer stopped as it went through a relay
+pub const RELAY_STOP: &str = "p2p:relay";
 const SHARE_TAG: &str = "share/";
 
 /// How the peer is reached
@@ -82,9 +84,12 @@ pub struct Pending {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Received {
+  pub kind: manifest::ItemKind,
   pub name: String,
   pub path: PathBuf,
   pub size: u64,
+  /// of annotations: the name of their book, as received
+  pub for_name: Option<String>,
 }
 
 pub struct Node {
@@ -305,72 +310,118 @@ impl Node {
     })
   }
 
-  /// Get the books of a share into `inbox`, telling the bytes got so far.
+  /// Get the books of a share, and their annotations, into `inbox`, telling
+  /// the bytes got so far and how. Through a relay, if not `relay_ok`, the
+  /// transfer stops with `RELAY_STOP` (the share can be got again).
   pub async fn receive(
     &self,
     pending: &Pending,
     inbox: &Path,
-    mut progress: impl FnMut(u64),
+    relay_ok: bool,
+    mut progress: impl FnMut(u64, PathKind),
   ) -> Result<Vec<Received>> {
-    let books: Vec<&(String, Hash)> = pending
+    use manifest::ItemKind;
+    let wanted: Vec<(&manifest::Item, Hash)> = pending
       .files
       .iter()
-      .filter(|(name, _)| {
-        pending
-          .manifest
-          .items
-          .iter()
-          .any(|i| &i.name == name && i.kind == manifest::ItemKind::Book)
-          && manifest::is_book_name(name)
+      .filter_map(|(name, hash)| {
+        let item = pending.manifest.items.iter().find(|i| &i.name == name)?;
+        let ok = match item.kind {
+          ItemKind::Book => manifest::is_book_name(name),
+          ItemKind::Annotations => manifest::is_annotations_name(name),
+          ItemKind::Unknown => false,
+        };
+        ok.then_some((item, *hash))
       })
       .collect();
-    if books.is_empty() {
+    if !wanted.iter().any(|(i, _)| i.kind == ItemKind::Book) {
       return Err("The share holds no book".into());
     }
     let most = manifest::MAX_BOOK_BYTES * pending.files.len() as u64;
-    let mut stream = self
-      .store
-      .remote()
-      .fetch(pending.conn.clone(), HashAndFormat::hash_seq(pending.root))
-      .stream();
-    while let Some(item) = stream.next().await {
-      match item {
-        GetProgressItem::Progress(done) => {
-          if done > most {
-            return Err("The share is bigger than books can be".into());
+    let mut stream = Box::pin(
+      self
+        .store
+        .remote()
+        .fetch(pending.conn.clone(), HashAndFormat::hash_seq(pending.root))
+        .stream(),
+    );
+    let mut ticker = tokio::time::interval(Duration::from_secs(1));
+    // two checks in a row, not a path changing
+    let mut relayed = 0;
+    loop {
+      tokio::select! {
+        item = stream.next() => match item {
+          Some(GetProgressItem::Progress(done)) => {
+            if done > most {
+              return Err("The share is bigger than books can be".into());
+            }
+            progress(done, path_kind(&pending.conn));
           }
-          progress(done);
-        }
-        GetProgressItem::Done(_) => break,
-        GetProgressItem::Error(e) => {
-          return Err(format!("The transfer failed: {e}"));
+          Some(GetProgressItem::Done(_)) | None => break,
+          Some(GetProgressItem::Error(e)) => {
+            return Err(format!("The transfer failed: {e}"));
+          }
+        },
+        _ = ticker.tick(), if !relay_ok => {
+          relayed = if path_kind(&pending.conn) == PathKind::Relay { relayed + 1 } else { 0 };
+          if relayed >= 2 {
+            return Err(RELAY_STOP.into());
+          }
         }
       }
     }
     std::fs::create_dir_all(inbox).map_err(err)?;
-    let mut received = Vec::new();
-    for (name, hash) in books {
-      let size = match self.store.blobs().status(*hash).await.map_err(err)? {
+    let mut received: Vec<Received> = Vec::new();
+    // the books first, the names of their annotations after theirs
+    let (books, notes): (Vec<_>, Vec<_>) = wanted
+      .into_iter()
+      .partition(|(i, _)| i.kind == ItemKind::Book);
+    let mut book_names = std::collections::HashMap::new();
+    for (item, hash) in books.into_iter().chain(notes) {
+      let name = &item.name;
+      let size = match self.store.blobs().status(hash).await.map_err(err)? {
         BlobStatus::Complete { size } => size,
         _ => return Err(format!("{name} was not received whole")),
       };
-      if size > manifest::MAX_BOOK_BYTES {
-        return Err(format!("{name} is too big for a book"));
+      let most = match item.kind {
+        ItemKind::Book => manifest::MAX_BOOK_BYTES,
+        _ => manifest::MAX_ANNOTATIONS_BYTES,
+      };
+      if size > most {
+        return Err(format!("{name} is too big"));
       }
+      let for_name = match item.kind {
+        ItemKind::Annotations => {
+          let book = item.for_name.as_ref().and_then(|b| book_names.get(b));
+          // annotations of no book of the share: left out
+          let Some(book) = book else { continue };
+          Some(String::clone(book))
+        }
+        _ => None,
+      };
       let safe =
-        manifest::safe_file_name(name).ok_or("A book of the share has no name")?;
+        manifest::safe_file_name(name).ok_or("A file of the share has no name")?;
       let target = unique_path(inbox, &safe);
       self
         .store
         .blobs()
-        .export(*hash, &target)
+        .export(hash, &target)
         .finish()
         .await
         .map_err(err)?;
+      let got = target
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or(safe);
+      if item.kind == ItemKind::Book {
+        book_names.insert(name.clone(), got.clone());
+      }
       received.push(Received {
-        name: safe,
+        kind: item.kind,
+        name: got,
         path: target,
         size,
+        for_name,
       });
     }
     Ok(received)
@@ -570,7 +621,7 @@ mod tests {
     let inbox = dir.join("inbox");
     let mut last = 0;
     let received = receiver
-      .receive(&pending, &inbox, |done| last = done)
+      .receive(&pending, &inbox, false, |done, _| last = done)
       .await
       .unwrap();
     assert_eq!(received.len(), 1);
@@ -597,6 +648,84 @@ mod tests {
     sender.shutdown().await;
     receiver.shutdown().await;
     other.shutdown().await;
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
+
+  /// A book with its annotations; annotations of no book of the share left out.
+  #[tokio::test(flavor = "multi_thread")]
+  async fn receives_annotations_with_their_book() {
+    let dir = temp_dir("annotations");
+    let book_path = dir.join("b.epub");
+    std::fs::write(&book_path, vec![1u8; 5000]).unwrap();
+    let notes_path = dir.join("b.epub.md");
+    std::fs::write(&notes_path, b"# My notes").unwrap();
+    let stray_path = dir.join("x.epub.md");
+    std::fs::write(&stray_path, b"# stray").unwrap();
+    let item = |kind, name: &str, for_name: Option<&str>| Item {
+      kind,
+      name: name.into(),
+      size: 1,
+      title: None,
+      authors: vec![],
+      format: None,
+      book_hash: None,
+      for_name: for_name.map(Into::into),
+    };
+    let manifest = serde_json::to_vec(&Manifest {
+      version: 1,
+      from: Sender::default(),
+      created_at: String::new(),
+      items: vec![
+        item(ItemKind::Book, "b.epub", None),
+        item(ItemKind::Annotations, "b.epub.md", Some("b.epub")),
+        item(ItemKind::Annotations, "x.epub.md", Some("x.epub")),
+      ],
+    })
+    .unwrap();
+    let sender = Node::start(&dir.join("a"), SecretKey::generate(), Network::Local)
+      .await
+      .unwrap();
+    let receiver =
+      Node::start(&dir.join("r"), SecretKey::generate(), Network::Local)
+        .await
+        .unwrap();
+    let (root, hashes) = sender
+      .add_share(
+        "s",
+        manifest,
+        &[
+          ("b.epub".into(), book_path),
+          ("b.epub.md".into(), notes_path),
+          ("x.epub.md".into(), stray_path),
+        ],
+      )
+      .await
+      .unwrap();
+    let shares = Shares {
+      list: vec![Share {
+        id: "s".into(),
+        root: root.to_hex().to_string(),
+        blobs: hashes.iter().map(|h| h.to_hex().to_string()).collect(),
+        titles: vec![],
+        ticket: String::new(),
+        created_at: 0,
+        expires_at: None,
+      }],
+    };
+    sender.set_allow(shares.allow(0));
+    let ticket = BlobTicket::new(sender.local_addr(), root, BlobFormat::HashSeq);
+    let pending = receiver.preview(&ticket).await.unwrap();
+    let got = receiver
+      .receive(&pending, &dir.join("inbox"), false, |_, _| {})
+      .await
+      .unwrap();
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].kind, ItemKind::Book);
+    assert_eq!(got[1].kind, ItemKind::Annotations);
+    assert_eq!(got[1].for_name.as_deref(), Some("b.epub"));
+    assert_eq!(std::fs::read(&got[1].path).unwrap(), b"# My notes");
+    sender.shutdown().await;
+    receiver.shutdown().await;
     std::fs::remove_dir_all(&dir).unwrap();
   }
 
@@ -642,7 +771,7 @@ mod tests {
     let pending = receiver.preview(&ticket).await.unwrap();
     println!("path: {:?}", pending.path);
     let received = receiver
-      .receive(&pending, &dir.join("inbox"), |_| {})
+      .receive(&pending, &dir.join("inbox"), true, |_, _| {})
       .await
       .unwrap();
     assert_eq!(std::fs::read(&received[0].path).unwrap(), book);

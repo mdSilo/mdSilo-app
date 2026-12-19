@@ -8,7 +8,13 @@ import { isTauri, isWeb } from "@/workspace/env";
  */
 export const canShare = isTauri && !isWeb;
 
-export type ShareItem = { path: string; title?: string; authors?: string[] };
+export type ShareItem = {
+  path: string;
+  title?: string;
+  authors?: string[];
+  /** its annotations file, to share with it */
+  annotations?: string;
+};
 
 export type ShareInfo = {
   id: string;
@@ -49,9 +55,21 @@ export type Preview = {
   path: PathKind;
 };
 
-export type Received = { name: string; path: string; size: number };
+export type Received = {
+  kind: "book" | "annotations";
+  name: string;
+  path: string;
+  size: number;
+  /** of annotations: the name of their book, as received */
+  forName?: string | null;
+};
 
-export type Progress = { id: string; done: number; total: number };
+export type Progress = {
+  id: string;
+  done: number;
+  total: number;
+  path: PathKind;
+};
 
 export const shareBooks = (
   items: ShareItem[],
@@ -65,8 +83,25 @@ export const stopSharing = (id: string) => invoke<void>("share_revoke", { id });
 export const previewShare = (ticket: string) =>
   invoke<Preview>("receive_preview", { ticket });
 
-export const receiveShare = (id: string) =>
-  invoke<Received[]>("receive_start", { id });
+/** the error of a transfer stopped as it went through a relay */
+export const RELAY_STOP = "p2p:relay";
+
+/** at most got through a relay without asking, see docs/p2p-sharing.md §7 */
+export const RELAY_LIMIT = 20 << 20;
+
+export const receiveShare = (id: string, relayOk = false) =>
+  invoke<Received[]>("receive_start", { id, relayOk });
+
+/** the QR code of a text, SVG */
+export const qrOf = (text: string) => invoke<string>("p2p_qr", { text });
+
+/** a data URL of SVG, to show in an img */
+export const svgUrl = (svg: string) =>
+  `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+
+/** expiries to choose from, in seconds; 0 until stopped */
+export const EXPIRIES = [60 * 60, 24 * 60 * 60, 7 * 24 * 60 * 60, 0];
+export const DEFAULT_EXPIRY = 24 * 60 * 60;
 
 export const cancelReceive = (id: string) =>
   invoke<void>("receive_cancel", { id });
