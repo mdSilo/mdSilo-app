@@ -40,7 +40,7 @@ pub fn partial_md5(fs: &dyn WorkspaceFs, path: &Path) -> std::io::Result<String>
   Ok(hex(&hasher.finalize()))
 }
 
-fn partial_md5_file(path: &Path) -> std::io::Result<String> {
+pub(crate) fn partial_md5_file(path: &Path) -> std::io::Result<String> {
   let mut file = File::open(path)?;
   let size = file.metadata()?.len();
   let mut hasher = Md5::new();

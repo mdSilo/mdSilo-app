@@ -1,0 +1,366 @@
+# Sharing books peer to peer: integrating iroh
+
+> Status: M1 is implemented on the `p2p` branch, pending review (see "M1 implementation notes" under §14); the questions of §13 are decided. Last updated: 2026-12-18.
+> All iroh / iroh-blobs / iroh-docs API names here reflect our understanding at the time of writing. Check each one against the version in use before implementing (versions in §13).
+> A Chinese version is kept locally in `docs/p2p-sharing.zh-CN.md` (not committed). This English version is the reference: progress is recorded here first, and the two are kept in sync.
+
+## 1. Background and goals
+
+Today there is only one way to share a book: sync it to a **public** git repo, then generate a reading link for the web app (`src/reader/library/sharedBook.ts`). That requires the book to sit publicly on GitHub, which makes it awkward to give a friend a book privately, or to move books between your own computer and phone. Also, by the B0 convention, the user decides book by book whether a book goes into git, so many books are not synced at all.
+
+Goal: move books directly between devices, optionally with their annotations, **without going through any server of mdSilo's**.
+
+- Between your own devices: desktop ↔ desktop, later desktop ↔ phone.
+- Between friends: send a share code, or scan a QR code.
+
+**Non-goals**
+
+- Network-wide public search, or a public library. Search happens only inside invite-only "circles" (§16). Public, legal books come through the OPDS catalogs already in Feed.
+- The web app. Browsers cannot use raw UDP, and iroh in a browser can only go through relays, so the web app hides this feature.
+- Serving downloads in the background for long periods. Both sides must be online at the same time.
+- Sharing DRM-protected books.
+
+## 2. Principles
+
+1. **Invite only**: share codes and circle invites are access credentials, given only to specific people. Without one, nobody can see or get any book.
+2. **Verifiable content**: transfers use BLAKE3 content addressing and are verified as they stream; tampered or corrupted data is rejected.
+3. **LAN first, relays as a limited fallback**: connect directly whenever possible; transfers through a relay are limited to small files by default.
+4. **Off by default**: the P2P node runs only while the user is sharing or receiving. It does not stay resident, expose the IP, or drain the battery.
+5. **Received books land in the workspace**: in `reading/`, through the existing import flow, no different from books from OPDS or dropped in.
+
+## 3. What can be reused
+
+| Existing | Where | Use |
+|---|---|---|
+| Book id (partial MD5) | `src-tauri/src/books.rs`, `book_hash` | Tell "this book is already in the library". It hashes only a few chunks, so it **cannot verify transferred content** |
+| Book import | `src/reader/library/library.ts`, `importBookData` | Received books go through the same entry point |
+| Book format check | `src/reader/document.ts`, `isBookFile` | Check received files |
+| Book size limit | `MAX_BOOK_BYTES` (`src/feed/opds`) | Size limit when receiving |
+| Annotation companion md | B0 convention: an md named after the book | Shared together with the book |
+| Private file writes | `src-tauri/src/atomic.rs`, `write_atomic_private` | Store the node's secret key |
+| Async runtime | `tokio` (`full`), already a dependency | Used by iroh directly |
+| TLS | `rustls` (`ring`), already a dependency | Overlaps with iroh's dependencies, so the size increase is smaller |
+
+## 4. Architecture
+
+```
+Frontend src/share/
+  ShareDialog (code + QR)          ReceiveDialog (paste / scan → preview → receive)
+  ShareList (books being shared)   Settings > Sharing
+        │ invoke / event p2p://progress
+        ▼
+Rust src-tauri/src/p2p/
+  mod.rs       commands; Tauri State<P2p>
+  node.rs      Endpoint + Router lifecycle (lazy start, shutdown)
+  identity.rs  generating and storing the node's secret key
+  outbox.rs    sharing: import into the blob store, collection, manifest, code
+  inbox.rs     receiving: preview, download, verify, export to the workspace
+  config.rs    relays, address lookup, relay transfer limit
+  path.rs      watching the connection path (LAN / direct / relay), and the policy
+        │
+        ▼
+iroh (Endpoint, relays, hole punching, address lookup) + iroh-blobs (BLAKE3, collections, transfer)
+```
+
+As implemented in M1: sharing and receiving live in `node.rs`, the manifest in `manifest.rs`, and the share list in `shares.rs`. `config.rs` and `path.rs` will be split out when M2 and M3 need them.
+
+**Dependencies**: `iroh`, `iroh-blobs`; for circles (§16), also `iroh-docs` and the `iroh-gossip` it depends on. Address lookup defaults to n0's DNS (pkarr); LAN mDNS lookup and Mainline DHT lookup are enabled through iroh features or separate crates. `iroh-relay` is added later if an embedded relay is needed (see M4).
+
+**Data**: all in the app's data dir, **never in the workspace**.
+
+```
+<app data>/p2p/
+  secret.key     the node's secret key (0600)
+  blobs/         iroh-blobs store: only what is being shared or received
+  shares.json    books being shared: id, hashes, expiry, download count
+  docs/          iroh-docs store: circle catalogs (§16)
+  circles.json   circles joined: name, namespace id, capability, books published
+  circles-index/ tantivy index of circle catalogs (can be rebuilt any time)
+```
+
+The secret key must not go into the workspace: the workspace syncs to other devices over git, and **two devices would become the same node**.
+
+## 5. Identity
+
+- An ed25519 secret key is generated the first time sharing is used, and written to `secret.key` with `write_atomic_private`.
+- The node id (public key) is shown in Settings as a short string, so users can check that a peer is really their other device.
+- An optional "display name" is written only into the manifest for the peer to see; it is never used for authentication.
+- Settings offers "Reset identity": a new key, which invalidates every code given out before.
+
+## 6. Sharing flow
+
+### 6.1 Sending
+
+1. In the library, choose "Share…" on one or more books, optionally ticking "Include annotations" (unticked by default: annotations may hold personal thoughts).
+2. Rust imports the files into the blob store, **referencing the original files in place** (no copy) when possible; if the version cannot, it copies them into the store and cleans up when the share ends.
+3. It builds a **collection**: the book files, the annotation md (if ticked), and `manifest.json`. One code carries several files.
+4. It builds the share code: the node address (node id, home relay, direct addresses) plus the collection's hash. The UI shows it as text (prefixed `mdsilo:`, easy to recognize and paste) and as a QR code.
+5. It records an entry in `shares.json`: expiry (24 hours by default; 1 hour / 7 days / until stopped), and optionally a maximum download count.
+
+**Stopping and expiry**: the blob store is itself the "outbox" and holds only what is being shared. Stopping or expiring deletes the share's tag, the garbage collector then removes the data, and requests with the old code get nothing. Where the iroh-blobs version offers request events or an auth callback, a second check is added: only hashes still valid in `shares.json` are served, and downloads are counted.
+
+### 6.2 Receiving
+
+1. "Receive with a code": paste the text, or scan (later, on phones).
+2. **Preview**: first download only `manifest.json` (tiny) and show titles, authors, formats, sizes, who sent it (display name + short node id), and the **connection path**.
+3. Compare the manifest's partial MD5s with the library; if a book is already there, say so, and offer to receive only its annotations.
+4. On confirmation, download with progress. iroh-blobs verifies BLAKE3 automatically; only verified data is written.
+5. Export to the workspace:
+   - File names: **only the file name part of the manifest's name** is used, with `/`, `\`, `..` and control characters removed against path traversal; a number is appended on name clashes.
+   - Check the format with `isBookFile`; reject anything over `MAX_BOOK_BYTES`.
+   - Import with `importBookData`.
+6. Annotations: if there is no local annotation md for the book, it becomes the companion file; otherwise it is saved as `<book>.from-<display name>.md`, not merged (merging comes later).
+7. Once received, delete the tag from the blob store; no copy is kept.
+
+### 6.3 Manifest format
+
+```json
+{
+  "version": 1,
+  "from": { "name": "Alice" },
+  "createdAt": "2026-12-18T10:00:00Z",
+  "items": [
+    {
+      "kind": "book",
+      "name": "Moby Dick.epub",
+      "size": 1234567,
+      "title": "Moby Dick",
+      "authors": ["Herman Melville"],
+      "format": "epub",
+      "bookHash": "<partial MD5, as book_hash>"
+    },
+    {
+      "kind": "annotations",
+      "name": "Moby Dick.md",
+      "for": "Moby Dick.epub"
+    }
+  ]
+}
+```
+
+Each file's BLAKE3 is already in the collection, so the manifest does not repeat it. The manifest is used only for display and for matching against the library, **never for verification**.
+
+## 7. Connection path and relay policy
+
+An iroh connection usually starts through a relay and switches to a direct path once hole punching succeeds. On the client:
+
+- Watch path changes and show "LAN / direct / relay" in the UI.
+- **Wait a few seconds before deciding to transfer**: after the manifest is downloaded, wait up to 5 seconds for a direct path.
+- If still on a relay and the total size is over the "relay transfer limit" (20 MB by default), pause and ask:
+  > The sender cannot be reached directly; the transfer would go through a relay server. Try it on the same local network, or use your own relay in Settings.
+  > [Transfer anyway] [Cancel]
+- If the path falls back from direct to relay during a transfer, apply the same limit.
+
+## 8. Settings > Sharing
+
+| Setting | Options | Default |
+|---|---|---|
+| Enable sharing | on / off | off |
+| Display name | text | empty |
+| Relay | default (n0 public relays) / custom URLs (several allowed) / no relay (LAN and direct only) | default |
+| Address lookup | n0 DNS / Mainline DHT / LAN only | n0 DNS + LAN |
+| Relay transfer limit | MB | 20 |
+| Default share expiry | 1 hour / 24 hours / 7 days / until stopped | 24 hours |
+| Node identity | show node id; reset | — |
+
+The "default" relay is n0's public relays (§13). Self-hosting gets its own guide: run `iroh-relay` in Docker, open 80, 443 and UDP 7842, rate limit with `[limits.client.rx]`; for your own devices only, configure an `access` allowlist.
+
+## 9. Rust commands
+
+| Command | Arguments → result | Notes |
+|---|---|---|
+| `p2p_status` | → `{ enabled, nodeId, relayUrl, online }` | |
+| `p2p_set_enabled` | `enabled` | start or stop the node |
+| `p2p_config` / `p2p_set_config` | settings | restarts the Endpoint when relays or lookup change |
+| `share_create` | `paths, withAnnotations, expiresIn` → `{ id, ticket }` | paths relative to the workspace |
+| `share_list` | → `Share[]` | |
+| `share_revoke` | `id` | |
+| `receive_preview` | `ticket` → `{ manifest, peer, path, inLibrary[] }` | starts the node if needed |
+| `receive_start` | `ticket, id, items` | progress `{ id, done, total, path }` through the `p2p://progress` event |
+| `receive_cancel` | `id` | |
+
+**Node lifecycle**: `State<P2p>` holds `Mutex<Option<Node>>`. The Endpoint and Router (with the blobs protocol) are created on first need; when the user turns sharing off, when nothing is being shared or received, or when the app quits, the Router is shut down so peers learn quickly that the connection is gone.
+
+All commands run on tokio and never block the UI. Errors become messages users understand, e.g. "the sender is not online", "the code is invalid or expired", "the sender stopped sharing".
+
+## 10. Frontend
+
+- A new `src/share/`, with state handled the way the existing stores do it.
+- Entry points:
+  - The library's context menu or multi-select actions: "Share…"
+  - The library toolbar: "Receive with a code"
+  - Settings: a "Sharing" page
+  - A "Circles" page in the library: circle list, search box, results (number of holders, online status), publishing and management (§16)
+- QR codes: generated with a small QR library; scanning on phones comes in M5.
+- Web app: every entry point is hidden when not running in Tauri.
+- All text goes through `t()`, with the three locale files updated.
+- On the first share, a one-time notice: "Share only books you have the right to share. The code works like a password: whoever has it can download the books until it expires."
+
+## 11. Security and privacy
+
+- **Transport**: QUIC + TLS, with node keys as identity, end-to-end encrypted. Relays cannot see the content, but they see both node ids, IPs and traffic volume.
+- **A share code is an access credential**: expiry, stopping and download limits all exist to limit the damage if it leaks.
+- **IP exposure**: on a direct connection the peer sees your IP. Settings says so, and offers a "LAN only" mode.
+- **Received content is not trusted**: the manifest is for display only; file names are cleaned; format and size are checked; BLAKE3 verification is done by iroh-blobs.
+- **DRM**: an EPUB whose `META-INF/encryption.xml` lists encrypted entries beyond font obfuscation is refused for sharing, with the reason shown.
+- **Not resident**: with nothing to share, the node is not started and nothing listens in the background.
+
+## 12. Mobile (later)
+
+- Tauri 2 on mobile runs the Rust core directly, so iroh needs no extra language bindings.
+- Foreground only: iOS can hardly keep connections in the background, so sharing asks the user to keep the app in the foreground.
+- Mobile networks are mostly carrier-grade NAT, so relays are used more often and the relay limit prompt appears more; users should be steered to the LAN.
+- Scanning needs camera permission and a scanner plugin.
+- Circles: phones only sync catalogs, search locally and download; they do not serve downloads.
+
+## 13. Decisions (2026-12-18)
+
+1. **Default relays: n0's public relays.** Officially meant for development and hobby use, rate limited, no SLA. The client already limits transfers through relays (§7), and users can switch to their own relay or turn relays off (§8). If the rate limits get in the way, consider self-hosted or paid shared relays.
+2. **Versions: the latest.** At the time of writing crates.io has `iroh` 1.7.0, `iroh-blobs` 0.105.0, `iroh-docs` 0.101.0, `iroh-gossip` 0.103.0. Check again and pin at the start of M1, and confirm the three protocol crates are compatible with that `iroh`. The protocol crates are still 0.x, so upgrades may break. The size increase is measured in M1.
+3. **Annotations not included by default**: the user ticks it to share them.
+4. **Moving books between your own devices over P2P: yes.** Books not in git can be "sent to my other devices", with a node id allowlist, without a code each time (M4).
+5. **Multi-source downloads: yes.** Content is addressed by hash, so any holder can serve it. Implemented first in circles (§16.5), later also for share codes.
+
+## 14. Milestones
+
+| Milestone | Content |
+|---|---|
+| **M1 Foundations** | dependencies and size measurement; identity; node lifecycle; a book → code → paste → preview → download → import; progress; default relays; unit and integration tests |
+| **M2 Usable** | include annotations (unticked by default); QR codes; share list, expiry, stopping; path display and relay limit policy; file name cleaning and DRM check; manual |
+| **M3 Control** | custom relays, no relays, Mainline DHT, LAN only in Settings; self-hosted relay guide |
+| **M4 LAN and own devices** | "Nearby devices" on the LAN (found by mDNS, sent directly, accepted by the receiver); "Send to my other devices" (node id allowlist); optionally an embedded `iroh-relay` so a device with a public IP can relay for friends |
+| **M5 Circles** | see §16.8, in two steps: C1 catalog and search, C2 multi-source downloads and management |
+| **M6 Mobile** | Tauri mobile, scanning, foreground notice |
+
+### M1 implementation notes (2026-12-18, `p2p` branch)
+
+- Dependencies: `iroh` 1.7.0, `iroh-blobs` 0.105.0, `iroh-tickets` 1.0.0, `n0-future`; `tokio` moved from dev-dependencies into dependencies. This also bumped `rustls` from 0.23.45 to 0.23.49, which adds a deprecation warning in `tts/edge.rs`.
+- Rust: `src-tauri/src/p2p/`, split into `identity.rs`, `manifest.rs`, `shares.rs`, `node.rs`, `mod.rs`; commands as in §9 (M1 implements `p2p_status`, `share_create`, `share_list`, `share_revoke`, `receive_preview`, `receive_start`, `receive_cancel`, `receive_clear`).
+- Only shared hashes are served: iroh-blobs request interception lets requests through by hash; get_many (several hashes in one request) is disabled. The blob store's garbage collection is on (every 60 seconds).
+- The node starts on demand; every minute expired shares are removed, and the node shuts down once idle. At launch the node starts if shares are still valid, and drops the tags of shares no longer listed; closing the main window shuts it down.
+- Received books are first exported to `<data dir>/p2p/inbox/<id>/`, then imported into `reading/` by the frontend with `importBookFile` (reusing its dedupe and renaming), then the inbox is cleared.
+- Frontend: `src/share/` (`api.ts`, `ShareDialog.tsx`, `ReceiveDialog.tsx`); "Share" in the library's multi-select toolbar and "Receive books" in the library toolbar, desktop only.
+- Tests: 15 Rust unit and integration tests (including two nodes in one process transferring a book over loopback, refused before sharing and after stopping); plus an ignored `over_the_internet` test through n0's address lookup and relays, run by hand and passing. Frontend: `src/share/api.test.ts`.
+- Size: the release executable grew from 47.4 MB to 55.0 MB (+7.2 MiB, about +16%, Linux x86_64, opt-level "s" + LTO + strip). The compressed installer increase is not measured yet.
+- Left for M2: annotations, QR codes, a share list UI (a share cannot be stopped after its dialog is closed, only left to expire), the relay size limit, the DRM check.
+- Found: a share code holds the sender's public and LAN IPs (needed for direct connections), so whoever has the code sees them. To be stated in the first-share notice in M2.
+
+## 15. Tests
+
+- **Unit tests** (Rust, in `src-tauri/src/p2p/`): manifest parsing and version compatibility, file name cleaning (`../../x`, absolute paths, Windows reserved names), share expiry and download counting, DRM detection.
+- **Integration tests**: two Endpoints in one process, relays off, local addresses only; share a test EPUB → receive → compare bytes; requests after stopping must fail. iroh has test utilities and a local relay; use them as the version allows.
+- **Frontend tests** (vitest): dialog states (preview → confirm → progress → done or failed), entry points hidden on the web.
+- **Manual checklist** (in a separate `docs/p2p-testing.md`): two machines on one LAN; across networks (home broadband ↔ phone hotspot); the relay limit prompt; stopping or losing the network mid-transfer; expired codes; a book already in the library.
+
+## 16. Circles: search and download in invite-only groups
+
+### 16.1 What
+
+A circle is an **invite-only** group, such as a reading club, a lab, or friends. Members publish the books they are willing to share into the circle's **catalog**, which syncs to every member. Members search the catalog locally, then download from holders who are online.
+
+- No network-wide search and no public directory of circles. Joining needs an invite.
+- Only catalog entries sync between members; books themselves still move peer to peer, only when downloaded.
+- Search is entirely local; search terms are sent to nobody.
+
+### 16.2 The catalog in iroh-docs
+
+- **Each circle is an iroh-docs namespace** holding its catalog entries. iroh-docs syncs them between members (over iroh-gossip), with entry content in iroh-blobs.
+- **Authors**: each member has an author key per device, and entries are signed. An iroh-docs entry is identified by namespace + author + key, so members' entries do not overwrite each other, and nobody can write as someone else. Check the exact delete and overwrite semantics against the version in use.
+- **Two kinds of invites**:
+  - Member invite: write capability, can publish books.
+  - Read-only invite: can search and download, cannot publish.
+- **Creator**: the circle's metadata records the creator's author id; management entries are honored only from that author (§16.6).
+
+**Key conventions** (each under its own author):
+
+| Key | Content | Written by |
+|---|---|---|
+| `meta/circle` | circle name, description, creator author id, format version | creator |
+| `meta/blocked/<author id>` | a removed member | creator |
+| `member/profile` | display name, node ids of this author | each member |
+| `book/<BLAKE3>` | catalog entry (§16.3) | publisher |
+
+### 16.3 Catalog entry
+
+```json
+{
+  "version": 1,
+  "title": "Moby Dick",
+  "authors": ["Herman Melville"],
+  "lang": "en",
+  "format": "epub",
+  "size": 1234567,
+  "name": "Moby Dick.epub",
+  "bookHash": "<partial MD5, as book_hash>",
+  "cover": "<optional: BLAKE3 of a cover thumbnail, ≤ 32 KB>",
+  "publishedAt": "2026-12-18T10:00:00Z"
+}
+```
+
+- The BLAKE3 in the key is the book file's hash, verified on download.
+- Limits: at most 4 KB per entry, 10,000 entries per member. Malformed or oversized entries are ignored and not indexed.
+- No annotations: they are still shared by hand with a share code (§6).
+
+### 16.4 Local index and search
+
+- On iroh-docs sync events (entries added, changed or deleted), update `circles-index/`, a separate tantivy index (with jieba), **entirely apart from the workspace search index**.
+- Searchable: title, author. Filters: circle, format, language.
+- Books with the same BLAKE3 merge into one result, showing how many hold it.
+- Entries by members removed by the creator (`meta/blocked/`) are not indexed.
+- Online status: when results show, try connecting to the first holders concurrently (at most 20, 3-second timeout) and show who is online. No resident presence broadcast.
+- The index can be rebuilt from iroh-docs any time, e.g. on a format version change.
+
+### 16.5 Downloads (multi-source)
+
+- The flow is §6.2's: preview, confirm, download, verify, clean names, import into `reading/`.
+- **Multi-source**: when several holders of a book are online, use iroh-blobs' multi-source download (API per the version in use). Prefer LAN and direct; sources through a relay are subject to §7's limit.
+- **Who may download**: a holder serves a book it published in a circle only to that circle's members, i.e. when the requester's node id is in the `member/profile` of a member of that circle who has not been removed.
+- After a download, ask "Also offer this book in this circle?", unticked by default. If ticked, the same catalog entry is written under your own author.
+
+### 16.6 Members and management
+
+| Action | How |
+|---|---|
+| Create a circle | new iroh-docs namespace, write `meta/circle` |
+| Invite | a member or read-only invite (text + QR) |
+| Publish or withdraw a book | write or delete `book/<BLAKE3>` under your author; the blob is kept by one tag per circle, collected after withdrawal |
+| Remove a member | the creator writes `meta/blocked/<author id>`: other members' clients ignore their entries and stop serving them |
+| Leave a circle | delete your entries, the local namespace and the index |
+
+**Limitation**: an iroh-docs write capability **cannot be revoked** once given. A removed member can still read the catalog and keep writing (only ignored by others). To remove them for good, "rebuild the circle": the creator makes a new namespace and sends new invites to the remaining members; the old circle is abandoned. The UI must say so.
+
+### 16.7 Privacy and risks
+
+- Members of a circle see your display name, node id and the books you published; when downloading, the peer also sees your IP.
+- What a member downloads is not visible to others; only the holder connected to knows.
+- Search is local; search terms never leave the device.
+- No public circle directory and no cross-circle search. On joining, a notice: "Members are responsible for what they share in a circle. Share only books you have the right to share."
+- For large circles (e.g. over 500 members), a notice: the bigger the circle, the closer it is to sharing publicly.
+
+### 16.8 Steps
+
+| Step | Content |
+|---|---|
+| **C1 Catalog and search** | add `iroh-docs` and `iroh-gossip`; create, both invites, join, leave; publish and withdraw; entry format and limits; local index and search UI; single-source download |
+| **C2 Downloads and management** | multi-source downloads; online probing; "also offer this book"; removing members and rebuilding circles; download permission checks; cover thumbnails |
+
+### 16.9 Rust commands
+
+| Command | Arguments → result |
+|---|---|
+| `circle_create` | `name, description` → `Circle` |
+| `circle_invite` | `circleId, readOnly` → `ticket` |
+| `circle_join` | `ticket` → `Circle` |
+| `circle_leave` | `circleId` |
+| `circle_list` | → `Circle[]` |
+| `circle_publish` / `circle_unpublish` | `circleId, paths[]` |
+| `circle_search` | `query, filters` → `CircleBook[]` (each with its holders) |
+| `circle_probe` | `blake3, holders[]` → holders online |
+| `circle_download` | `circleId, blake3` → download id; progress through `p2p://progress` |
+| `circle_block` | `circleId, authorId` (creator only) |
+
+### 16.10 Tests
+
+- **Unit tests**: entry parsing and limits, key conventions, entries of removed members not indexed, download permission checks.
+- **Integration tests**: three nodes in one process: A creates a circle and invites B and C, A publishes a book, C finds and downloads it; after A removes B, B's entries do not show for C, and B cannot download from C.
+- **Manual tests**: two machines, one circle; whether the catalog catches up after going offline and back; dropping one source mid-download in a multi-source transfer.

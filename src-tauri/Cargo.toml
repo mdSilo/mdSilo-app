@@ -59,6 +59,12 @@ ignore = "0.4.35"
 tungstenite = { version = "0.28.0", default-features = false, features = ["handshake"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-platform-verifier = "0.7.0"
+## P2P sharing of books, see p2p/ and docs/p2p-sharing.md
+iroh = "1.7.0"
+iroh-blobs = "0.105.0"
+iroh-tickets = "1.0.0"
+n0-future = "0.3.2"
+tokio = { version = "1.54.1", features = ["rt", "sync", "time"] }
 ## rss reader
 reqwest = { version = "0.13.5", features = ["json", "socks", "blocking"] }
 rss = { version = "2.0.12", features = ["serde"] }

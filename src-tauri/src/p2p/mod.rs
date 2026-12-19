@@ -1,0 +1,577 @@
+//! Share books with other devices, peer to peer, with iroh: no server of
+//! ours between, see docs/p2p-sharing.md.
+//!
+//! - identity.rs: the secret key of this device as a node.
+//! - manifest.rs: what a share tells it holds, made safe.
+//! - shares.rs: the books being shared, until when, what may be got.
+//! - node.rs: the iroh endpoint and blob store; shares and receives.
+//!
+//! The node runs only while there is something to share or receive: started
+//! when needed, stopped when the last share ends (checked every minute).
+//! All in `<data dir>/p2p/`: `secret.key`, `blobs/`, `shares.json`,
+//! `inbox/<id>/` (the books received, until imported into the workspace).
+
+pub mod identity;
+pub mod manifest;
+pub mod node;
+pub mod shares;
+
+use iroh_blobs::ticket::BlobTicket;
+use iroh_tickets::Ticket;
+use manifest::{Item, ItemKind, Manifest, Sender};
+use node::{Network, Node, PathKind, Pending, Received};
+use serde::{Deserialize, Serialize};
+use shares::{Share, Shares};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, State};
+use tokio::sync::Mutex;
+use tokio::task::AbortHandle;
+
+/// the prefix of a ticket of mdSilo, before iroh's
+const TICKET_PREFIX: &str = "mdsilo:";
+const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+const PROGRESS_EVENT: &str = "p2p://progress";
+
+type Result<T> = std::result::Result<T, String>;
+
+fn now() -> i64 {
+  chrono::Utc::now().timestamp()
+}
+
+fn p2p_dir() -> Result<PathBuf> {
+  crate::storage::data_dir()
+    .map(|d| d.join("p2p"))
+    .ok_or_else(|| "No data dir".to_string())
+}
+
+#[derive(Default)]
+struct Inner {
+  node: Option<Arc<Node>>,
+  shares: Shares,
+  /// shares of others previewed, by id
+  pending: HashMap<String, Arc<Pending>>,
+  /// transfers going on, by id
+  receiving: HashMap<String, AbortHandle>,
+}
+
+impl Inner {
+  fn is_idle(&self) -> bool {
+    self.shares.list.is_empty()
+      && self.pending.is_empty()
+      && self.receiving.is_empty()
+  }
+}
+
+/// The state of P2P sharing, managed by Tauri
+#[derive(Clone)]
+pub struct P2p(Arc<Mutex<Inner>>);
+
+impl Default for P2p {
+  fn default() -> Self {
+    let shares = p2p_dir()
+      .map(|d| Shares::load(&d.join("shares.json")))
+      .unwrap_or_default();
+    Self(Arc::new(Mutex::new(Inner {
+      shares,
+      ..Default::default()
+    })))
+  }
+}
+
+impl P2p {
+  /// The node, started if not yet.
+  async fn node(&self, inner: &mut Inner) -> Result<Arc<Node>> {
+    if let Some(node) = &inner.node {
+      return Ok(node.clone());
+    }
+    let dir = p2p_dir()?;
+    let key = identity::load_or_create(&dir.join("secret.key"))
+      .map_err(|e| e.to_string())?;
+    let node =
+      Arc::new(Node::start(&dir.join("blobs"), key, Network::Default).await?);
+    inner.shares.prune(now());
+    save_shares(&inner.shares);
+    let ids: Vec<String> = inner.shares.list.iter().map(|s| s.id.clone()).collect();
+    if let Err(e) = node.keep_shares(&ids).await {
+      crate::storage::log_error(format!("Error on [p2p keep shares]: {e}"));
+    }
+    node.set_allow(inner.shares.allow(now()));
+    inner.node = Some(node.clone());
+    self.sweep_later();
+    Ok(node)
+  }
+
+  /// Every minute: the expired shares stopped, the node too once idle.
+  fn sweep_later(&self) {
+    let this = self.clone();
+    tauri::async_runtime::spawn(async move {
+      loop {
+        tokio::time::sleep(SWEEP_INTERVAL).await;
+        let mut inner = this.0.lock().await;
+        let Some(node) = inner.node.clone() else {
+          return;
+        };
+        let expired = inner.shares.prune(now());
+        if !expired.is_empty() {
+          for id in &expired {
+            let _ = node.remove_share(id).await;
+          }
+          node.set_allow(inner.shares.allow(now()));
+          save_shares(&inner.shares);
+        }
+        if inner.is_idle() {
+          inner.node = None;
+          drop(inner);
+          node.shutdown().await;
+          return;
+        }
+      }
+    });
+  }
+
+  /// At launch: the node started if books are still shared.
+  pub fn resume(&self) {
+    let this = self.clone();
+    tauri::async_runtime::spawn(async move {
+      let mut inner = this.0.lock().await;
+      inner.shares.prune(now());
+      if !inner.shares.list.is_empty()
+        && let Err(e) = this.node(&mut inner).await
+      {
+        crate::storage::log_error(format!("Error on [p2p resume]: {e}"));
+      }
+    });
+  }
+
+  /// At exit: peers told the node is gone.
+  pub fn shutdown_blocking(&self) {
+    let this = self.clone();
+    // at most 2s, a share being made holding the lock or not
+    tauri::async_runtime::block_on(async move {
+      let _ = tokio::time::timeout(Duration::from_secs(2), async move {
+        let node = this.0.lock().await.node.take();
+        if let Some(node) = node {
+          node.shutdown().await;
+        }
+      })
+      .await;
+    });
+  }
+}
+
+fn save_shares(shares: &Shares) {
+  if let Ok(dir) = p2p_dir() {
+    let _ = std::fs::create_dir_all(&dir);
+    if let Err(e) = shares.save(&dir.join("shares.json")) {
+      crate::storage::log_error(format!("Error on [p2p save shares]: {e}"));
+    }
+  }
+}
+
+/// a new id, of the time and a counter
+fn new_id() -> String {
+  use std::sync::atomic::{AtomicU32, Ordering};
+  static COUNT: AtomicU32 = AtomicU32::new(0);
+  let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
+  format!("{nanos:x}{:x}", COUNT.fetch_add(1, Ordering::Relaxed))
+}
+
+fn is_id(id: &str) -> bool {
+  !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn parse_ticket(text: &str) -> Result<BlobTicket> {
+  let text = text.trim();
+  let text = text.strip_prefix(TICKET_PREFIX).unwrap_or(text);
+  BlobTicket::from_str(text)
+    .map_err(|_| "This is not a share code of mdSilo".to_string())
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+  pub running: bool,
+  pub node_id: Option<String>,
+}
+
+#[tauri::command]
+pub async fn p2p_status(p2p: State<'_, P2p>) -> Result<Status> {
+  let inner = p2p.0.lock().await;
+  Ok(Status {
+    running: inner.node.is_some(),
+    node_id: inner.node.as_ref().map(|n| n.id()),
+  })
+}
+
+/// A book to share, as the library knows it
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareItem {
+  pub path: String,
+  pub title: Option<String>,
+  #[serde(default)]
+  pub authors: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareInfo {
+  pub id: String,
+  pub ticket: String,
+  pub titles: Vec<String>,
+  pub created_at: i64,
+  pub expires_at: Option<i64>,
+}
+
+impl From<&Share> for ShareInfo {
+  fn from(s: &Share) -> Self {
+    Self {
+      id: s.id.clone(),
+      ticket: s.ticket.clone(),
+      titles: s.titles.clone(),
+      created_at: s.created_at,
+      expires_at: s.expires_at,
+    }
+  }
+}
+
+/// The manifest of the books and their names in the share, unique.
+fn manifest_of(
+  items: &[ShareItem],
+  from: Option<String>,
+) -> Result<(Manifest, Vec<(String, PathBuf)>)> {
+  if items.is_empty() || items.len() > manifest::MAX_ITEMS {
+    return Err("No book to share".into());
+  }
+  let mut files: Vec<(String, PathBuf)> = Vec::new();
+  let mut entries = Vec::new();
+  for item in items {
+    let path = PathBuf::from(&item.path);
+    let meta =
+      std::fs::metadata(&path).map_err(|e| format!("{}: {e}", item.path))?;
+    let base = path
+      .file_name()
+      .and_then(|n| n.to_str())
+      .unwrap_or_default();
+    let name = manifest::safe_file_name(base).filter(|n| manifest::is_book_name(n));
+    let Some(name) = name.filter(|_| meta.is_file()) else {
+      return Err(format!("Not a book: {}", item.path));
+    };
+    if meta.len() > manifest::MAX_BOOK_BYTES {
+      return Err(format!("Too big to share: {}", item.path));
+    }
+    let name = unique_name(&files, &name);
+    let format = name
+      .rsplit_once('.')
+      .map(|(_, ext)| ext.to_ascii_lowercase());
+    entries.push(Item {
+      kind: ItemKind::Book,
+      name: name.clone(),
+      size: meta.len(),
+      title: item.title.clone().filter(|t| !t.trim().is_empty()),
+      authors: item.authors.clone(),
+      format,
+      book_hash: crate::books::partial_md5_file(&path).ok(),
+      for_name: None,
+    });
+    files.push((name, path));
+  }
+  let manifest = Manifest {
+    version: manifest::MANIFEST_VERSION,
+    from: Sender {
+      name: from.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()),
+    },
+    created_at: chrono::Utc::now().to_rfc3339(),
+    items: entries,
+  };
+  Ok((manifest, files))
+}
+
+fn unique_name(files: &[(String, PathBuf)], name: &str) -> String {
+  let taken = |n: &str| files.iter().any(|(f, _)| f == n);
+  if !taken(name) {
+    return name.to_string();
+  }
+  let (stem, ext) = name
+    .rsplit_once('.')
+    .map(|(s, e)| (s, format!(".{e}")))
+    .unwrap_or((name, String::new()));
+  (1..)
+    .map(|i| format!("{stem}-{i}{ext}"))
+    .find(|n| !taken(n))
+    .unwrap_or_else(|| name.to_string())
+}
+
+/// Share books: their ticket, to give whom to get them.
+/// `expires_in`: seconds; 0 until stopped; none a day.
+#[tauri::command]
+pub async fn share_create(
+  p2p: State<'_, P2p>,
+  items: Vec<ShareItem>,
+  from_name: Option<String>,
+  expires_in: Option<i64>,
+) -> Result<ShareInfo> {
+  let (manifest, files) = manifest_of(&items, from_name)?;
+  let bytes = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
+  let titles = manifest
+    .items
+    .iter()
+    .map(|i| i.title.clone().unwrap_or_else(|| i.name.clone()))
+    .collect();
+  let mut inner = p2p.0.lock().await;
+  let node = p2p.node(&mut inner).await?;
+  let id = new_id();
+  let (root, hashes) = node.add_share(&id, bytes, &files).await?;
+  let ticket = format!("{TICKET_PREFIX}{}", node.ticket(root).await.encode_string());
+  let created_at = now();
+  let share = Share {
+    id,
+    root: root.to_hex().to_string(),
+    blobs: hashes.iter().map(|h| h.to_hex().to_string()).collect(),
+    titles,
+    ticket,
+    created_at,
+    expires_at: match expires_in {
+      None => Some(created_at + shares::DEFAULT_EXPIRES_IN),
+      Some(0) => None,
+      Some(secs) => Some(created_at + secs.max(60)),
+    },
+  };
+  let info = ShareInfo::from(&share);
+  inner.shares.list.push(share);
+  node.set_allow(inner.shares.allow(now()));
+  save_shares(&inner.shares);
+  Ok(info)
+}
+
+#[tauri::command]
+pub async fn share_list(p2p: State<'_, P2p>) -> Result<Vec<ShareInfo>> {
+  let inner = p2p.0.lock().await;
+  let now = now();
+  Ok(
+    inner
+      .shares
+      .list
+      .iter()
+      .filter(|s| s.is_active(now))
+      .map(ShareInfo::from)
+      .collect(),
+  )
+}
+
+/// Stop sharing: the ticket gets nothing any more.
+#[tauri::command]
+pub async fn share_revoke(p2p: State<'_, P2p>, id: String) -> Result<()> {
+  let mut inner = p2p.0.lock().await;
+  if inner.shares.remove(&id).is_none() {
+    return Ok(());
+  }
+  if let Some(node) = inner.node.clone() {
+    node.set_allow(inner.shares.allow(now()));
+    node.remove_share(&id).await?;
+  }
+  save_shares(&inner.shares);
+  Ok(())
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preview {
+  pub id: String,
+  pub manifest: Manifest,
+  /// the node id of the sender
+  pub peer: String,
+  pub path: PathKind,
+}
+
+/// What a ticket shares, asked of its sender; the books not got yet.
+#[tauri::command]
+pub async fn receive_preview(
+  p2p: State<'_, P2p>,
+  ticket: String,
+) -> Result<Preview> {
+  let ticket = parse_ticket(&ticket)?;
+  let node = {
+    let mut inner = p2p.0.lock().await;
+    p2p.node(&mut inner).await?
+  };
+  if ticket.addr().id.to_string() == node.id() {
+    return Err("This share is of this device".into());
+  }
+  // not holding the lock: the sender may be slow to answer
+  let pending = node.preview(&ticket).await?;
+  let id = new_id();
+  let preview = Preview {
+    id: id.clone(),
+    manifest: pending.manifest.clone(),
+    peer: pending.peer.clone(),
+    path: pending.path,
+  };
+  p2p.0.lock().await.pending.insert(id, Arc::new(pending));
+  Ok(preview)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Progress {
+  id: String,
+  done: u64,
+  total: u64,
+}
+
+/// Get the books previewed into the inbox, telling the progress by
+/// `p2p://progress`; the files there, to import, then `receive_clear`.
+#[tauri::command]
+pub async fn receive_start(
+  app: AppHandle,
+  p2p: State<'_, P2p>,
+  id: String,
+) -> Result<Vec<Received>> {
+  if !is_id(&id) {
+    return Err("No such share".into());
+  }
+  let (node, pending) = {
+    let inner = p2p.0.lock().await;
+    let pending = inner.pending.get(&id).cloned().ok_or("No such share")?;
+    (inner.node.clone().ok_or("Sharing has stopped")?, pending)
+  };
+  let inbox = p2p_dir()?.join("inbox").join(&id);
+  let total: u64 = pending.manifest.items.iter().map(|i| i.size).sum();
+  let task_id = id.clone();
+  let task = tauri::async_runtime::spawn(async move {
+    let mut last = std::time::Instant::now();
+    node
+      .receive(&pending, &inbox, |done| {
+        if last.elapsed() >= Duration::from_millis(200) {
+          last = std::time::Instant::now();
+          let _ = app.emit(
+            PROGRESS_EVENT,
+            Progress {
+              id: task_id.clone(),
+              done,
+              total,
+            },
+          );
+        }
+      })
+      .await
+  });
+  p2p
+    .0
+    .lock()
+    .await
+    .receiving
+    .insert(id.clone(), task.inner().abort_handle());
+  let res = task.await;
+  let mut inner = p2p.0.lock().await;
+  inner.receiving.remove(&id);
+  inner.pending.remove(&id);
+  match res {
+    Ok(res) => res,
+    Err(_) => Err("Canceled".into()),
+  }
+}
+
+/// Stop getting a share, or forget its preview.
+#[tauri::command]
+pub async fn receive_cancel(p2p: State<'_, P2p>, id: String) -> Result<()> {
+  let mut inner = p2p.0.lock().await;
+  if let Some(task) = inner.receiving.remove(&id) {
+    task.abort();
+  }
+  inner.pending.remove(&id);
+  drop(inner);
+  receive_clear(id).await
+}
+
+/// The books received forgotten, once imported.
+#[tauri::command]
+pub async fn receive_clear(id: String) -> Result<()> {
+  if !is_id(&id) {
+    return Ok(());
+  }
+  let dir = p2p_dir()?.join("inbox").join(&id);
+  if dir.exists() {
+    std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+  }
+  Ok(())
+}
+
+/// The inbox: what a crash may have left there
+pub fn clear_inbox() {
+  if let Ok(dir) = p2p_dir() {
+    let inbox: &Path = &dir.join("inbox");
+    if inbox.exists() {
+      let _ = std::fs::remove_dir_all(inbox);
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn parses_tickets_with_or_without_prefix() {
+    assert!(parse_ticket("hello").is_err());
+    assert!(parse_ticket("mdsilo:blobxyz").is_err());
+    let addr = iroh::EndpointAddr::new(iroh::SecretKey::generate().public());
+    let ticket = BlobTicket::new(
+      addr,
+      iroh_blobs::Hash::new(b"x"),
+      iroh_blobs::BlobFormat::HashSeq,
+    );
+    let text = ticket.encode_string();
+    assert_eq!(parse_ticket(&text).unwrap().hash(), ticket.hash());
+    assert_eq!(
+      parse_ticket(&format!("  {TICKET_PREFIX}{text}\n"))
+        .unwrap()
+        .hash(),
+      ticket.hash()
+    );
+  }
+
+  #[test]
+  fn tells_ids() {
+    assert!(is_id(&new_id()));
+    assert_ne!(new_id(), new_id());
+    assert!(!is_id("../x"));
+    assert!(!is_id(""));
+  }
+
+  #[test]
+  fn makes_the_manifest_of_books() {
+    let dir = std::env::temp_dir()
+      .join(format!("mdsilo-p2p-manifest-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("x")).unwrap();
+    let a = dir.join("a.epub");
+    let b = dir.join("x").join("a.epub");
+    std::fs::write(&a, b"one").unwrap();
+    std::fs::write(&b, b"two!").unwrap();
+    let item = |p: &Path| ShareItem {
+      path: p.to_string_lossy().into(),
+      title: Some("T".into()),
+      authors: vec![],
+    };
+    let (m, files) =
+      manifest_of(&[item(&a), item(&b)], Some(" Bo ".into())).unwrap();
+    assert_eq!(m.from.name.as_deref(), Some("Bo"));
+    assert_eq!(
+      files.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+      ["a.epub", "a-1.epub"]
+    );
+    assert_eq!(m.items[1].size, 4);
+    assert_eq!(m.items[0].format.as_deref(), Some("epub"));
+    assert!(m.items[0].book_hash.is_some());
+    let txt = dir.join("n.txt");
+    std::fs::write(&txt, b"x").unwrap();
+    assert!(manifest_of(&[item(&txt)], None).is_err());
+    assert!(manifest_of(&[item(&dir.join("missing.epub"))], None).is_err());
+    assert!(manifest_of(&[], None).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
+}
