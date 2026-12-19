@@ -12,6 +12,7 @@
 #[cfg(target_os = "macos")]
 mod avspeech;
 mod edge;
+mod edge_token;
 mod online;
 mod piper;
 #[cfg(target_os = "linux")]

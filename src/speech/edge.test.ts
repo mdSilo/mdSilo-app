@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  audioOf,
-  EDGE_DEFAULT_VOICE,
-  edgeSsml,
-  edgeVoiceFor,
-  secMsGec,
-} from "./edge";
+import { audioOf, EDGE_DEFAULT_VOICE, edgeSsml, edgeVoiceFor } from "./edge";
+import { secMsGec } from "./edgeToken";
 
 const message = (header: string, body: number[] = []) => {
   const head = new TextEncoder().encode(header);
@@ -17,14 +12,15 @@ const message = (header: string, body: number[] = []) => {
 };
 
 describe("edge speech", () => {
-  it("makes the token of the time, as the Rust side", async () => {
-    expect(await secMsGec(1_700_000_100)).toBe(
-      "AE4CF72E466874182A75878E20EADA83D29A1C12CAD9C3E0E014CCE0BFA55880",
+  it("makes the token of the time, as the Rust side", () => {
+    const token = (secs: number) =>
+      secMsGec(secs, "6A5AA1D4EAFF4E9FB37E23D68491D6F4");
+    // the same in src-tauri/src/tts/edge_token.rs
+    expect(token(1_700_000_100)).toBe(
+      "0919602B5750900A-EC9DD394F23CB5635CF62A0E8E24136DCD32B26D10C543B10082E482D7516397",
     );
-    expect(await secMsGec(1_700_000_399)).toBe(await secMsGec(1_700_000_100));
-    expect(await secMsGec(1_700_000_400)).not.toBe(
-      await secMsGec(1_700_000_100),
-    );
+    expect(token(1_700_000_399)).toBe(token(1_700_000_100));
+    expect(token(1_700_000_400)).not.toBe(token(1_700_000_100));
   });
 
   it("takes the audio of the audio messages only", () => {

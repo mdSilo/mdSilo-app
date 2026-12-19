@@ -16,6 +16,11 @@ use tungstenite::{Message, WebSocket};
 use super::online::{checked, client, escape_xml, voice_for};
 use super::{Audio, Config, Engine, EngineInfo, Kind, Result, SpeakOptions, Voice};
 
+use super::edge_token;
+
+// What the service checks, as `edge-tts` sends it (src/edge_tts/constants.py
+// and drm.py): when the service refuses with a 403 and the clock is right,
+// one of these, or the token, has changed there.
 const HOST: &str = "speech.platform.bing.com";
 const TRUSTED_CLIENT_TOKEN: &str = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
 const CHROMIUM_FULL_VERSION: &str = "143.0.3650.75";
@@ -34,24 +39,17 @@ fn user_agent() -> String {
   )
 }
 
-/// The token the service asks, of the time rounded down to 5 minutes, in
-/// 100 ns since 1601.
-fn sec_ms_gec(unix_secs: i64) -> String {
-  use sha2::Digest;
-  let mut ticks = unix_secs + 11_644_473_600;
-  ticks -= ticks % 300;
-  let ticks = ticks as u128 * 10_000_000;
-  let hash = sha2::Sha256::digest(format!("{ticks}{TRUSTED_CLIENT_TOKEN}"));
-  crate::books::hex(&hash).to_uppercase()
-}
-
 fn query() -> String {
   let now = chrono::Utc::now().timestamp() + CLOCK_SKEW.load(Ordering::Relaxed);
   format!(
-    "TrustedClientToken={TRUSTED_CLIENT_TOKEN}&Sec-MS-GEC={}&Sec-MS-GEC-Version=1-{CHROMIUM_FULL_VERSION}",
-    sec_ms_gec(now)
+    "TrustedClientToken={TRUSTED_CLIENT_TOKEN}&Sec-MS-GEC={}&Sec-MS-GEC-Version={}-{CHROMIUM_FULL_VERSION}",
+    edge_token::sec_ms_gec(now, TRUSTED_CLIENT_TOKEN),
+    edge_token::VERSION
   )
 }
+
+/// A refusal of the service with the clock right: what it asks has changed.
+const REFUSED: &str = "Edge speech refused: 403. The service may have changed what it asks: update the app";
 
 /// An id never the same, as the hex of a UUID.
 fn uuid() -> String {
@@ -180,7 +178,7 @@ fn connect() -> std::result::Result<WebSocket<Box<dyn Stream>>, Refused> {
     ("Cache-Control", "no-cache".into()),
     ("Origin", ORIGIN.into()),
     ("User-Agent", user_agent()),
-    ("Accept-Encoding", "gzip, deflate, br".into()),
+    ("Accept-Encoding", "gzip, deflate, br, zstd".into()),
     ("Accept-Language", "en-US,en;q=0.9".into()),
     ("Cookie", format!("muid={muid};")),
   ] {
@@ -231,7 +229,7 @@ fn synthesize_ssml(ssml: &str) -> Result<Vec<u8>> {
     Err(Refused::Clock(skew)) => {
       CLOCK_SKEW.store(skew, Ordering::Relaxed);
       connect().map_err(|e| match e {
-        Refused::Clock(_) => "Edge speech refused: 403".to_string(),
+        Refused::Clock(_) => REFUSED.to_string(),
         Refused::Other(e) => e,
       })?
     }
@@ -338,23 +336,16 @@ impl Engine for Edge {
 mod tests {
   use super::*;
 
+  /// The real service, as it answers now: run by hand, or on a schedule,
+  /// to learn of a change before the users do:
+  /// `cargo test edge_service -- --ignored`
   #[test]
-  fn token_of_the_time() {
-    // the same 5 minutes, the same token
-    assert_eq!(sec_ms_gec(1_700_000_100), sec_ms_gec(1_700_000_399));
-    assert_ne!(sec_ms_gec(1_700_000_100), sec_ms_gec(1_700_000_400));
-    // as edge-tts makes it
-    let token = sec_ms_gec(1_700_000_100);
-    assert_eq!(
-      token,
-      "AE4CF72E466874182A75878E20EADA83D29A1C12CAD9C3E0E014CCE0BFA55880"
-    );
-    assert_eq!(token.len(), 64);
-    assert!(
-      token
-        .chars()
-        .all(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
-    );
+  #[ignore = "online"]
+  fn edge_service() {
+    let voices = Edge::default().voices(&Config::default()).unwrap();
+    assert!(voices.iter().any(|v| v.id == DEFAULT_VOICE));
+    let audio = synthesize_ssml(&ssml("Hello", "en-US", DEFAULT_VOICE)).unwrap();
+    assert!(audio.len() > 1000);
   }
 
   #[test]

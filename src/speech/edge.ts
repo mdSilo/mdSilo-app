@@ -1,3 +1,4 @@
+import { GEC_TOKEN_VERSION, secMsGec } from "./edgeToken";
 import type { SpeakOptions, Voice } from "./speech";
 
 /**
@@ -6,32 +7,18 @@ import type { SpeakOptions, Voice } from "./speech";
  * see src-tauri/src/tts/edge.rs.
  */
 
+// What the service checks, as `edge-tts` sends it (src/edge_tts/constants.py
+// and drm.py), the same as src-tauri/src/tts/edge.rs: when the service
+// refuses, one of these, or the token, has changed there.
 const HOST = "speech.platform.bing.com";
 const TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
-const GEC_VERSION = "1-143.0.3650.75";
+const CHROMIUM_FULL_VERSION = "143.0.3650.75";
 /** speaks every language: the voice when none of the language is known */
 export const EDGE_DEFAULT_VOICE = "en-US-AvaMultilingualNeural";
 const TIMEOUT = 30000;
 
-const hex = (bytes: ArrayBuffer) =>
-  [...new Uint8Array(bytes)]
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-
-/** The token the service asks, of the time rounded down to 5 minutes, in 100 ns since 1601. */
-export async function secMsGec(unixSecs: number): Promise<string> {
-  let ticks = Math.floor(unixSecs) + 11644473600;
-  ticks -= ticks % 300;
-  const text = `${BigInt(ticks) * BigInt(10000000)}${TRUSTED_CLIENT_TOKEN}`;
-  const hash = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(text),
-  );
-  return hex(hash).toUpperCase();
-}
-
-const query = async () =>
-  `TrustedClientToken=${TRUSTED_CLIENT_TOKEN}&Sec-MS-GEC=${await secMsGec(Date.now() / 1000)}&Sec-MS-GEC-Version=${GEC_VERSION}`;
+const query = () =>
+  `TrustedClientToken=${TRUSTED_CLIENT_TOKEN}&Sec-MS-GEC=${secMsGec(Date.now() / 1000, TRUSTED_CLIENT_TOKEN)}&Sec-MS-GEC-Version=${GEC_TOKEN_VERSION}-${CHROMIUM_FULL_VERSION}`;
 
 const uuid = () => crypto.randomUUID().replaceAll("-", "");
 
@@ -71,7 +58,7 @@ let voicesOnce: Promise<Voice[]> | undefined;
 export function edgeVoices(): Promise<Voice[]> {
   voicesOnce ??= (async () => {
     const resp = await fetch(
-      `https://${HOST}/consumer/speech/synthesize/readaloud/voices/list?${await query()}`,
+      `https://${HOST}/consumer/speech/synthesize/readaloud/voices/list?${query()}`,
     );
     if (!resp.ok) throw new Error(`Edge speech voices: ${resp.status}`);
     const list = (await resp.json()) as {
@@ -104,7 +91,7 @@ export function edgeVoiceFor(options: SpeakOptions, voices: Voice[]): string {
 
 /** The audio of the SSML, in MP3. */
 async function synthesize(ssml: string): Promise<Blob> {
-  const url = `wss://${HOST}/consumer/speech/synthesize/readaloud/edge/v1?${await query()}&ConnectionId=${uuid()}`;
+  const url = `wss://${HOST}/consumer/speech/synthesize/readaloud/edge/v1?${query()}&ConnectionId=${uuid()}`;
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(url);
     socket.binaryType = "arraybuffer";

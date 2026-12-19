@@ -59,7 +59,6 @@ ignore = "0.4.35"
 tungstenite = { version = "0.28.0", default-features = false, features = ["handshake"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-platform-verifier = "0.7.0"
-sha2 = "0.10.9"
 ## rss reader
 reqwest = { version = "0.13.5", features = ["json", "socks", "blocking"] }
 rss = { version = "2.0.12", features = ["serde"] }
