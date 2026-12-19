@@ -410,6 +410,7 @@ Two parts of §6 that M1 and M2 left out, and the rest of C2.
 
 - **Circles, the rest of C2** (§16.4, §16.7): filters by format and language in the circles' search, and the large-circle notice, as described there. Tests: Rust 36 in `p2p` (new: `filters_books`, and filtered searches and facets in `joins_publishes_and_searches`); frontend: `CirclesDialog.test.tsx` (filtering, filters hidden with nothing to choose, the notice above 500 members). Manual checklist: item 50.
 - **Decided against**: multi-source downloads for share codes (§13.5).
+- **The rustls warning** of M1 and M2 is gone: the Edge voices (`tts/edge.rs`) now use rustls' aws-lc-rs provider, already in the app through reqwest and iroh, instead of ring's deprecated one.
 
 ## 15. Tests
 
