@@ -3907,6 +3907,7 @@ dependencies = [
  "dom_query",
  "encoding_rs",
  "fancy-regex",
+ "flate2",
  "fontdb",
  "git2",
  "ignore",

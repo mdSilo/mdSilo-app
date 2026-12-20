@@ -43,6 +43,7 @@ tantivy-jieba = "0.21.0"
 fontdb = "0.24.0"
 # plugins installed from a .zip, see custom_plugins.rs
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs"] }
 # the books read for their metadata, cover and text, see ebook/; all pure
 # Rust, quick-xml, html5ever (by dom_query), url and encoding_rs are in the
 # tree already

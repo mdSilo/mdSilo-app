@@ -57,6 +57,10 @@ const MAX_BLOCKED: usize = 10_000;
 /// `MAX_ENTRIES` entries, fits in `MAX_FRAME`)
 /// (tiny in the tests: their syncs go in several frames)
 const BATCH_BYTES: usize = if cfg!(test) { 1500 } else { 4 << 20 };
+/// in the length of a frame: its bytes are deflated (to who reads them)
+const DEFLATED: u32 = 1 << 31;
+/// a frame smaller sent as it is: not worth deflating
+const DEFLATE_FROM: usize = if cfg!(test) { 64 } else { 1024 };
 /// the inviters of an invite kept, at most
 const MAX_INVITE_PEERS: usize = 8;
 const MAX_NAME_CHARS: usize = 80;
@@ -1444,6 +1448,9 @@ enum SyncMessage {
     /// version, which takes one frame
     #[serde(default)]
     batches: bool,
+    /// reads frames deflated; not told by older versions
+    #[serde(default)]
+    deflate: bool,
   },
   /// not a circle of this node's
   Unknown,
@@ -1459,6 +1466,9 @@ enum SyncMessage {
     /// takes the push in batches too
     #[serde(default)]
     batches: bool,
+    /// reads the push deflated
+    #[serde(default)]
+    deflate: bool,
   },
   /// the catalogs newer than the answerer has
   Push {
@@ -1488,16 +1498,56 @@ fn batches(catalogs: Vec<SignedCatalog>, most: usize) -> Vec<Vec<SignedCatalog>>
   out
 }
 
-async fn write_frame(send: &mut SendStream, msg: &SyncMessage) -> Result<()> {
+/// A message in a frame, deflated if the peer reads that and it is
+/// smaller so.
+async fn write_frame(
+  send: &mut SendStream,
+  msg: &SyncMessage,
+  deflate: bool,
+) -> Result<()> {
   let bytes = serde_json::to_vec(msg).map_err(err)?;
   if bytes.len() > MAX_FRAME {
     return Err("Catalog too big".into());
   }
-  send
-    .write_all(&(bytes.len() as u32).to_be_bytes())
+  let (bytes, flag) = if deflate && bytes.len() >= DEFLATE_FROM {
+    // megabytes deflated: not on the async threads
+    tokio::task::spawn_blocking(move || match deflated(&bytes) {
+      Some(small) if small.len() < bytes.len() => (small, DEFLATED),
+      _ => (bytes, 0),
+    })
     .await
-    .map_err(err)?;
+    .map_err(err)?
+  } else {
+    (bytes, 0)
+  };
+  let len = bytes.len() as u32 | flag;
+  send.write_all(&len.to_be_bytes()).await.map_err(err)?;
   send.write_all(&bytes).await.map_err(err)
+}
+
+fn deflated(bytes: &[u8]) -> Option<Vec<u8>> {
+  use std::io::Write;
+  let mut enc = flate2::write::DeflateEncoder::new(
+    Vec::with_capacity(bytes.len() / 4),
+    flate2::Compression::default(),
+  );
+  enc.write_all(bytes).ok()?;
+  enc.finish().ok()
+}
+
+/// Bytes deflated, inflated to `most` bytes at most: a small frame
+/// inflating to gigabytes refused, not taken.
+fn inflated(bytes: &[u8], most: usize) -> Result<Vec<u8>> {
+  use std::io::Read;
+  let mut out = Vec::with_capacity((bytes.len() * 4).min(most));
+  flate2::read::DeflateDecoder::new(bytes)
+    .take(most as u64 + 1)
+    .read_to_end(&mut out)
+    .map_err(err)?;
+  if out.len() > most {
+    return Err("Catalog too big".into());
+  }
+  Ok(out)
 }
 
 /// A message of at most `most` bytes, its room grown as its bytes come:
@@ -1506,7 +1556,9 @@ async fn read_frame(recv: &mut RecvStream, most: usize) -> Result<SyncMessage> {
   const CHUNK: usize = 64 * 1024;
   let mut len = [0u8; 4];
   recv.read_exact(&mut len).await.map_err(err)?;
-  let len = u32::from_be_bytes(len) as usize;
+  let len = u32::from_be_bytes(len);
+  let deflate = len & DEFLATED != 0;
+  let len = (len & !DEFLATED) as usize;
   if len > most {
     return Err("Catalog too big".into());
   }
@@ -1520,6 +1572,11 @@ async fn read_frame(recv: &mut RecvStream, most: usize) -> Result<SyncMessage> {
       .map_err(err)?
       .ok_or("The sync stopped short")?;
     bytes.extend_from_slice(&chunk[..n]);
+  }
+  if deflate {
+    bytes = tokio::task::spawn_blocking(move || inflated(&bytes, most))
+      .await
+      .map_err(err)??;
   }
   serde_json::from_slice(&bytes).map_err(err)
 }
@@ -1542,7 +1599,9 @@ pub async fn sync(
       circle: id.to_string(),
       have,
       batches: true,
+      deflate: true,
     },
+    false,
   )
   .await?;
   let got = match read_frame(&mut recv, MAX_FRAME).await? {
@@ -1551,6 +1610,7 @@ pub async fn sync(
       have,
       more,
       batches: takes_batches,
+      deflate,
     } => {
       let mut got = store.accept(id, catalogs);
       let mut more = more;
@@ -1572,7 +1632,8 @@ pub async fn sync(
         let last = push.len() - 1;
         for (i, catalogs) in push.into_iter().enumerate() {
           let more = i < last;
-          write_frame(&mut send, &SyncMessage::Push { catalogs, more }).await?;
+          write_frame(&mut send, &SyncMessage::Push { catalogs, more }, deflate)
+            .await?;
         }
       } else {
         // the first version: all in one frame
@@ -1580,7 +1641,7 @@ pub async fn sync(
           catalogs: push,
           more: false,
         };
-        write_frame(&mut send, &msg).await?;
+        write_frame(&mut send, &msg, false).await?;
       }
       got
     }
@@ -1678,13 +1739,14 @@ impl CircleProtocol {
       circle,
       have,
       batches: takes_batches,
+      deflate,
     } = msg
     else {
       conn.close(1u32.into(), b"bad request");
       return Ok(());
     };
     let Some(mine) = self.store.summary(&circle) else {
-      write_frame(&mut send, &SyncMessage::Unknown)
+      write_frame(&mut send, &SyncMessage::Unknown, false)
         .await
         .map_err(io)?;
       send.finish()?;
@@ -1710,8 +1772,9 @@ impl CircleProtocol {
         have: have.take().unwrap_or_default(),
         more: i < last,
         batches: true,
+        deflate: true,
       };
-      write_frame(&mut send, &msg).await.map_err(io)?;
+      write_frame(&mut send, &msg, deflate).await.map_err(io)?;
     }
     let mut changed = 0;
     loop {
@@ -1912,9 +1975,56 @@ pub mod tests {
       SyncMessage::Reply {
         more: false,
         batches: false,
+        deflate: false,
         ..
       }
     ));
+    let old: SyncMessage =
+      serde_json::from_str(r#"{"type":"hello","circle":"c","have":{}}"#).unwrap();
+    assert!(matches!(
+      old,
+      SyncMessage::Hello {
+        batches: false,
+        deflate: false,
+        ..
+      }
+    ));
+  }
+
+  #[test]
+  fn deflates_frames_and_refuses_bombs() {
+    // catalogs as they are: entries of books, signed
+    let catalog = |n: usize| {
+      let books: Vec<BookEntry> = (0..50)
+        .map(|i| entry(&format!("{:064x}", n * 100 + i), &format!("Book {n} {i}")))
+        .collect();
+      SignedCatalog {
+        payload: serde_json::to_string(&books).unwrap(),
+        membership: "m".repeat(88),
+        sig: format!("{n:0>88}"),
+      }
+    };
+    let msg = SyncMessage::Push {
+      catalogs: (0..20).map(catalog).collect(),
+      more: false,
+    };
+    let bytes = serde_json::to_vec(&msg).unwrap();
+    let small = deflated(&bytes).unwrap();
+    // catalogs are JSON much alike: far smaller
+    assert!(
+      small.len() * 4 < bytes.len(),
+      "{} of {}",
+      small.len(),
+      bytes.len()
+    );
+    assert_eq!(inflated(&small, bytes.len()).unwrap(), bytes);
+    // inflating past the room: refused, not grown
+    assert!(inflated(&small, bytes.len() - 1).is_err());
+    let bomb = deflated(&vec![b' '; 8 << 20]).unwrap();
+    assert!(bomb.len() < 64 << 10);
+    assert!(inflated(&bomb, 1 << 20).is_err());
+    // not deflate: refused
+    assert!(inflated(b"not deflated at all", 1 << 20).is_err());
   }
 
   #[test]

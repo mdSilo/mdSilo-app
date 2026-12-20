@@ -469,7 +469,7 @@ A circle is an **invite-only** group, such as a reading club, a lab, or friends.
 
 - A circle is an ed25519 key, and its public key is the circle id. Knowing the id lets a node sync the catalog (read); holding the secret key lets it publish (write), as with an iroh-docs namespace. Member invites carry the secret, read-only invites only the id.
 - Each member has an author key per circle. Its catalog (profile, books, and for the creator the circle's meta) is one signed document with a sequence number. It also carries a membership signature, by the circle's key over the author, so only a writer can make one. The keys of the table above become fields of that document: `meta` (the creator's only), `profile`, `books`.
-- Syncing (`mdsilo/circle/1`, one stream, framed JSON): the asking node sends what it has (author → seq), the other answers with the newer catalogs and what it has, and the asker pushes back what it has newer. Catalogs are verified on receipt and kept only if newer. The catalogs go in frames of about 4 MiB (`more` tells another follows; a catalog bigger than that alone), so a large circle still syncs; a node says in its `Hello` (and the answer in its `Reply`) that it takes batches, and a node of the first version, which does not, gets all in one frame as before. The first frame of a stranger is at most 2 MiB; a sync is answered within 180s, 32 at once at most. Not done: compression, and sending only what changed in a catalog (a book added re-sends the member's whole catalog).
+- Syncing (`mdsilo/circle/1`, one stream, framed JSON): the asking node sends what it has (author → seq), the other answers with the newer catalogs and what it has, and the asker pushes back what it has newer. Catalogs are verified on receipt and kept only if newer. The catalogs go in frames of about 4 MiB (`more` tells another follows; a catalog bigger than that alone), so a large circle still syncs; a node says in its `Hello` (and the answer in its `Reply`) that it takes batches, and a node of the first version, which does not, gets all in one frame as before. The first frame of a stranger is at most 2 MiB; a sync is answered within 180s, 32 at once at most. Frames are deflated (flate2) to a node that says in its `Hello` or `Reply` that it reads them (`deflate`): the high bit of a frame's length marks it, it is inflated to the frame limit at most, and a frame no smaller deflated, or under 1 KiB, goes as it is; a node of an older version is sent plain JSON. Not done: sending only what changed in a catalog (a book added re-sends the member's whole catalog, deflated); its design is in §16.11.
 - No gossip: a node syncs with the members it can reach (their node ids from the profiles, plus the inviter) when it starts, when it joins or publishes, and every 5 minutes. The bidirectional exchange spreads changes in both directions.
 
 ### 16.3 Catalog entry
@@ -564,3 +564,26 @@ As implemented: `circle_publish` takes library items (path, title, authors); `ci
 - **Unit tests**: entry parsing and limits, key conventions, entries of removed members not indexed, download permission checks.
 - **Integration tests**: three nodes in one process: A creates a circle and invites B and C, A publishes a book, C finds and downloads it; after A removes B, B's entries do not show for C, and B cannot download from C.
 - **Manual tests**: two machines, one circle; whether the catalog catches up after going offline and back; dropping one source mid-download in a multi-source transfer.
+
+### 16.11 Catalog diffs (design, not built)
+
+**Why**: a member adding or removing one book re-signs its whole catalog, and every sync sends it whole again. Deflated, a full catalog (10,000 entries, up to about 40 MiB of JSON) is still several MiB, sent to every member, by every member that relays it. A diff sends the few KiB that changed.
+
+**The constraint**: the author signs the exact bytes of `payload`. A receiver must end with those bytes, byte for byte, to check the signature; and the node sending a catalog has only its latest version, often not the author's (catalogs are relayed), so it cannot compute "what changed since your version".
+
+**Chosen: chunks of the payload, by content (rsync-like)**, in the sync protocol only. The catalog format, its signing and `FORMAT_VERSION` stay as they are.
+
+1. A payload is cut into chunks by content (a gear rolling hash, FastCDC style: 2 KiB at least, 8 KiB on average, 32 KiB at most, the parameters fixed by the protocol). A book added or removed changes the chunks around it and the head of the payload (`seq`, `updatedAt`); the rest cut the same way in both versions. Each chunk is named by its BLAKE3 hash, 16 bytes.
+2. Negotiated like batches and deflate: `Hello` and `Reply` get `chunks: 1`; a node not telling it gets whole catalogs, as now.
+3. Pull (the `Reply`): for a catalog newer than the asker's, where the asker has a version of that author (`have` names it) and the payload is over 64 KiB, the answerer sends a reference instead: `{ author, seq, len, membership, sig, chunks: [hash…] }` (10,000 entries: about 5,000 chunks, 80 KiB of hashes). Other catalogs go whole.
+4. The asker cuts the payloads it holds of the circle into chunks (any author: entries moved between catalogs are found too), looks up the hashes of each reference, and sends one `Want { chunks }` after the last `Reply` frame; the answerer sends `Chunks { data, more }` in batches of `BATCH_BYTES`, deflated like other frames.
+5. The asker puts each payload together, checks its length, then verifies it as any catalog: the author's signature over the whole payload is what makes it trusted, the chunk hashes only find bytes. A payload that does not verify (a chunk the answerer no longer has, a collision, a lie) is dropped, and the next sync with that node asks for the author whole (the author left out of `have`).
+6. Push stays whole, deflated: it needs one round trip more, and every node pulls on its own every few minutes, so the push only gets ahead of what the next pull brings.
+
+**Costs**: one round trip more per sync that uses references; cutting and hashing the payloads (BLAKE3 and the rolling hash over 40 MiB: tens of ms, in `spawn_blocking`, cacheable by author and seq); about 400 lines in `circle.rs`, and tests (a book added in the middle, at the end, removed; relayed catalogs; a chunk missing; a payload that does not verify; mixed versions).
+
+**Gain**: one book added to a catalog of 10,000 entries: about 80 KiB of hashes and 2–3 chunks, against several MiB deflated. Small catalogs (under 64 KiB) gain nothing and go whole.
+
+**Not chosen**:
+- Entry-level diffs (each entry with the `seq` it was added at, removals kept as tombstones, entries sorted so the payload can be built again): a new catalog format and `FORMAT_VERSION`, the payload rebuilt exactly by every version or the signature fails, tombstones to prune.
+- Keeping old versions of each catalog to diff against: the memory of each catalog several times over, and still nothing to diff against for a receiver further behind.
