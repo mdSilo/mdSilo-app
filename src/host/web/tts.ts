@@ -13,6 +13,7 @@ import {
   edgeSsml,
   edgeVoiceFor,
   edgeVoices,
+  isEdgeBrowser,
   keepAudioUrl,
 } from "@/speech/edge";
 import { KV, get, put } from "./idb";
@@ -128,7 +129,8 @@ const ENGINES: WebEngine[] = [
     kind: "audio",
     online: true,
     fields: [],
-    available: () => true,
+    // its speech answers only the Edge browser
+    available: () => isEdgeBrowser(),
     voices: () => edgeVoices(),
     audio: (text, options) => edgeAudioUrl(text, options),
   },

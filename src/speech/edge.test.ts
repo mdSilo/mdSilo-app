@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { audioOf, EDGE_DEFAULT_VOICE, edgeSsml, edgeVoiceFor } from "./edge";
+import {
+  audioOf,
+  EDGE_DEFAULT_VOICE,
+  edgeSsml,
+  edgeVoiceFor,
+  isEdgeBrowser,
+} from "./edge";
 import { secMsGec } from "./edgeToken";
 
 const message = (header: string, body: number[] = []) => {
@@ -21,6 +27,18 @@ describe("edge speech", () => {
     );
     expect(token(1_700_000_399)).toBe(token(1_700_000_100));
     expect(token(1_700_000_400)).not.toBe(token(1_700_000_100));
+  });
+
+  it("knows the browsers the service answers: Edge's only", () => {
+    const chrome =
+      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+    expect(isEdgeBrowser(chrome)).toBe(false);
+    expect(isEdgeBrowser(`${chrome} Edg/143.0.0.0`)).toBe(true);
+    expect(isEdgeBrowser(`${chrome} EdgA/143.0.0.0`)).toBe(true);
+    expect(isEdgeBrowser("Mozilla/5.0 (iPhone) EdgiOS/143.0.0.0")).toBe(true);
+    expect(
+      isEdgeBrowser("Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Firefox/140.0"),
+    ).toBe(false);
   });
 
   it("takes the audio of the audio messages only", () => {

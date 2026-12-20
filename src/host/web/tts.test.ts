@@ -12,7 +12,12 @@ beforeEach(async () => {
 const engine = async (id: string) =>
   (await ttsEngines()).find((e) => e.id === id)!;
 
-test("lists the online engines, Edge ready with no setting", async () => {
+test("lists the online engines, Edge ready with no setting in Edge", async () => {
+  // its speech answers only the Edge browser
+  expect((await engine("edge")).available).toBe(false);
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+    "Mozilla/5.0 (Windows NT 10.0) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0",
+  );
   const engines = await ttsEngines();
   expect(engines.map((e) => [e.id, e.available])).toEqual([
     ["edge", true],

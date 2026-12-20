@@ -17,6 +17,18 @@ const CHROMIUM_FULL_VERSION = "143.0.3650.75";
 export const EDGE_DEFAULT_VOICE = "en-US-AvaMultilingualNeural";
 const TIMEOUT = 30000;
 
+/**
+ * The service opens its WebSocket only to a User-Agent of a recent Edge
+ * (`Edg/`, `EdgA/`, `EdgiOS/`), whatever the origin; a page cannot set the
+ * User-Agent of a WebSocket, so of the browsers only Edge is answered. The
+ * voices list, a fetch, is answered to all.
+ */
+export const isEdgeBrowser = (userAgent = globalThis.navigator?.userAgent) =>
+  /\bEdg(A|iOS)?\//.test(userAgent ?? "");
+
+export const EDGE_BROWSER_ONLY =
+  "Microsoft Edge's free voices answer only the Edge browser: use them in the app or in Edge, or choose another engine";
+
 const query = () =>
   `TrustedClientToken=${TRUSTED_CLIENT_TOKEN}&Sec-MS-GEC=${secMsGec(Date.now() / 1000, TRUSTED_CLIENT_TOKEN)}&Sec-MS-GEC-Version=${GEC_TOKEN_VERSION}-${CHROMIUM_FULL_VERSION}`;
 
@@ -91,6 +103,7 @@ export function edgeVoiceFor(options: SpeakOptions, voices: Voice[]): string {
 
 /** The audio of the SSML, in MP3. */
 async function synthesize(ssml: string): Promise<Blob> {
+  if (!isEdgeBrowser()) throw new Error(EDGE_BROWSER_ONLY);
   const url = `wss://${HOST}/consumer/speech/synthesize/readaloud/edge/v1?${query()}&ConnectionId=${uuid()}`;
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(url);
@@ -128,9 +141,14 @@ async function synthesize(ssml: string): Promise<Blob> {
         if (audio) parts.push(audio);
       }
     };
-    // the browser tells no more: e.g. refused, or offline
+    // the browser tells no more: refused (a 403: an Edge too old, or the
+    // service changed what it asks), or offline
     socket.onerror = () =>
-      finish(new Error("Edge speech cannot be reached from this browser"));
+      finish(
+        new Error(
+          "Edge speech cannot be reached: offline, or refused (update Edge, or the service has changed)",
+        ),
+      );
     socket.onclose = () => finish();
   });
 }
