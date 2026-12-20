@@ -15,15 +15,45 @@ const SYNC_WAIT: Duration = Duration::from_secs(8);
 const PROBE_WAIT: Duration = Duration::from_secs(3);
 /// the most members probed at once
 const MOST_PROBED: usize = 20;
+/// the most members probed for who is online, in rounds of `MOST_PROBED`
+const MOST_PROBED_ONLINE: usize = 60;
+/// the holders of a book probed until so many are reached
+const ENOUGH_HOLDERS: usize = 4;
+/// the most members synced with each time: others the next time, the
+/// catalogs going on from member to member
+const MOST_SYNCED: usize = 24;
+/// syncs at once
+const SYNCS_AT_ONCE: usize = 16;
+/// the holders asked for a cover, at most
+const MOST_COVER_PEERS: usize = 6;
+
+/// The list in a random order: another part of a large circle each time.
+fn shuffled<T>(mut list: Vec<T>) -> Vec<T> {
+  use std::sync::atomic::{AtomicU64, Ordering};
+  static COUNT: AtomicU64 = AtomicU64::new(0);
+  let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default() as u64;
+  let mut x = nanos ^ COUNT.fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed) | 1;
+  for i in (1..list.len()).rev() {
+    // xorshift: not for secrets, only an order
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    list.swap(i, (x % (i as u64 + 1)) as usize);
+  }
+  list
+}
 
 /// A cover small enough for a catalog's blob: a JPEG, the smaller sizes
-/// tried until one fits.
-fn small_cover(path: &Path) -> Option<Vec<u8>> {
-  let (mut book, _) = crate::ebook::Book::open(path).ok()?;
-  let bytes = book.cover()?;
-  // not an image read here, or too many pixels to decode
-  crate::ebook::thumbnail(&bytes)?;
-  let image = image::load_from_memory(&bytes).ok()?;
+/// tried until one fits. Decoded once, if not too many pixels.
+fn small_cover(bytes: &[u8]) -> Option<Vec<u8>> {
+  let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+    .with_guessed_format()
+    .ok()?;
+  let (w, h) = reader.into_dimensions().ok()?;
+  if (w as u64).saturating_mul(h as u64) > crate::ebook::MAX_COVER_PIXELS {
+    return None;
+  }
+  let image = image::load_from_memory(bytes).ok()?;
   for (height, quality) in [(240, 75), (180, 65), (120, 55)] {
     let scale = (height as f64 / image.height() as f64).min(1.0);
     let w = ((image.width() as f64 * scale).round() as u32).max(1);
@@ -42,32 +72,84 @@ fn small_cover(path: &Path) -> Option<Vec<u8>> {
   None
 }
 
-/// Probe members at once: those reached, how; each told this node is a
-/// member, so it serves it the circle's books.
+/// A book of the library, checked and read to be published: before it is
+/// hashed, not too big, not under DRM; its language, cover and library id.
+struct Prepared {
+  name: String,
+  lang: Option<String>,
+  cover: Option<Vec<u8>>,
+  book_hash: Option<String>,
+}
+
+/// Blocking: file reads, a zip, an image decoded; off the async threads.
+fn prepare(path: &Path) -> Result<Prepared> {
+  let base = path
+    .file_name()
+    .and_then(|n| n.to_str())
+    .unwrap_or_default();
+  let name = manifest::safe_file_name(base)
+    .filter(|n| manifest::is_book_name(n) && path.is_file())
+    .ok_or_else(|| format!("Not a book: {}", path.display()))?;
+  let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+  if size > manifest::MAX_BOOK_BYTES {
+    return Err(format!("Too big to share: {}", path.display()));
+  }
+  if drm::is_protected(path) {
+    return Err(format!("{base} is protected by DRM: it cannot be shared"));
+  }
+  let (lang, cover) = match crate::ebook::Book::open(path) {
+    Ok((mut book, _)) => {
+      let lang = book
+        .meta(path)
+        .language
+        .and_then(|l| l.into_iter().find(|l| !l.trim().is_empty()));
+      (lang, book.cover().and_then(|b| small_cover(&b)))
+    }
+    Err(_) => (None, None),
+  };
+  Ok(Prepared {
+    name,
+    lang,
+    cover,
+    book_hash: crate::books::partial_md5_file(path).ok(),
+  })
+}
+
+/// Probe members, `MOST_PROBED` at once, in a random order, round after
+/// round until `enough` are reached or `most` probed: those reached, how;
+/// each told this node is a member, so it serves it the circle's books.
 async fn probe(
   node: &Arc<Node>,
   store: &Arc<CircleStore>,
   circle: &str,
   peers: Vec<EndpointAddr>,
+  enough: usize,
+  most: usize,
 ) -> HashMap<EndpointId, PathKind> {
-  let mut tasks = tokio::task::JoinSet::new();
-  for peer in peers.into_iter().take(MOST_PROBED) {
-    node.remember(&peer);
-    let (node, store, circle) = (node.clone(), store.clone(), circle.to_string());
-    tasks.spawn(async move {
-      let id = peer.id;
-      let kind =
-        tokio::time::timeout(PROBE_WAIT, node.probe_circle(&store, &circle, peer))
-          .await
-          .ok()
-          .and_then(|r| r.ok());
-      (id, kind)
-    });
-  }
   let mut reached = HashMap::new();
-  while let Some(Ok((id, kind))) = tasks.join_next().await {
-    if let Some(kind) = kind {
-      reached.insert(id, kind);
+  let peers: Vec<EndpointAddr> = shuffled(peers).into_iter().take(most).collect();
+  for round in peers.chunks(MOST_PROBED) {
+    let mut tasks = tokio::task::JoinSet::new();
+    for peer in round.iter().cloned() {
+      node.remember(&peer);
+      let (node, store, circle) = (node.clone(), store.clone(), circle.to_string());
+      tasks.spawn(async move {
+        let id = peer.id;
+        let kind =
+          tokio::time::timeout(PROBE_WAIT, node.probe_circle(&store, &circle, peer))
+            .await
+            .ok()
+            .and_then(|r| r.ok());
+        (id, kind)
+      });
+    }
+    while let Some(Ok((id, kind))) = tasks.join_next().await {
+      if let Some(kind) = kind {
+        reached.insert(id, kind);
+      }
+    }
+    if reached.len() >= enough {
+      break;
     }
   }
   reached
@@ -103,22 +185,30 @@ impl P2p {
       None => store.ids(),
     };
     let mut got = 0;
+    let at_once = Arc::new(tokio::sync::Semaphore::new(SYNCS_AT_ONCE));
     for id in ids {
       let mut tasks = tokio::task::JoinSet::new();
-      for peer in store.peers(&id, &me) {
+      // a large circle: some members each time, a few at once, not all
+      let mut peers = store.peers(&id, &me);
+      if peers.len() > MOST_SYNCED {
+        peers = shuffled(peers);
+        peers.truncate(MOST_SYNCED);
+      }
+      for peer in peers {
         node.remember(&peer);
         let (node, store, id) = (node.clone(), store.clone(), id.clone());
+        let at_once = at_once.clone();
         tasks.spawn(async move {
+          let _turn = at_once.acquire_owned().await.ok()?;
           tokio::time::timeout(SYNC_WAIT, node.sync_circle(&store, &id, peer))
             .await
             .ok()
             .and_then(|r| r.ok())
-            .unwrap_or(0)
         });
       }
       let mut changed = 0;
       while let Some(Ok(n)) = tasks.join_next().await {
-        changed += n;
+        changed += n.unwrap_or(0);
       }
       if changed > 0
         && let Some(app) = &app
@@ -235,58 +325,77 @@ pub async fn circle_publish(
   id: String,
   items: Vec<ShareItem>,
 ) -> Result<usize> {
-  let mut inner = p2p.0.lock().await;
-  if !inner.circles.writable(&id) {
-    return Err("This circle is read only for you".into());
-  }
-  let node = p2p.node(&mut inner).await?;
+  // the lock held only to get the node: books are big to read and hash
+  let (node, store, _busy) = {
+    let mut inner = p2p.0.lock().await;
+    if !inner.circles.writable(&id) {
+      return Err("This circle is read only for you".into());
+    }
+    let node = p2p.node(&mut inner).await?;
+    (node, inner.circles.clone(), inner.hold())
+  };
   let mut entries = Vec::new();
-  for item in &items {
-    let path = PathBuf::from(&item.path);
-    let base = path
-      .file_name()
-      .and_then(|n| n.to_str())
-      .unwrap_or_default();
-    let name = manifest::safe_file_name(base)
-      .filter(|n| manifest::is_book_name(n) && path.is_file())
-      .ok_or_else(|| format!("Not a book: {}", item.path))?;
-    if drm::is_protected(&path) {
-      return Err(format!("{base} is protected by DRM: it cannot be shared"));
+  // the blobs tagged by this call: untagged if it fails
+  let mut tagged = Vec::new();
+  let made: Result<()> = async {
+    for item in &items {
+      let path = PathBuf::from(&item.path);
+      let read = path.clone();
+      let book = tauri::async_runtime::spawn_blocking(move || prepare(&read))
+        .await
+        .map_err(|e| e.to_string())??;
+      let (hash, size) = node.add_book(&id, &path).await?;
+      tagged.push(hash);
+      if size > manifest::MAX_BOOK_BYTES {
+        return Err(format!("Too big to share: {}", item.path));
+      }
+      let cover = match book.cover {
+        Some(bytes) => {
+          let cover = node.add_cover(&id, bytes).await?;
+          tagged.push(cover);
+          Some(cover.to_hex().to_string())
+        }
+        None => None,
+      };
+      entries.push(BookEntry {
+        hash: hash.to_hex().to_string(),
+        title: item
+          .title
+          .clone()
+          .filter(|t| !t.trim().is_empty())
+          .unwrap_or_else(|| book.name.clone()),
+        authors: item.authors.clone(),
+        lang: book.lang,
+        format: book
+          .name
+          .rsplit_once('.')
+          .map(|(_, ext)| ext.to_ascii_lowercase()),
+        size,
+        book_hash: book.book_hash,
+        cover,
+        name: book.name,
+        published_at: chrono::Utc::now().to_rfc3339(),
+        text: String::new(),
+      });
     }
-    let (hash, size) = node.add_book(&id, &path).await?;
-    if size > manifest::MAX_BOOK_BYTES {
-      return Err(format!("Too big to share: {}", item.path));
-    }
-    let meta = crate::ebook::Book::open(&path)
-      .ok()
-      .map(|(book, _)| book.meta(&path));
-    let cover = match small_cover(&path) {
-      Some(bytes) => Some(node.add_cover(&id, bytes).await?.to_hex().to_string()),
-      None => None,
-    };
-    entries.push(BookEntry {
-      hash: hash.to_hex().to_string(),
-      title: item
-        .title
-        .clone()
-        .filter(|t| !t.trim().is_empty())
-        .unwrap_or_else(|| name.clone()),
-      authors: item.authors.clone(),
-      lang: meta
-        .and_then(|m| m.language)
-        .and_then(|l| l.into_iter().find(|l| !l.trim().is_empty())),
-      format: name
-        .rsplit_once('.')
-        .map(|(_, ext)| ext.to_ascii_lowercase()),
-      size,
-      book_hash: crate::books::partial_md5_file(&path).ok(),
-      cover,
-      name,
-      published_at: chrono::Utc::now().to_rfc3339(),
-    });
+    Ok(())
   }
-  let count = inner.circles.publish(&id, entries)?;
-  node.set_allow(inner.allow());
+  .await;
+  if let Err(e) = made {
+    // those published before (the same book again) keep their tag
+    let kept = store.my_keys();
+    for hash in tagged {
+      if !kept.contains(&format!("{id}/{}", hash.to_hex())) {
+        let _ = node.untag_book(&id, hash).await;
+      }
+    }
+    return Err(e);
+  }
+  let count = store.publish(&id, entries)?;
+  let inner = p2p.0.lock().await;
+  if let Some(node) = &inner.node {
+    node.set_allow(inner.allow());
+  }
   drop(inner);
   p2p.sync_later(id);
   Ok(count)
@@ -386,7 +495,8 @@ pub async fn circle_download(
   let task = tauri::async_runtime::spawn(async move {
     // who is online, how reached; also telling them this node is a member
     let addrs = peers.iter().map(|p| EndpointAddr::new(*p)).collect();
-    let reached = probe(&node, &store, &circle, addrs).await;
+    let reached =
+      probe(&node, &store, &circle, addrs, ENOUGH_HOLDERS, usize::MAX).await;
     if reached.is_empty() {
       return Err("No member holding this book is online".to_string());
     }
@@ -488,7 +598,8 @@ pub async fn circle_online(
     (p2p.node(&mut inner).await?, inner.circles.clone())
   };
   let peers = store.peers(&id, &node.id());
-  let reached = probe(&node, &store, &id, peers).await;
+  let reached =
+    probe(&node, &store, &id, peers, MOST_PROBED, MOST_PROBED_ONLINE).await;
   Ok(
     reached
       .into_iter()
@@ -557,6 +668,7 @@ pub async fn circle_cover(
   p2p: State<'_, P2p>,
   circle: String,
   hash: String,
+  online: Option<Vec<String>>,
 ) -> Result<String> {
   let (node, store) = {
     let mut inner = p2p.0.lock().await;
@@ -567,13 +679,34 @@ pub async fn circle_cover(
     .ok_or("This book is not in the circle any more")?;
   let cover = entry.cover.as_deref().ok_or("No cover")?;
   let cover = iroh_blobs::Hash::from_str(cover).map_err(|_| "No cover")?;
-  let peers: Vec<EndpointId> = holders
+  // the holders known online first, a few: not each offline one waited for
+  let online = online.unwrap_or_default();
+  let mut seen = HashSet::new();
+  let mut peers: Vec<EndpointId> = holders
     .iter()
     .filter_map(|h| EndpointId::from_str(h).ok())
+    .filter(|p| seen.insert(*p))
     .collect();
+  peers.sort_by_key(|p| !online.contains(&p.to_string()));
+  peers.truncate(MOST_COVER_PEERS);
   let bytes = node
     .small_blob(cover, &peers, circle::MAX_COVER_BYTES as u64)
     .await?;
   let data = base64::engine::general_purpose::STANDARD.encode(bytes);
   Ok(format!("data:image/jpeg;base64,{data}"))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn shuffles_lists() {
+    let list: Vec<u32> = (0..50).collect();
+    let mut once = shuffled(list.clone());
+    assert_ne!(once, list, "50! orders: the same one is not drawn");
+    once.sort();
+    assert_eq!(once, list);
+    assert!(shuffled(Vec::<u32>::new()).is_empty());
+  }
 }

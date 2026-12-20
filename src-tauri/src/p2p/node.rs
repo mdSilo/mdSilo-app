@@ -429,6 +429,17 @@ impl Node {
       .map_err(err)
   }
 
+  /// A blob of a circle left to the gc: its tag removed.
+  pub async fn untag_book(&self, circle_id: &str, hash: Hash) -> Result<()> {
+    self
+      .store
+      .tags()
+      .delete(format!("{CIRCLE_TAG}{circle_id}/{hash}"))
+      .await
+      .map_err(err)?;
+    Ok(())
+  }
+
   /// A cover (a small JPEG) put in the store for a circle, kept by its tag.
   pub async fn add_cover(&self, circle_id: &str, bytes: Vec<u8>) -> Result<Hash> {
     let tag = self.store.add_bytes(bytes).temp_tag().await.map_err(err)?;
@@ -1241,8 +1252,10 @@ fn guard(
           let ok = verdict != Verdict::Refused
             || (as_blob
               && peer.is_some_and(|peer| {
-                let synced = synced.lock().map(|s| s.clone()).unwrap_or_default();
-                circles.may_get(&hash, peer, &synced)
+                // borrowed, not copied at each request
+                let none = HashMap::new();
+                let synced = synced.lock();
+                circles.may_get(&hash, peer, synced.as_deref().unwrap_or(&none))
               }));
           let res = if ok {
             Ok(())

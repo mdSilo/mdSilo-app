@@ -57,6 +57,41 @@ describe("ShareDialog: sent to a device", () => {
     await userEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(await screen.findByText("Laptop")).toBeInTheDocument();
   });
+  it("stops sending when closed while waiting for the answer", async () => {
+    const sent: unknown[] = [];
+    const canceled: unknown[] = [];
+    const onClose = vi.fn();
+    mockInvoke(invoke, {
+      file_exist: false,
+      p2p_nearby: nearby,
+      // no answer yet
+      send_books: (args: Record<string, unknown>) => {
+        sent.push(args.id);
+        return new Promise(() => {});
+      },
+      send_cancel: (args: Record<string, unknown>) => {
+        canceled.push(args.id);
+      },
+    });
+    render(
+      <ShareDialog
+        books={[{ path: "/ws/reading/a.epub", title: "A Book" }]}
+        onClose={onClose}
+      />,
+    );
+    await userEvent.click(
+      screen.getByRole("tab", { name: "Send to a device" }),
+    );
+    await screen.findByText("Laptop");
+    await userEvent.click(screen.getAllByRole("button", { name: "Send" })[0]);
+    // waiting: not to switch to the share code meanwhile
+    expect(screen.getByRole("tab", { name: "Share code" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalled();
+    expect(sent).toHaveLength(1);
+    expect(typeof sent[0]).toBe("string");
+    expect(canceled).toEqual(sent);
+  });
 });
 
 describe("ShareDialog: share code", () => {

@@ -8,6 +8,7 @@ import {
   bookIdOf,
   importBookFile,
   readLibrary,
+  type Library,
 } from "@/reader/library/library";
 import { joinPath } from "@/workspace/util";
 import {
@@ -27,6 +28,7 @@ import {
   downloadFromCircle,
   downloadId,
   holdersOf,
+  holdersShown,
   inviteIn,
   inviteToCircle,
   joinCircle,
@@ -67,7 +69,6 @@ const keyOf = (b: CircleBook) => `${b.circle}/${b.hash}`;
 
 const exists = (filePath: string) =>
   invoke<boolean>("file_exist", { filePath }).catch(() => false);
-
 
 /** the values to choose from, the one chosen kept among them */
 const withChosen = (values: string[], chosen: string) =>
@@ -112,6 +113,12 @@ export default function CirclesDialog({
   const downloads = useRef(new Set<string>());
   // the last search asked: the results of an older one, slower, not shown
   const searches = useRef(0);
+  // the library, read once, again when books are added: not at each key
+  const lib = useRef<Promise<Library | undefined> | undefined>(undefined);
+  const library = useCallback(() => {
+    lib.current ??= readLibrary(ws).catch(() => undefined);
+    return lib.current;
+  }, [ws]);
 
   const selected = circles?.find((c) => c.id === circle);
 
@@ -137,17 +144,20 @@ export default function CirclesDialog({
     if (asked !== searches.current) return;
     setResults(found);
     if (all) setFacets(all);
-    const lib = await readLibrary(ws).catch(() => undefined);
+    const books = await library();
     // in the library, and its file on this device: the library syncs to
     // every device, its books may not
     const here = new Set<string>();
     for (const b of found) {
-      const id = lib && b.bookHash && bookIdOf(lib, b.bookHash);
-      const file = id ? lib.books[id]?.file : undefined;
+      const id = books && b.bookHash && bookIdOf(books, b.bookHash);
+      const file = id ? books.books[id]?.file : undefined;
       if (file && (await exists(joinPath(ws, file)))) here.add(keyOf(b));
     }
     if (asked === searches.current) setInLibrary(here);
-  }, [query, circle, format, lang, ws]);
+  }, [query, circle, format, lang, ws, library]);
+  // the search as it is now, for the events subscribed once
+  const searchNow = useRef(search);
+  searchNow.current = search;
 
   // who is online: probed, which also tells them this device is a member
   const ids = (circles ?? []).map((c) => c.id).join(" ");
@@ -174,16 +184,17 @@ export default function CirclesDialog({
     return () => clearTimeout(timer);
   }, [search]);
 
-  // catalogs synced: the list and the results anew
+  // catalogs synced: the list and the results anew; subscribed once, not
+  // again at each key typed
   useEffect(() => {
     const unlisten = onCircles(() => {
       void refresh();
-      void search();
+      void searchNow.current();
     });
     return () => {
       void unlisten.then((f) => f());
     };
-  }, [refresh, search]);
+  }, [refresh]);
 
   useEffect(() => {
     const unlisten = onProgress(({ id, done }) =>
@@ -232,6 +243,8 @@ export default function CirclesDialog({
         if (path) added.push(path);
       }
       await clearReceived(id);
+      // the library changed: read anew
+      lib.current = undefined;
       onAdded(added);
       setGot((all) => ({
         ...all,
@@ -469,6 +482,7 @@ export default function CirclesDialog({
                   owned={inLibrary.has(keyOf(book))}
                   got={got[keyOf(book)]}
                   reach={reachOf(book, online)}
+                  online={online}
                   canOffer={
                     circles?.some((c) => c.id === book.circle && !c.readOnly) ??
                     false
@@ -541,19 +555,47 @@ const reachLabel = (reach: PathKind | undefined) =>
         ? tk("Online, nearby")
         : tk("Online");
 
-function Cover({ book }: { book: CircleBook }) {
+/**
+ * The cover of a book, got once it is in view (not for each of hundreds of
+ * results at once), from its holders online first.
+ */
+function Cover({
+  book,
+  online,
+}: {
+  book: CircleBook;
+  online: Record<string, PathKind>;
+}) {
   const [url, setUrl] = useState<string | undefined>();
+  const [seen, setSeen] = useState(typeof IntersectionObserver === "undefined");
+  const box = useRef<HTMLDivElement>(null);
+  // the members online as they are now: not got anew when they change
+  const reached = useRef(online);
+  reached.current = online;
   useEffect(() => {
+    const el = box.current;
+    if (seen || !el) return;
+    const watch = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) setSeen(true);
+    });
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [seen]);
+  useEffect(() => {
+    if (!seen) return;
     let live = true;
-    void circleCover(book).then((u) => live && setUrl(u));
+    const ids = book.holders
+      .flatMap((h) => h.nodeIds)
+      .filter((n) => reached.current[n]);
+    void circleCover(book, ids).then((u) => live && setUrl(u));
     return () => {
       live = false;
     };
-  }, [book]);
+  }, [book, seen]);
   return url ? (
     <img src={url} alt="" className="object-cover w-8 h-12 rounded-sm" />
   ) : (
-    <div className="w-8 h-12 rounded-sm bg-base-300" aria-hidden />
+    <div ref={box} className="w-8 h-12 rounded-sm bg-base-300" aria-hidden />
   );
 }
 
@@ -563,6 +605,7 @@ function BookRow({
   owned,
   got,
   reach,
+  online,
   canOffer,
   onDownload,
   onOffer,
@@ -574,6 +617,8 @@ function BookRow({
   got?: Got;
   /** how its holders are reached, the best; none online if undefined */
   reach?: PathKind;
+  /** the members online, by node id */
+  online: Record<string, PathKind>;
   /** this device may offer books in its circle */
   canOffer: boolean;
   onDownload: (relayOk: boolean) => void;
@@ -581,10 +626,10 @@ function BookRow({
   onWithdraw: () => void;
 }) {
   const t = useT();
-  const holders = holdersOf(book);
+  const holders = holdersShown(holdersOf(book));
   return (
     <li className="flex items-start gap-2 p-2 rounded-md bg-base-200">
-      <Cover book={book} />
+      <Cover book={book} online={online} />
       <div className="flex-1 min-w-0">
         <p className="font-medium truncate">{book.title}</p>
         <p className="text-xs truncate text-base-content/60">
@@ -598,9 +643,16 @@ function BookRow({
             .join(" · ")}
         </p>
         <p className="text-xs truncate text-base-content/60">
-          {tn("Held by {names}", "Held by {names}", holders.length, {
-            names: holders.join(", "),
-          })}
+          {holders.others
+            ? tn(
+                "Held by {names} and {count} other",
+                "Held by {names} and {count} others",
+                holders.others,
+                { names: holders.names.join(", ") },
+              )
+            : tn("Held by {names}", "Held by {names}", holders.names.length, {
+                names: holders.names.join(", "),
+              })}
           {book.mine ? "" : ` · ${t(reachLabel(reach))}`}
           {owned ? ` · ${t("In your library")}` : ""}
         </p>
@@ -725,6 +777,13 @@ function JoinForm({
         autoFocus
         onChange={(e) => setText(e.target.value)}
       />
+      {text.trim() && !invite ? (
+        <p role="alert" className="text-xs text-error">
+          {t(
+            "This is not an invite to a circle: it begins with mdsilo-circle:",
+          )}
+        </p>
+      ) : null}
       <p className="text-xs text-base-content/60">
         {t(
           "Members see your display name, your node id and the books you offer; whom you get a book from sees your IP address. Members are responsible for what they share in a circle: share only books you have the right to share.",

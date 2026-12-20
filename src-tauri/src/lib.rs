@@ -183,6 +183,7 @@ pub fn run() {
       p2p::p2p_reset_identity,
       p2p::p2p_nearby,
       p2p::send_books,
+      p2p::send_cancel,
       p2p::offer_answer,
       p2p::circles::circle_list,
       p2p::circles::circle_create,

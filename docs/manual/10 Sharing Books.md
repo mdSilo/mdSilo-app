@@ -131,7 +131,7 @@ Under **More** in Settings, for this device:
 
 ## When something does not work
 
-- **No Share or Receive books button in the Library**: sharing is off. Turn it on in Settings > Sharing.
+- **No Sharing menu in the Library toolbar, or no Share button when books are selected**: sharing is off. Turn it on in Settings > Sharing.
 - **A code that gets nothing**: the share was stopped, expired, or used by as many devices as it allowed. Ask for a new one.
 - **The other device cannot be reached**: mdSilo must be open on it. Across networks, check that a relay is on (Settings > Sharing), or try both devices on the same network.
 - **A device is not in the nearby list**: turn on *Receive books sent by other devices* on it. Some networks (guest Wi-Fi, some offices) keep devices from seeing each other: add it to **My devices** by its node id instead.

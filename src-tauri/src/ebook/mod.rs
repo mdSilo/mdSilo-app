@@ -239,7 +239,7 @@ impl Book {
 /// src/reader/library/covers.ts.
 const COVER_HEIGHT: f64 = 320.0;
 /// Cap decoded cover dimensions to prevent OOM on malformed images.
-const MAX_COVER_PIXELS: u64 = 100_000_000;
+pub(crate) const MAX_COVER_PIXELS: u64 = 100_000_000;
 
 /// A smaller JPEG of a cover, as the webview makes them: transparent pixels
 /// black, as on a canvas. None if not an image read here (e.g. SVG).

@@ -152,21 +152,57 @@ export const rebuildCircle = (id: string) =>
   invoke<CircleInfo>("circle_rebuild", { id });
 
 const covers = new Map<string, Promise<string | undefined>>();
+/** covers not got, by key: when; not asked again for a while */
+const missed = new Map<string, number>();
+/** a cover not got is asked again after so long */
+export const COVER_RETRY_MS = 60_000;
+/** covers asked at once, at most: the others wait */
+const COVERS_AT_ONCE = 4;
+let asking = 0;
+const waiting: (() => void)[] = [];
 
-/** the cover of a book of a circle, a data URL; got once */
-export function circleCover(book: CircleBook): Promise<string | undefined> {
+async function inTurn<T>(work: () => Promise<T>): Promise<T> {
+  if (asking >= COVERS_AT_ONCE) {
+    await new Promise<void>((go) => waiting.push(go));
+  }
+  asking += 1;
+  try {
+    return await work();
+  } finally {
+    asking -= 1;
+    waiting.shift()?.();
+  }
+}
+
+/**
+ * The cover of a book of a circle, a data URL; got once, a few at once,
+ * from the holders online first (`online`: node ids). Not got: not asked
+ * again for a while.
+ */
+export function circleCover(
+  book: CircleBook,
+  online: string[] = [],
+): Promise<string | undefined> {
   if (!book.cover) return Promise.resolve(undefined);
   const key = book.cover;
+  const at = missed.get(key);
+  if (at !== undefined && Date.now() - at < COVER_RETRY_MS) {
+    return Promise.resolve(undefined);
+  }
   let got = covers.get(key);
   if (!got) {
-    got = invoke<string>("circle_cover", {
-      circle: book.circle,
-      hash: book.hash,
-    })
+    got = inTurn(() =>
+      invoke<string>("circle_cover", {
+        circle: book.circle,
+        hash: book.hash,
+        online,
+      }),
+    )
       .then((url) => url || undefined)
       .catch(() => {
         // a holder online later may send it
         covers.delete(key);
+        missed.set(key, Date.now());
         return undefined;
       });
     covers.set(key, got);
@@ -209,6 +245,17 @@ export function inviteIn(text: string): string | undefined {
 /** the people holding a book, as shown */
 export const holdersOf = (book: CircleBook) =>
   book.holders.map((h) => h.name || h.author.slice(0, 8));
+
+/** the holders shown: the first few, how many others */
+export const HOLDERS_SHOWN = 3;
+export function holdersShown(names: string[]) {
+  return names.length > HOLDERS_SHOWN + 1
+    ? {
+        names: names.slice(0, HOLDERS_SHOWN),
+        others: names.length - HOLDERS_SHOWN,
+      }
+    : { names, others: 0 };
+}
 
 /** how a member is reached, best first: a better path kept over a worse */
 const PATH_RANK: Record<PathKind, number> = {

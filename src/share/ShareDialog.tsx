@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { BaseModal } from "@/ui/BaseModal";
 import { Spinner } from "@/ui/ui";
 import { tk, tn, useT } from "@/i18n";
 import { annotationsPathOf } from "@/reader/annotations/annotations";
 import {
+  cancelSending,
   EXPIRIES,
   sendBooks,
   shareBooks,
@@ -15,6 +16,7 @@ import {
 import { useShareConfig, type Device } from "./config";
 import DevicePicker, { deviceName } from "./DevicePicker";
 import ShareCode from "./ShareCode";
+import { downloadId } from "./circles";
 
 const EXPIRY_LABELS: Record<number, string> = {
   [60 * 60]: tk("1 hour"),
@@ -97,6 +99,23 @@ export default function ShareDialog({
   const [share, setShare] = useState<ShareInfo | undefined>();
   const [error, setError] = useState("");
   const [stopped, setStopped] = useState(false);
+  // books being sent, waiting for the device: their id, to cancel
+  const sendingId = useRef<string | undefined>(undefined);
+
+  /** closed: books being sent not offered any more, their share stopped */
+  const close = () => {
+    if (sendingId.current)
+      void cancelSending(sendingId.current).catch(() => {});
+    sendingId.current = undefined;
+    onClose();
+  };
+  useEffect(
+    () => () => {
+      if (sendingId.current)
+        void cancelSending(sendingId.current).catch(() => {});
+    },
+    [],
+  );
 
   useEffect(() => {
     let live = true;
@@ -127,11 +146,14 @@ export default function ShareDialog({
     setSending(device);
     setError("");
     try {
-      const res = await sendBooks(items(), device.id, deviceName(device));
+      const id = downloadId();
+      sendingId.current = id;
+      const res = await sendBooks(items(), device.id, deviceName(device), id);
       setSent({ device, ...res });
     } catch (e) {
       setError(String(e));
     } finally {
+      sendingId.current = undefined;
       setSending(undefined);
     }
   };
@@ -171,7 +193,7 @@ export default function ShareDialog({
     <BaseModal
       title={tn("Share {count} book", "Share {count} books", books.length)}
       isOpen
-      handleClose={onClose}
+      handleClose={close}
       panelClassName="max-w-lg"
     >
       <div className="flex flex-col gap-3 text-left text-sm">
@@ -209,7 +231,7 @@ export default function ShareDialog({
                   {t("Back")}
                 </button>
               ) : null}
-              <button className="btn btn-sm btn-ghost" onClick={onClose}>
+              <button className="btn btn-sm btn-ghost" onClick={close}>
                 {t("Close")}
               </button>
             </div>
@@ -221,6 +243,7 @@ export default function ShareDialog({
                 role="tab"
                 className={`tab ${mode === "code" ? "tab-active" : ""}`}
                 aria-selected={mode === "code"}
+                disabled={!!sending || working}
                 onClick={() => setMode("code")}
               >
                 {t("Share code")}
@@ -229,6 +252,7 @@ export default function ShareDialog({
                 role="tab"
                 className={`tab ${mode === "device" ? "tab-active" : ""}`}
                 aria-selected={mode === "device"}
+                disabled={!!sending || working}
                 onClick={() => setMode("device")}
               >
                 {t("Send to a device")}
@@ -274,7 +298,7 @@ export default function ShareDialog({
                   )}
                 </p>
                 <div className="flex justify-end">
-                  <button className="btn btn-sm btn-ghost" onClick={onClose}>
+                  <button className="btn btn-sm btn-ghost" onClick={close}>
                     {t("Cancel")}
                   </button>
                 </div>
@@ -321,7 +345,7 @@ export default function ShareDialog({
                       <Spinner /> {t("Getting the books ready…")}
                     </span>
                   ) : null}
-                  <button className="btn btn-sm btn-ghost" onClick={onClose}>
+                  <button className="btn btn-sm btn-ghost" onClick={close}>
                     {t("Cancel")}
                   </button>
                   <button
@@ -339,7 +363,7 @@ export default function ShareDialog({
           <>
             <p>{t("Sharing stopped: the code gets nothing any more.")}</p>
             <div className="flex justify-end">
-              <button className="btn btn-sm btn-ghost" onClick={onClose}>
+              <button className="btn btn-sm btn-ghost" onClick={close}>
                 {t("Close")}
               </button>
             </div>
@@ -369,7 +393,7 @@ export default function ShareDialog({
               >
                 {t("Stop sharing")}
               </button>
-              <button className="btn btn-sm btn-ghost" onClick={onClose}>
+              <button className="btn btn-sm btn-ghost" onClick={close}>
                 {t("Close")}
               </button>
             </div>

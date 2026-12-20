@@ -98,6 +98,12 @@ export function SharingSettings() {
     }
   };
 
+  // changed here, not saved yet: told, not lost silently on closing
+  const dirty =
+    !!info &&
+    JSON.stringify({ ...draft, relayUrls: relayUrlsIn(urls) }) !==
+      JSON.stringify(info.config);
+
   if (!info) {
     return error ? (
       <p role="alert" className="text-sm text-error">
@@ -318,7 +324,11 @@ export function SharingSettings() {
         </p>
       ) : null}
       <div className="flex items-center justify-end gap-2">
-        {saved ? (
+        {dirty ? (
+          <span role="status" className="me-auto text-xs text-warning">
+            {t("Changes not saved yet")}
+          </span>
+        ) : saved ? (
           <span className="me-auto text-xs text-base-content/60">
             {t("Saved")}
           </span>

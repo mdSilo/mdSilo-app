@@ -86,12 +86,16 @@ describe("SharingSettings", () => {
     await userEvent.clear(id);
     await userEvent.type(id, "A".repeat(64));
     await userEvent.type(screen.getByLabelText("Name of the device"), "Phone");
+    expect(screen.queryByText("Changes not saved yet")).toBeNull();
     await userEvent.click(add);
+    // added to the draft only: told so, not lost silently
+    expect(screen.getByText("Changes not saved yet")).toBeInTheDocument();
     await userEvent.click(
       screen.getByLabelText("Receive books sent by other devices"),
     );
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByText("Saved");
+    expect(screen.queryByText("Changes not saved yet")).toBeNull();
     expect(saved[0].devices).toEqual([{ id: "a".repeat(64), name: "Phone" }]);
     expect(saved[0].listen).toBe(true);
   });

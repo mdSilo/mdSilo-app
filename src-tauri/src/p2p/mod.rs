@@ -79,6 +79,9 @@ struct Inner {
   receiving: HashMap<String, AbortHandle>,
   /// offers of others waiting for the user, by id
   offers: HashMap<String, oneshot::Sender<Answer>>,
+  /// books being sent to a device, by the id the frontend gave: waiting for
+  /// its answer (`Some`), or the share still being made (`None`)
+  sending: HashMap<String, Option<AbortHandle>>,
   /// a sweeper running
   sweeping: bool,
   /// the network changed while receiving: the node to start anew after
@@ -115,6 +118,7 @@ impl Inner {
       && self.pending.is_empty()
       && self.receiving.is_empty()
       && self.offers.is_empty()
+      && self.sending.is_empty()
       && !self.config.listen
       && self.circles.is_empty()
   }
@@ -721,7 +725,7 @@ pub async fn share_create(
   }
   Ok(
     p2p
-      .share(&items, from_name, expires_in, None, max, None)
+      .share(items, from_name, expires_in, None, max, None)
       .await?
       .0,
   )
@@ -731,22 +735,30 @@ impl P2p {
   /// A share made: its info, and the offer telling it to a device.
   async fn share(
     &self,
-    items: &[ShareItem],
+    items: Vec<ShareItem>,
     from_name: Option<String>,
     expires_in: Option<i64>,
     to: Option<String>,
     max_downloads: Option<u32>,
     for_node: Option<String>,
   ) -> Result<(ShareInfo, Offer)> {
-    let (name, default_expiry) = {
-      let inner = self.0.lock().await;
+    // the lock held only to get the node: books are big to read and hash
+    let (name, default_expiry, node, _busy) = {
+      let mut inner = self.0.lock().await;
+      let node = self.node(&mut inner).await?;
       let c = &inner.config;
       (
         from_name.unwrap_or_else(|| c.display_name.clone()),
         c.default_expiry,
+        node,
+        inner.hold(),
       )
     };
-    let (manifest, files) = manifest_of(items, Some(name))?;
+    // blocking: the files read (DRM, the library's id), off the async threads
+    let (manifest, files) =
+      tauri::async_runtime::spawn_blocking(move || manifest_of(&items, Some(name)))
+        .await
+        .map_err(|e| e.to_string())??;
     let bytes = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
     let titles: Vec<String> = manifest
       .items
@@ -754,12 +766,16 @@ impl P2p {
       .filter(|i| i.kind == ItemKind::Book)
       .map(|i| i.title.clone().unwrap_or_else(|| i.name.clone()))
       .collect();
-    let mut inner = self.0.lock().await;
-    let node = self.node(&mut inner).await?;
     let id = new_id();
     let (root, hashes) = node.add_share(&id, bytes, &files).await?;
     let ticket =
       format!("{TICKET_PREFIX}{}", node.ticket(root).await.encode_string());
+    let mut inner = self.0.lock().await;
+    // restarted meanwhile (settings changed): the code names the old node;
+    // its content, not in the list, left to the gc at the next start
+    if !inner.same_node(&node) {
+      return Err("Sharing was restarted: try again".into());
+    }
     let created_at = now();
     let share = Share {
       id,
@@ -1026,14 +1042,36 @@ pub async fn send_books(
   items: Vec<ShareItem>,
   to: String,
   to_name: Option<String>,
+  id: Option<String>,
 ) -> Result<Sent> {
   let peer = iroh::EndpointId::from_str(to.trim())
     .map_err(|_| "Not a node id".to_string())?;
   let label = to_name.filter(|n| !n.trim().is_empty()).unwrap_or(to);
+  // to cancel by `send_cancel`, if given
+  let id = id.filter(|i| is_id(i)).unwrap_or_else(new_id);
+  {
+    let mut inner = p2p.0.lock().await;
+    if inner.sending.contains_key(&id) {
+      return Err("These books are being sent already".into());
+    }
+    inner.sending.insert(id.clone(), None);
+  }
+  let sent = send(&p2p, items, peer, label, &id).await;
+  p2p.0.lock().await.sending.remove(&id);
+  sent
+}
+
+async fn send(
+  p2p: &P2p,
+  items: Vec<ShareItem>,
+  peer: iroh::EndpointId,
+  label: String,
+  id: &str,
+) -> Result<Sent> {
   let (info, offer) = p2p
     // for that device only: got once, by it alone
     .share(
-      &items,
+      items,
       None,
       Some(SENT_EXPIRES_IN),
       Some(label),
@@ -1041,18 +1079,34 @@ pub async fn send_books(
       Some(peer.to_string()),
     )
     .await?;
-  let node = p2p
-    .0
-    .lock()
-    .await
-    .node
-    .clone()
-    .ok_or("Sharing has stopped")?;
+  let node = {
+    let inner = p2p.0.lock().await;
+    let node = inner.node.clone();
+    // canceled while the share was being made
+    if !inner.sending.contains_key(id) {
+      drop(inner);
+      p2p.stop(&info.id).await;
+      return Err("Canceled".into());
+    }
+    node
+  };
+  let Some(node) = node else {
+    p2p.stop(&info.id).await;
+    return Err("Sharing has stopped".into());
+  };
   if peer == node.endpoint_id() {
     p2p.stop(&info.id).await;
     return Err("This is this device".into());
   }
-  let answer = node.offer(iroh::EndpointAddr::new(peer), offer).await;
+  let task = tauri::async_runtime::spawn(async move {
+    node.offer(iroh::EndpointAddr::new(peer), offer).await
+  });
+  match p2p.0.lock().await.sending.get_mut(id) {
+    Some(entry) => *entry = Some(task.inner().abort_handle()),
+    // canceled just now
+    None => task.abort(),
+  }
+  let answer = task.await.unwrap_or_else(|_| Err("Canceled".into()));
   match answer {
     Ok(a) if a.accepted => Ok(Sent {
       accepted: true,
@@ -1070,6 +1124,16 @@ pub async fn send_books(
       Err(e)
     }
   }
+}
+
+/// Stop sending books to a device, by the id given to `send_books`: not
+/// offered any more, the share stopped (accepted later, nothing comes).
+#[tauri::command]
+pub async fn send_cancel(p2p: State<'_, P2p>, id: String) -> Result<()> {
+  if let Some(Some(task)) = p2p.0.lock().await.sending.remove(&id) {
+    task.abort();
+  }
+  Ok(())
 }
 
 impl P2p {

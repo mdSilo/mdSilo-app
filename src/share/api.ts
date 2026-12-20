@@ -141,8 +141,17 @@ export type Sent = {
 export const nearbyDevices = () => invoke<NearbyDevice[]>("p2p_nearby");
 
 /** Books sent to a device, its answer waited for (up to two minutes). */
-export const sendBooks = (items: ShareItem[], to: string, toName?: string) =>
-  invoke<Sent>("send_books", { items, to, toName });
+/** `id`: to cancel by `cancelSending` while waiting for the device */
+export const sendBooks = (
+  items: ShareItem[],
+  to: string,
+  toName?: string,
+  id?: string,
+) => invoke<Sent>("send_books", { items, to, toName, id });
+
+/** books being sent not offered any more, their share stopped */
+export const cancelSending = (id: string) =>
+  invoke<void>("send_cancel", { id });
 
 export const answerOffer = (id: string, accept: boolean) =>
   invoke<void>("offer_answer", { id, accept });

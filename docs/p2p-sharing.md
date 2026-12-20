@@ -73,10 +73,17 @@ As implemented: sharing and receiving live in `node.rs` (with the path watching)
   secret.key     the node's secret key (0600)
   blobs/         iroh-blobs store: only what is being shared or received
   shares.json    books being shared: id, hashes, expiry, download count
-  docs/          iroh-docs store: circle catalogs (§16)
-  circles.json   circles joined: name, namespace id, capability, books published
-  circles-index/ tantivy index of circle catalogs (can be rebuilt any time)
+  config.json    Settings > Sharing (§8)
+  inbox/<id>/    books being received, until imported into the workspace;
+                 cleared at start, and after an import or a failure
+  circles/<id>/  one dir per circle joined (§16), the id is the circle's public key
+    circle.json  name, key, the members' and my settings
+    catalogs/    the signed catalog of each member, one file each
+    nodes.json   the devices each member has used, so a book a member got is
+                 served to that member's other devices
 ```
+
+As built: the circles do not use iroh-docs nor tantivy as first planned: catalogs are signed JSON files synced over `mdsilo/circle/1`, searched in memory (§16.2, §16.4).
 
 The secret key must not go into the workspace: the workspace syncs to other devices over git, and **two devices would become the same node**.
 
@@ -200,7 +207,7 @@ Then choose *My own relays* with `https://relay.example.com`. Both sides need a 
 | `p2p_config` / `p2p_set_config` | settings → `{ config, nodeId, waiting }` | turning sharing off stops the node; changing relays or lookup restarts it (after the transfers going on) |
 | `p2p_reset_identity` | → `{ config, nodeId, waiting }` | stops every share, a new key |
 | `p2p_nearby` | → `{ id, name, accepting, mine }[]` | the mdSilo devices found by mDNS, each asked for a hello; starts the node |
-| `send_books` | `items, to, toName` → `{ accepted, reason }` | a share for an hour, offered to the node `to`; waits for its answer (up to 2 minutes), stops the share if not accepted |
+| `send_books` | `items, to, toName, id?` → `{ accepted, reason }` | a share for an hour, offered to the node `to`; waits for its answer (up to 2 minutes), stops the share if not accepted |
 | `offer_answer` | `id, accept` | answers an offer told by the `p2p://offer` event `{ id, from, fromName, mine, titles, size, ticket }` |
 | `share_create` | `items, fromName, expiresIn, maxDownloads` → `Share` | items: library books (path relative to the workspace, title, authors, annotations or not) |
 | `share_list` | → `Share[]` | |
@@ -208,6 +215,9 @@ Then choose *My own relays* with `https://relay.example.com`. Both sides need a 
 | `receive_preview` | `ticket` → `{ id, manifest, peer, path }` | starts the node if needed; the frontend marks the books in the library |
 | `receive_start` | `id, relayOk, items` → `Received[]` | `items`: the names of the manifest items to get, all if left out; progress `{ id, done, total, path }` through the `p2p://progress` event |
 | `receive_cancel` | `id` | |
+| `receive_clear` | `id` | deletes `inbox/<id>/` once the books are imported, or after a failure |
+| `send_cancel` | `id` | the `id` given to `send_books`: stops waiting for the answer and stops the share |
+| `p2p_qr` | `text` → SVG | the QR code of a share code or an invite |
 
 **Node lifecycle**: `State<P2p>` holds `Mutex<Option<Node>>`. The Endpoint and Router (with the blobs protocol) are created on first need; when the user turns sharing off, when nothing is being shared or received, or when the app quits, the Router is shut down so peers learn quickly that the connection is gone.
 

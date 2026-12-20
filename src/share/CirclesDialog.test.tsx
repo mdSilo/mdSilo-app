@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { mockInvoke } from "@/testUtils";
 import { RELAY_STOP } from "./api";
 import type { CircleBook, CircleInfo } from "./circles";
-import { bestPaths, inviteIn } from "./circles";
+import { bestPaths, holdersShown, inviteIn } from "./circles";
 import CirclesDialog from "./CirclesDialog";
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -71,6 +71,19 @@ describe("inviteIn", () => {
   });
 });
 
+describe("holdersShown", () => {
+  it("names a few holders, and counts the others", () => {
+    expect(holdersShown(["A", "B", "C", "D"])).toEqual({
+      names: ["A", "B", "C", "D"],
+      others: 0,
+    });
+    expect(holdersShown(["A", "B", "C", "D", "E", "F"])).toEqual({
+      names: ["A", "B", "C"],
+      others: 3,
+    });
+  });
+});
+
 describe("CirclesDialog", () => {
   beforeEach(() => {
     importBookFile.mockImplementation(async () => "/ws/reading/Moby Dick.epub");
@@ -122,7 +135,16 @@ describe("CirclesDialog", () => {
     await userEvent.click(
       await screen.findByRole("button", { name: "Join a circle" }),
     );
-    await userEvent.type(screen.getByLabelText("Invite"), `here: ${INVITE}`);
+    const invite = screen.getByLabelText("Invite");
+    // a share code pasted by mistake: told, not just a button disabled
+    await userEvent.type(invite, "mdsilo:blobx");
+    expect(
+      screen.getByText(/This is not an invite to a circle/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Join" })).toBeDisabled();
+    await userEvent.clear(invite);
+    await userEvent.type(invite, `here: ${INVITE}`);
+    expect(screen.queryByText(/This is not an invite to a circle/)).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Join" }));
     expect(await screen.findByText("Whales")).toBeInTheDocument();
     expect(joined).toEqual([INVITE]);

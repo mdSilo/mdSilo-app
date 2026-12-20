@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::mpsc;
 
 pub const ALPN: &[u8] = b"mdsilo/circle/1";
@@ -134,6 +134,10 @@ pub struct BookEntry {
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub cover: Option<String>,
   pub published_at: String,
+  /// title, authors and file name, lower case: what a search matches, made
+  /// once when the entry is checked, not at each search
+  #[serde(skip)]
+  pub text: String,
 }
 
 impl BookEntry {
@@ -165,6 +169,12 @@ impl BookEntry {
       book_hash: self.book_hash.clone().filter(|h| h.len() <= 64),
       cover: self.cover.clone().filter(|c| is_hash(c)),
       published_at: clean(&self.published_at, 40),
+      text: String::new(),
+    };
+    let entry = Self {
+      text: format!("{} {} {}", entry.title, entry.authors.join(" "), entry.name)
+        .to_lowercase(),
+      ..entry
     };
     let bytes = serde_json::to_vec(&entry).ok()?;
     (bytes.len() <= MAX_ENTRY_BYTES).then_some(entry)
@@ -596,7 +606,88 @@ fn same_book(a: &BookEntry, b: &BookEntry) -> bool {
 /// The circles of this device, on disk and in memory
 pub struct CircleStore {
   dir: PathBuf,
-  circles: Mutex<HashMap<String, CircleData>>,
+  circles: RwLock<HashMap<String, CircleData>>,
+  /// what `may_get` looks up, made again from `circles` on every change
+  index: RwLock<ServeIndex>,
+}
+
+/// Who may get the blobs this device publishes, looked up by hash: asked
+/// on every request of a peer, the circles not walked then.
+#[derive(Debug, Default)]
+struct ServeIndex {
+  /// blob (book or cover) → the circles this device publishes it in
+  published: HashMap<String, Vec<String>>,
+  /// by circle: the nodes of its members
+  members: HashMap<String, HashSet<String>>,
+  /// by circle: the nodes ever told by members removed
+  removed: HashMap<String, HashSet<String>>,
+}
+
+impl ServeIndex {
+  fn of(circles: &HashMap<String, CircleData>) -> Self {
+    let mut index = Self::default();
+    for (id, data) in circles {
+      let me = data.state.author_id();
+      let Some((_, mine)) = data.catalogs.get(&me) else {
+        continue;
+      };
+      if mine.books.is_empty() {
+        continue;
+      }
+      for entry in &mine.books {
+        for hash in hashes_of(entry) {
+          let ids = index.published.entry(hash).or_default();
+          if !ids.contains(id) {
+            ids.push(id.clone());
+          }
+        }
+      }
+      // by any node its catalogs ever told: a catalog of a member removed,
+      // telling no node now, would let its old ones through
+      let mut removed = HashSet::new();
+      for author in data.blocked() {
+        removed.extend(data.nodes.get(author).into_iter().flatten().cloned());
+        if let Some((_, b)) = data.catalogs.get(author) {
+          removed.extend(b.profile.node_ids.iter().cloned());
+        }
+      }
+      let members = data
+        .members()
+        .flat_map(|b| b.profile.node_ids.iter().cloned())
+        .collect();
+      index.members.insert(id.clone(), members);
+      index.removed.insert(id.clone(), removed);
+    }
+    index
+  }
+}
+
+/// The circles locked to change: the index is made again once let go.
+struct Write<'a> {
+  circles: std::sync::RwLockWriteGuard<'a, HashMap<String, CircleData>>,
+  index: &'a RwLock<ServeIndex>,
+}
+
+impl std::ops::Deref for Write<'_> {
+  type Target = HashMap<String, CircleData>;
+  fn deref(&self) -> &Self::Target {
+    &self.circles
+  }
+}
+
+impl std::ops::DerefMut for Write<'_> {
+  fn deref_mut(&mut self) -> &mut Self::Target {
+    &mut self.circles
+  }
+}
+
+impl Drop for Write<'_> {
+  fn drop(&mut self) {
+    // made while the circles are still locked: no change missed, nor two
+    // indexes made at once out of order
+    let index = ServeIndex::of(&self.circles);
+    *self.index.write().unwrap_or_else(|e| e.into_inner()) = index;
+  }
 }
 
 fn now_rfc3339() -> String {
@@ -616,12 +707,22 @@ impl CircleStore {
     }
     Self {
       dir: dir.to_path_buf(),
-      circles: Mutex::new(circles),
+      index: RwLock::new(ServeIndex::of(&circles)),
+      circles: RwLock::new(circles),
     }
   }
 
-  fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, CircleData>> {
-    self.circles.lock().unwrap_or_else(|e| e.into_inner())
+  /// to change the circles: one at a time; the index follows
+  fn lock(&self) -> Write<'_> {
+    Write {
+      circles: self.circles.write().unwrap_or_else(|e| e.into_inner()),
+      index: &self.index,
+    }
+  }
+
+  /// to read them: searches and the checks of downloads at once
+  fn read(&self) -> std::sync::RwLockReadGuard<'_, HashMap<String, CircleData>> {
+    self.circles.read().unwrap_or_else(|e| e.into_inner())
   }
 
   fn circle_dir(&self, id: &str) -> PathBuf {
@@ -629,21 +730,21 @@ impl CircleStore {
   }
 
   pub fn is_empty(&self) -> bool {
-    self.lock().is_empty()
+    self.read().is_empty()
   }
 
   pub fn ids(&self) -> Vec<String> {
-    self.lock().keys().cloned().collect()
+    self.read().keys().cloned().collect()
   }
 
   pub fn list(&self) -> Vec<CircleInfo> {
-    let mut list: Vec<CircleInfo> = self.lock().values().map(|c| c.info()).collect();
+    let mut list: Vec<CircleInfo> = self.read().values().map(|c| c.info()).collect();
     list.sort_by_key(|c| c.name.to_lowercase());
     list
   }
 
   pub fn info(&self, id: &str) -> Option<CircleInfo> {
-    self.lock().get(id).map(|c| c.info())
+    self.read().get(id).map(|c| c.info())
   }
 
   fn save_state(&self, state: &CircleState) -> Result<()> {
@@ -733,7 +834,7 @@ impl CircleStore {
         return Ok(info);
       }
     }
-    let existing = self.lock().get(&invite.circle).map(|c| c.state.clone());
+    let existing = self.read().get(&invite.circle).map(|c| c.state.clone());
     let author = existing
       .as_ref()
       .and_then(|s| s.author())
@@ -802,7 +903,7 @@ impl CircleStore {
     read_only: bool,
     peers: Vec<EndpointAddr>,
   ) -> Result<String> {
-    let circles = self.lock();
+    let circles = self.read();
     let data = circles.get(id).ok_or("No such circle")?;
     if !read_only && !data.state.writable() {
       return Err("Only members who publish can invite members".into());
@@ -925,7 +1026,7 @@ impl CircleStore {
   pub fn refresh_profiles(&self, profile: &Profile) {
     for id in self.ids() {
       let stale = {
-        let circles = self.lock();
+        let circles = self.read();
         circles.get(&id).is_some_and(|c| {
           c.state.writable()
             && c
@@ -943,7 +1044,7 @@ impl CircleStore {
 
   /// The books this device publishes, as `<circle>/<hash>`: those kept
   pub fn my_keys(&self) -> HashSet<String> {
-    let circles = self.lock();
+    let circles = self.read();
     circles
       .values()
       .filter_map(|c| {
@@ -960,12 +1061,12 @@ impl CircleStore {
   }
 
   pub fn writable(&self, id: &str) -> bool {
-    self.lock().get(id).is_some_and(|c| c.state.writable())
+    self.read().get(id).is_some_and(|c| c.state.writable())
   }
 
   /// What this device has of a circle: author → seq
   pub fn summary(&self, id: &str) -> Option<HashMap<String, u64>> {
-    let circles = self.lock();
+    let circles = self.read();
     let data = circles.get(id)?;
     Some(
       data
@@ -982,7 +1083,7 @@ impl CircleStore {
     id: &str,
     have: &HashMap<String, u64>,
   ) -> Vec<SignedCatalog> {
-    let circles = self.lock();
+    let circles = self.read();
     let Some(data) = circles.get(id) else {
       return vec![];
     };
@@ -1026,7 +1127,7 @@ impl CircleStore {
 
   /// The nodes to sync with: the members' and the inviter's, not this one.
   pub fn peers(&self, id: &str, me: &str) -> Vec<EndpointAddr> {
-    let circles = self.lock();
+    let circles = self.read();
     let Some(data) = circles.get(id) else {
       return vec![];
     };
@@ -1058,7 +1159,7 @@ impl CircleStore {
     hash: &str,
     me: &str,
   ) -> Option<(BookEntry, Vec<String>)> {
-    let circles = self.lock();
+    let circles = self.read();
     let data = circles.get(id)?;
     let found: Vec<(&CatalogBody, &BookEntry)> = data
       .members()
@@ -1084,7 +1185,7 @@ impl CircleStore {
 
   /// The formats and languages of the books of the circles (or one).
   pub fn facets(&self, circle: Option<&str>) -> Facets {
-    let circles = self.lock();
+    let circles = self.read();
     let mut formats = std::collections::BTreeSet::new();
     let mut langs = std::collections::BTreeSet::new();
     for data in circles.values() {
@@ -1118,7 +1219,7 @@ impl CircleStore {
   ) -> Vec<CircleBook> {
     let words: Vec<String> =
       query.split_whitespace().map(|w| w.to_lowercase()).collect();
-    let circles = self.lock();
+    let circles = self.read();
     let mut found: Vec<CircleBook> = Vec::new();
     for data in circles.values() {
       if circle.is_some_and(|c| c != data.state.id) {
@@ -1135,10 +1236,7 @@ impl CircleStore {
           if matched.contains(entry.hash.as_str()) || !filters.allows(entry) {
             continue;
           }
-          let text =
-            format!("{} {} {}", entry.title, entry.authors.join(" "), entry.name)
-              .to_lowercase();
-          if words.iter().all(|w| text.contains(w.as_str())) {
+          if words.iter().all(|w| entry.text.contains(w.as_str())) {
             matched.insert(&entry.hash);
           }
         }
@@ -1204,7 +1302,7 @@ pub struct MemberInfo {
 impl CircleStore {
   /// The members whose catalogs are known, those removed too.
   pub fn members(&self, id: &str) -> Vec<MemberInfo> {
-    let circles = self.lock();
+    let circles = self.read();
     let Some(data) = circles.get(id) else {
       return vec![];
     };
@@ -1234,7 +1332,7 @@ impl CircleStore {
   /// its nodes not served, by the members' apps.
   pub fn block(&self, id: &str, author: &str, blocked: bool) -> Result<()> {
     {
-      let circles = self.lock();
+      let circles = self.read();
       let data = circles.get(id).ok_or("No such circle")?;
       if data.state.creator != data.state.author_id() {
         return Err("Only the creator of the circle can remove members".into());
@@ -1258,7 +1356,7 @@ impl CircleStore {
   /// member yet (to invite anew). The caller leaves the old one.
   pub fn rebuild(&self, id: &str, profile: Profile) -> Result<CircleInfo> {
     let (info, books) = {
-      let circles = self.lock();
+      let circles = self.read();
       let data = circles.get(id).ok_or("No such circle")?;
       if data.state.creator != data.state.author_id() {
         return Err("Only the creator of the circle can rebuild it".into());
@@ -1284,34 +1382,16 @@ impl CircleStore {
     node: &str,
     synced: &HashMap<String, HashSet<String>>,
   ) -> bool {
-    let circles = self.lock();
-    circles.values().any(|data| {
-      let me = data.state.author_id();
-      let published = data.catalogs.get(&me).is_some_and(|(_, b)| {
-        b.books
-          .iter()
-          .any(|e| hashes_of(e).iter().any(|h| h == hash))
-      });
-      if !published {
-        return false;
-      }
-      // by any node its catalogs ever told: a catalog of a member removed,
-      // telling no node now, would let its old ones through
-      let blocked = data.blocked();
-      let removed = blocked.iter().any(|author| {
-        data.nodes.get(*author).is_some_and(|n| n.contains(node))
-          || data
-            .catalogs
-            .get(*author)
-            .is_some_and(|(_, b)| b.profile.node_ids.iter().any(|n| n == node))
-      });
-      if removed {
-        return false;
-      }
-      let profiled = data
-        .members()
-        .any(|b| b.profile.node_ids.iter().any(|n| n == node));
-      profiled || synced.get(&data.state.id).is_some_and(|s| s.contains(node))
+    let index = self.index.read().unwrap_or_else(|e| e.into_inner());
+    let Some(ids) = index.published.get(hash) else {
+      return false;
+    };
+    ids.iter().any(|id| {
+      let has = |nodes: &HashMap<String, HashSet<String>>| {
+        nodes.get(id).is_some_and(|n| n.contains(node))
+      };
+      !has(&index.removed)
+        && (has(&index.members) || synced.get(id).is_some_and(|s| s.contains(node)))
     })
   }
 }
@@ -1534,7 +1614,8 @@ impl Default for CircleStore {
   fn default() -> Self {
     Self {
       dir: std::env::temp_dir().join("mdsilo-circles-none"),
-      circles: Mutex::new(HashMap::new()),
+      circles: RwLock::new(HashMap::new()),
+      index: RwLock::new(ServeIndex::default()),
     }
   }
 }
@@ -1677,6 +1758,7 @@ pub mod tests {
       book_hash: None,
       cover: None,
       published_at: "2026-12-18T10:00:00Z".into(),
+      text: String::new(),
     }
   }
 
@@ -2068,6 +2150,15 @@ pub mod tests {
     assert!(b.block(&info.id, &bo, true).is_err());
     a.block(&info.id, &bo, false).unwrap();
     assert!(a.may_get(&a_book, &bo_node, &synced_b));
+    // a member, by the nodes its catalog tells: no sync needed
+    assert!(!a.may_get(&a_book, &bo_node, &none));
+    b.write_mine(&info.id, |body| {
+      body.profile.node_ids = vec![bo_node.clone()]
+    })
+    .unwrap();
+    let have = a.summary(&info.id).unwrap();
+    a.accept(&info.id, b.newer_than(&info.id, &have));
+    assert!(a.may_get(&a_book, &bo_node, &none));
 
     let rebuilt = a.rebuild(&info.id, profile("Ann")).unwrap();
     assert_ne!(rebuilt.id, info.id);
@@ -2076,7 +2167,13 @@ pub mod tests {
     assert_eq!(rebuilt.members, 1);
 
     a.unpublish(&info.id, &["a".repeat(64)]).unwrap();
+    // no longer published there: the index follows
+    assert!(!a.may_get(&a_book, &bo_node, &synced_b));
+    let synced_new =
+      HashMap::from([(rebuilt.id.clone(), HashSet::from([c_node.clone()]))]);
+    assert!(a.may_get(&a_book, &c_node, &synced_new));
     a.leave(&rebuilt.id).unwrap();
+    assert!(!a.may_get(&a_book, &c_node, &synced_new));
     assert!(a.my_keys().is_empty());
     c.leave(&info.id).unwrap();
     assert!(c.is_empty());
