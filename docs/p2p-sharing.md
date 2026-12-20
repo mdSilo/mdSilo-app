@@ -272,7 +272,15 @@ All commands run on tokio and never block the UI. Errors become messages users u
 - Received books are first exported to `<data dir>/p2p/inbox/<id>/`, then imported into `reading/` by the frontend with `importBookFile` (reusing its dedupe and renaming), then the inbox is cleared.
 - Frontend: `src/share/` (`api.ts`, `ShareDialog.tsx`, `ReceiveDialog.tsx`); "Share" in the library's multi-select toolbar and "Receive books" in the library toolbar, desktop only.
 - Tests: 15 Rust unit and integration tests (including two nodes in one process transferring a book over loopback, refused before sharing and after stopping); plus an ignored `over_the_internet` test through n0's address lookup and relays, run by hand and passing. Frontend: `src/share/api.test.ts`.
-- Size: the release executable grew from 47.4 MB to 55.0 MB (+7.2 MiB, about +16%, Linux x86_64, opt-level "s" + LTO + strip). The compressed installer increase is not measured yet.
+- Size: the release executable grew from 47.4 MB to 55.0 MB (+7.2 MiB, about +16%, Linux x86_64, opt-level "s" + LTO + strip). Measured again with the installers on 2026-12-19, after M5: `03db5f9` against `002666e`, the commit before M1, with the same settings and one target directory:
+
+  | | Before p2p | M1–M5 | Increase |
+  |---|---|---|---|
+  | Executable | 46.1 MiB | 55.7 MiB | +9.6 MiB (+21%) |
+  | deb, rpm | 33.7 MiB | 38.1 MiB | +4.4 MiB (+13%) |
+  | AppImage | 109.5 MiB | 113.3 MiB | +3.9 MiB (+3.6%) |
+
+  The increase includes the frontend of M1–M5, which the executable embeds.
 - Left for M2: annotations, QR codes, a share list UI (a share cannot be stopped after its dialog is closed, only left to expire), the relay size limit, the DRM check. All done in M2, see below.
 - Found: a share code holds the sender's public and LAN IPs (needed for direct connections), so whoever has the code sees them. To be stated in the first-share notice in M2.
 
@@ -317,7 +325,7 @@ All commands run on tokio and never block the UI. Errors become messages users u
   - Rust: 24 in `p2p`, one of them ignored. New: config checks, saving and loading, the network for each setting, and the addresses of a LAN-only node.
   - The by-hand `over_the_internet` test passes with the new endpoint builder.
   - Frontend: `src/share/SharingSettings.test.tsx` covers saving your own relays, LAN only hiding the relay and lookup settings, refused settings, a new node id after confirming, and relay URL parsing and limits.
-- Not measured: the size added by the two lookup crates.
+- Size of the two lookup crates, measured on 2026-12-19 by building M5 without them (mDNS and the DHT stubbed out): +0.95 MiB on the executable, +0.44 MiB on the deb and rpm, +0.34 MiB on the AppImage.
 
 ### M4 implementation notes (2026-12-18, `p2p` branch)
 
