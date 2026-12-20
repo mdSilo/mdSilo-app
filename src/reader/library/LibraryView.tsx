@@ -29,12 +29,14 @@ import {
   TbPencil,
   TbSearch,
   TbShare,
+  TbShare2,
   TbUsersGroup,
   TbTrash,
   TbVocabulary,
   TbX,
 } from "react-icons/tb";
 import AppMenu from "@/shell/ViewMenu";
+import Dropdown, { DropdownItem } from "@/ui/Dropdown";
 import ErrorBoundary from "@/ui/ErrorBoundary";
 import OverlayScroll from "@/ui/OverlayScroll";
 import { IconButton, Spinner } from "@/ui/ui";
@@ -561,32 +563,31 @@ export default function Library() {
               <TbVocabulary size={18} />
             </button>
             {canShare ? (
-              <button
-                className="btn btn-sm btn-ghost"
-                onClick={() => setReceiving(true)}
-                disabled={busy}
-                title={t("Receive books")}
+              <Dropdown
+                buttonClassName="btn btn-sm btn-ghost"
+                buttonChildren={
+                  <TbShare2 size={18} aria-label={t("Sharing")} />
+                }
+                tooltipContent={t("Sharing")}
+                placement="bottom-end"
+                itemsClassName="py-1"
               >
-                <TbDownload size={18} />
-              </button>
-            ) : null}
-            {canShare ? (
-              <button
-                className="btn btn-sm btn-ghost"
-                onClick={() => setSharesOpen(true)}
-                title={t("Shared books")}
-              >
-                <TbShare size={18} />
-              </button>
-            ) : null}
-            {canShare ? (
-              <button
-                className="btn btn-sm btn-ghost"
-                onClick={() => setCirclesOpen(true)}
-                title={t("Circles")}
-              >
-                <TbUsersGroup size={18} />
-              </button>
+                <DropdownItem
+                  onClick={() => setReceiving(true)}
+                  disabled={busy}
+                >
+                  <TbDownload size={16} className="me-2" />
+                  {t("Receive books")}
+                </DropdownItem>
+                <DropdownItem onClick={() => setSharesOpen(true)}>
+                  <TbShare size={16} className="me-2" />
+                  {t("Shared books")}
+                </DropdownItem>
+                <DropdownItem onClick={() => setCirclesOpen(true)}>
+                  <TbUsersGroup size={16} className="me-2" />
+                  {t("Circles")}
+                </DropdownItem>
+              </Dropdown>
             ) : null}
             <button
               className="btn btn-sm btn-ghost"

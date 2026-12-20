@@ -16,7 +16,7 @@ There are three ways:
 | **Send to a device** | devices nearby, and your own devices | you pick a device, it accepts |
 | **Circles** | a group, such as a reading club | members list their books, and search and get each other's |
 
-All of them need mdSilo open on both devices while books are on their way.
+All of them need mdSilo open on both devices while books are on their way. In the **Library**, the **Sharing** menu (the share icon in the toolbar) holds *Receive books*, *Shared books* and *Circles*.
 
 ## Share with a code
 
@@ -31,7 +31,7 @@ Books under DRM cannot be shared: mdSilo refuses them.
 
 ### Receive with a code
 
-1. In the **Library**, click **Receive books** (the download icon) and paste the code.
+1. In the **Library**, open the **Sharing** menu, choose **Receive books**, and paste the code.
 2. Before anything is downloaded, you see who sends it and what: titles, authors, formats, sizes, and how the two devices are connected.
 3. Tick the books to get. Books already in your library are marked **In your library** and left unticked; if they come with annotations, you can take **Its annotations only**.
 4. **Receive**. The books go into `reading/` and show up in the library.
@@ -40,7 +40,7 @@ Annotations go beside their book: as its notes if it has none, else as `Foo.epub
 
 ### Shared books
 
-**Shared books** (the share icon in the Library) lists what this device is sharing, until when, and, for a share limited to a few devices, how many got it. **Show the code** to send it again, or **Stop sharing**: a stopped or expired share gets nothing any more.
+**Shared books** (in the Sharing menu of the Library) lists what this device is sharing, until when, and, for a share limited to a few devices, how many got it. **Show the code** to send it again, or **Stop sharing**: a stopped or expired share gets nothing any more.
 
 ## Send to a device
 
@@ -68,7 +68,7 @@ Books from your devices are taken at once. You can send to them across networks 
 
 A circle is an invite-only group. Its members list the books they share in the circle's **catalog**; every member keeps a copy of the catalog, searches it, and gets books from the members who are online.
 
-Open **Circles** with the group icon in the Library.
+Open **Circles** from the Sharing menu of the Library.
 
 ### Make or join a circle
 

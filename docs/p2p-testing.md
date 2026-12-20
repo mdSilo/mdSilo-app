@@ -40,7 +40,7 @@ What the automated tests cannot cover: real networks, two machines, the UI. See 
 
 ## Settings > Sharing
 
-18. Turn sharing off: the library's *Receive books* and *Shared books* buttons and *Share* in the selection toolbar disappear; the node stops (`ss -ulpn`). On again: they come back, and a share still valid is served again.
+18. Turn sharing off: the library's *Sharing* menu (*Receive books*, *Shared books*, *Circles*) and *Share* in the selection toolbar disappear; the node stops (`ss -ulpn`). On again: they come back, and a share still valid is served again.
 19. Set a display name, share: B's preview shows it as the sender.
 20. Local network only, save: a new share's code (decode it, or compare its length) holds no public IP and no relay; B on the same LAN receives it; B on another network cannot.
 21. *My own relays* with a relay you run (§8.1 of p2p-sharing.md): A and B on different networks, the direct path blocked, the transfer goes "Through a relay server", seen in the relay's logs.
