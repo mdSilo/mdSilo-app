@@ -26,22 +26,7 @@ Books are recognised by their content (a partial MD5 hash), so a renamed or move
 
 ### Sharing books with another device
 
-On the desktop, books can go straight from one device to another, yours or a friend's, with no server in between and nothing published.
-
-- **Share**: select books in the library (the check icon), then *Share*. Choose whether to include their annotations (off by default: they may hold your own thoughts) for how long: 1 hour, 1 day (the default), 7 days or until stopped, and by how many devices: anyone with the code (the default), or 1 to 10 devices. You get a share code, as text and as a QR code.
-- **Receive**: on the other device, *Receive books* (the download icon), paste the code. You see what is shared and from whom before anything is downloaded, and tick the books to get; books already in your library are marked and left unticked, and if they come with annotations, only the annotations are received, put beside your copy. The books go into `reading/`; annotations go beside their book, as its notes if it has none, else as `Foo.epub.from-<sender>.md`, never over yours.
-- **Send to a device**: in the *Share* dialog, the *Send to a device* tab lists your devices and the devices of mdSilo in the same network. Pick one: it is asked whether to take the books (or takes them at once if this device is among its devices), and they arrive in its library, no code needed. For a device to be found and receive, turn on *Receive books sent by other devices* in Settings > Sharing; mdSilo must be open on it.
-- **My devices** (Settings > Sharing): add your other devices by their node id (shown under *This device* on each), or from the nearby list, or by ticking *This is my device* when one sends you books. Books from them are taken without asking, and you can send to them across networks too.
-- **Shared books** (the share icon) lists what this device is sharing, and for a share limited to a few devices how many got it: show a code again, or stop a share. A share stopped or expired gets nothing any more; once as many devices as allowed got it, it serves only those (books sent to a device are for that one device).
-- **Circles** (the group icon): invite-only groups, such as a reading club, whose members list the books they share and get each other's. Make a circle and give its invite (a *member* invite lets them offer books and invite others; a *read-only* one only lets them search and get books), or join one with an invite. Select books in the library, then *Offer in a circle*, to list them there. Search the books of your circles (on this device: your words go to nobody), filtered by format or language if you like, then *Get* one from a member who is online (each book shows whether its holders are online; with several online, it comes from all of them at once). After getting a book, *Also offer it* lists your copy too. *Withdraw* takes your book out; *Leave* withdraws all yours and forgets the circle. Only members get your books. The creator can *Remove* a member under *Members*: the others' apps hide their books and stop serving them. Since whoever has an invite can still read the catalog, *Rebuild the circle* makes a new one with your books and leaves the old one; then invite again those you want in it. While you are in a circle, mdSilo keeps it in sync and serves your books whenever it is open.
-
-Both devices must have mdSilo open. Devices on the same network connect directly; across networks they try to connect directly too, and else go through a public relay server, which forwards the encrypted data without reading it. Over a relay, more than 20 MB is downloaded only after you confirm.
-
-**Settings > Sharing** (under *More*) controls all this for this device: turn sharing off, set the name others see, keep to the **local network only** (no relay, and codes hold no public IP), use **your own relay** or none, find devices through the **Mainline DHT** instead of or besides n0's DNS, change the relay limit and how long books are shared by default. It shows this device's node id, and can make a new one, which stops every share. A folded guide explains how to run a relay of your own.
-
-:::warning
-**A share code works like a password.** Anyone who has it can download the books while the share lasts, and sees the IP addresses of the device sharing. Share only books you have the right to share. Books under DRM cannot be shared.
-:::
+On the desktop, books can go straight from one device to another, yours or a friend's, with no server in between: by a share code, sent to a device nearby or of your own, or in a circle, such as a reading club. See [[10 Sharing Books|Sharing Books]].
 
 ## Reading
 

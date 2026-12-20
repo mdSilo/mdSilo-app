@@ -88,4 +88,4 @@ A private repository keeps your notes private, and the site public. GitHub Pages
 
 **Export to folder…** writes the same site into a folder you choose. Open its `index.html` in a browser to check it, or upload it to any static host (Netlify, Cloudflare Pages, Vercel, your own server).
 
-Next: [[Reference]].
+Next: [[10 Sharing Books|Sharing Books]].

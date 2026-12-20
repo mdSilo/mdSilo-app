@@ -294,7 +294,7 @@ All commands run on tokio and never block the UI. Errors become messages users u
 - DRM (§11): an EPUB with `META-INF/rights.xml` or `license.lcpl`, or with an `encryption.xml` encrypting more than fonts, and an encrypted MOBI/AZW/AZW3, are refused for sharing. PDF is not checked: a permissions-only password is common and harmless.
 - The first-share notice (§10) is shown in the share dialog every time, above *Share*, and now also says that the code shows the sender's IPs.
 - "In your library": the preview marks books whose partial MD5 is in the library.
-- Manual: "Sharing books with another device" in `docs/manual/5 Reader.md` and `docs/manual-zh/5 阅读器.md`. Manual test checklist: `docs/p2p-testing.md`.
+- Manual: "Sharing books with another device" in `docs/manual/5 Reader.md` and `docs/manual-zh/5 阅读器.md`, after M5 moved into a chapter of its own, "10 Sharing Books" (`docs/manual-zh/10 分享书.md`). Manual test checklist: `docs/p2p-testing.md`.
 - Tests: Rust 19 (new: the QR code SVG on white, a book with its annotations, annotations of no book left out, DRM detection, annotations in the manifest); frontend: `src/share/receive.test.ts` and `src/share/ReceiveDialog.test.tsx` (relay consent before and during a transfer, annotations placement, invalid codes).
 - Not done: the `tts/edge.rs` deprecation warning from the rustls bump of M1 stays; rustls 0.23.49 offers no drop-in replacement for `ring::default_provider`, and changing the TTS TLS provider is out of scope here.
 

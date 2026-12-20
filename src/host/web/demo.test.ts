@@ -27,7 +27,7 @@ describe.each<[DemoLang, string]>([
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
     const files = await loadDemo(lang);
     const notes = files.filter((f) => f.path.startsWith(`writing/${dir}/`));
-    expect(notes).toHaveLength(11);
+    expect(notes).toHaveLength(12);
     // no book without the file
     expect(files.some((f) => f.path.startsWith("reading/"))).toBe(false);
   });
