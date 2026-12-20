@@ -81,8 +81,8 @@ As implemented: sharing and receiving live in `node.rs` (with the path watching)
     catalogs/    the signed catalog of each member, one file each
     seen.json    when this device first saw each book of the circle, for the
                  books new since the circles were last looked at
-    nodes.json   the devices each member has used, so a book a member got is
-                 served to that member's other devices
+    nodes.json   every node id each member's catalogs ever told: a member
+                 removed is refused from its old devices too (§16.6)
 ```
 
 As built: the circles do not use iroh-docs nor tantivy as first planned: catalogs are signed JSON files synced over `mdsilo/circle/1`, searched in memory (§16.2, §16.4).

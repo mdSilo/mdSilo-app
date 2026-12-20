@@ -197,6 +197,9 @@ export function circleCover(
 ): Promise<string | undefined> {
   if (!book.cover) return Promise.resolve(undefined);
   const key = book.cover;
+  // got, or being got: whatever failed before
+  const known = covers.get(key);
+  if (known) return known;
   const miss = missed.get(key);
   if (
     miss &&
@@ -205,24 +208,25 @@ export function circleCover(
   ) {
     return Promise.resolve(undefined);
   }
-  let got = covers.get(key);
-  if (!got) {
-    got = inTurn(() =>
-      invoke<string>("circle_cover", {
-        circle: book.circle,
-        hash: book.hash,
-        online,
-      }),
-    )
-      .then((url) => url || undefined)
-      .catch(() => {
-        // a holder online later may send it
-        covers.delete(key);
-        missed.set(key, { at: Date.now(), tried: new Set(online) });
-        return undefined;
-      });
-    covers.set(key, got);
-  }
+  const got = inTurn(() =>
+    invoke<string>("circle_cover", {
+      circle: book.circle,
+      hash: book.hash,
+      online,
+    }),
+  )
+    .then((url) => {
+      missed.delete(key);
+      return url || undefined;
+    })
+    .catch(() => {
+      // a holder online later may send it; those tried before kept
+      covers.delete(key);
+      const tried = new Set([...(missed.get(key)?.tried ?? []), ...online]);
+      missed.set(key, { at: Date.now(), tried });
+      return undefined;
+    });
+  covers.set(key, got);
   return got;
 }
 

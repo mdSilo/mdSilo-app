@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { invoke } from "@tauri-apps/api/core";
 import { mockInvoke } from "@/testUtils";
@@ -96,8 +96,28 @@ describe("circleCover", () => {
     // a holder found online since: asked
     expect(await circleCover(book, ["d".repeat(64)])).toBeUndefined();
     expect(asked).toBe(2);
+    // those tried before kept: tried again with a new one only
+    expect(await circleCover(book, ["c".repeat(64)])).toBeUndefined();
+    expect(asked).toBe(3);
     expect(await circleCover(book, ["d".repeat(64)])).toBeUndefined();
-    expect(asked).toBe(2);
+    expect(asked).toBe(3);
+  });
+
+  it("shows a cover got on a try again, whoever is online after", async () => {
+    let fails = true;
+    mockInvoke(invoke, {
+      circle_cover: () => {
+        if (fails) throw new Error("offline");
+        return "data:image/jpeg;base64,BBBB";
+      },
+    });
+    const book = bookOf("Recovered", { cover: "6".repeat(64) });
+    expect(await circleCover(book)).toBeUndefined();
+    fails = false;
+    const url = "data:image/jpeg;base64,BBBB";
+    expect(await circleCover(book, ["d".repeat(64)])).toBe(url);
+    // shown again with none online: got, not hidden as missed before
+    expect(await circleCover(book)).toBe(url);
   });
 });
 
@@ -395,10 +415,14 @@ describe("CirclesDialog", () => {
 
   it("checks the books of the library on the device once, not at each key", async () => {
     const checked: unknown[] = [];
+    const queries: unknown[] = [];
     libBooks.moby = { file: "reading/moby.epub" };
     mockInvoke(invoke, {
       circle_list: [club],
-      circle_search: [bookOf("Moby Dick", { bookHash: "moby" })],
+      circle_search: (args: Record<string, unknown>) => {
+        queries.push(args.query);
+        return [bookOf("Moby Dick", { bookHash: "moby" })];
+      },
       file_exist: (args: Record<string, unknown>) => {
         checked.push(args.filePath);
         return true;
@@ -408,8 +432,9 @@ describe("CirclesDialog", () => {
     expect(await screen.findByText(/In your library/)).toBeInTheDocument();
     const search = screen.getByLabelText("Search the books of your circles");
     await userEvent.type(search, "mo");
-    await waitFor(() => expect(search).toHaveValue("mo"));
-    await new Promise((r) => setTimeout(r, 300));
+    // the search of the words typed asked, and done
+    await waitFor(() => expect(queries).toContain("mo"));
+    await act(() => new Promise((r) => setTimeout(r, 50)));
     expect(screen.getByText(/In your library/)).toBeInTheDocument();
     expect(checked).toEqual(["/ws/reading/moby.epub"]);
     delete libBooks.moby;
