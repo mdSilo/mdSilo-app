@@ -75,8 +75,9 @@ struct Inner {
   shares: Shares,
   /// shares of others previewed, by id
   pending: HashMap<String, Arc<Pending>>,
-  /// transfers going on, by id
-  receiving: HashMap<String, AbortHandle>,
+  /// transfers going on, by id: reserved (None) before their task is made,
+  /// so one id is got once
+  receiving: HashMap<String, Option<AbortHandle>>,
   /// offers of others waiting for the user, by id
   offers: HashMap<String, oneshot::Sender<Answer>>,
   /// books being sent to a device, by the id the frontend gave: waiting for
@@ -354,6 +355,15 @@ impl P2p {
 }
 
 impl P2p {
+  /// The task of a transfer reserved by its id, held to cancel it; aborted
+  /// now if canceled while being made.
+  pub(super) async fn hold_task(&self, id: &str, task: AbortHandle) {
+    match self.0.lock().await.receiving.get_mut(id) {
+      Some(slot) => *slot = Some(task),
+      None => task.abort(),
+    }
+  }
+
   /// The node stopped, the previews of others with it (their connections
   /// gone); started anew, with the codes of the shares remade, if books are
   /// still shared and sharing is on. Not while receiving.
@@ -493,7 +503,7 @@ pub async fn p2p_set_config(
     .map_err(|e| e.to_string())?;
   let old = std::mem::replace(&mut inner.config, config);
   if !inner.config.enabled {
-    for (_, task) in inner.receiving.drain() {
+    for task in inner.receiving.drain().filter_map(|(_, t)| t) {
       task.abort();
     }
     inner.pending.clear();
@@ -897,12 +907,17 @@ pub async fn receive_start(
   if !is_id(&id) {
     return Err("No such share".into());
   }
-  let (node, pending) = {
-    let inner = p2p.0.lock().await;
-    let pending = inner.pending.get(&id).cloned().ok_or("No such share")?;
-    (inner.node.clone().ok_or("Sharing has stopped")?, pending)
-  };
   let inbox = p2p_dir()?.join("inbox").join(&id);
+  let (node, pending) = {
+    let mut inner = p2p.0.lock().await;
+    if inner.receiving.contains_key(&id) {
+      return Err("This share is being received already".into());
+    }
+    let pending = inner.pending.get(&id).cloned().ok_or("No such share")?;
+    let node = inner.node.clone().ok_or("Sharing has stopped")?;
+    inner.receiving.insert(id.clone(), None);
+    (node, pending)
+  };
   let total: u64 = pending
     .manifest
     .items
@@ -938,12 +953,7 @@ pub async fn receive_start(
       )
       .await
   });
-  p2p
-    .0
-    .lock()
-    .await
-    .receiving
-    .insert(id.clone(), task.inner().abort_handle());
+  p2p.hold_task(&id, task.inner().abort_handle()).await;
   let res = task.await;
   let mut inner = p2p.0.lock().await;
   inner.receiving.remove(&id);
@@ -1169,7 +1179,7 @@ pub fn p2p_qr(text: String) -> Result<String> {
 #[tauri::command]
 pub async fn receive_cancel(p2p: State<'_, P2p>, id: String) -> Result<()> {
   let mut inner = p2p.0.lock().await;
-  if let Some(task) = inner.receiving.remove(&id) {
+  if let Some(Some(task)) = inner.receiving.remove(&id) {
     task.abort();
   }
   inner.pending.remove(&id);

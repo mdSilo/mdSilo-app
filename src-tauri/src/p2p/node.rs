@@ -69,6 +69,11 @@ const HELLO_KEPT: Duration = Duration::from_secs(30);
 const HELLO_WAIT: Duration = Duration::from_secs(4);
 /// waited to reach a device to send it books
 const CONNECT_WAIT: Duration = Duration::from_secs(20);
+/// waited to reach a member to sync with
+const SYNC_CONNECT_WAIT: Duration = Duration::from_secs(8);
+/// waited for a probe's sync, past which the member is online and the sync
+/// goes on alone
+const PROBE_SYNC_WAIT: Duration = Duration::from_secs(2);
 /// waited for the manifest of a share, once connected
 const PREVIEW_WAIT: Duration = Duration::from_secs(30);
 /// a preview got, at most: the hash seq, the names (meta), the manifest
@@ -184,6 +189,8 @@ pub struct Node {
   hellos: Mutex<HashMap<EndpointId, (Hello, Instant)>>,
   /// the circles synced by others, told, once taken
   circle_changes: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
+  /// to tell the circles changed by a sync of this node's, done alone
+  circle_changed: mpsc::UnboundedSender<String>,
   /// the addresses known of other nodes, e.g. from an invite
   memory: MemoryLookup,
   /// the devices counted as having got a share (share id, node id), once
@@ -243,6 +250,7 @@ impl Node {
     let (offers, rx) = OfferProtocol::new(hello.clone());
     let (circle_proto, circle_rx) =
       CircleProtocol::new(circles, circle_members.clone());
+    let circle_changed = circle_proto.notifier();
     let router = Router::builder(endpoint)
       .accept(iroh_blobs::ALPN, blobs)
       .accept(offer::ALPN, offers)
@@ -260,6 +268,7 @@ impl Node {
       nearby_task,
       hellos: Mutex::new(HashMap::new()),
       circle_changes: Mutex::new(Some(circle_rx)),
+      circle_changed,
       memory,
       downloads: Mutex::new(Some(downloads)),
       circle_members,
@@ -377,13 +386,16 @@ impl Node {
     peer: EndpointAddr,
   ) -> Result<usize> {
     let conn = tokio::time::timeout(
-      CONNECT_WAIT,
+      SYNC_CONNECT_WAIT,
       self.endpoint().connect(peer, circle::ALPN),
     )
     .await
     .map_err(|_| "The member cannot be reached".to_string())?
     .map_err(err)?;
-    circle::sync(&conn, store, id).await
+    // reached: the catalogs given time, however many frames they take
+    tokio::time::timeout(circle::SYNC_SESSION_WAIT, circle::sync(&conn, store, id))
+      .await
+      .map_err(|_| "The member is too slow to sync".to_string())?
   }
 
   /// The addresses of a node, known: reached by its id alone after.
@@ -396,19 +408,43 @@ impl Node {
   /// Sync a circle with a node, telling how it is reached: a probe of a
   /// holder before getting a book, which also tells it this node is a
   /// member.
+  /// Reached within `wait`; the sync waited for a little, then left to go
+  /// on (a large catalog) with the member told online, its changes told
+  /// once done.
   pub async fn probe_circle(
     &self,
-    store: &CircleStore,
+    store: &Arc<CircleStore>,
     id: &str,
     peer: EndpointAddr,
+    wait: Duration,
   ) -> Result<PathKind> {
-    let conn = self
-      .endpoint()
-      .connect(peer, circle::ALPN)
-      .await
-      .map_err(err)?;
+    let conn =
+      tokio::time::timeout(wait, self.endpoint().connect(peer, circle::ALPN))
+        .await
+        .map_err(|_| "The member cannot be reached".to_string())?
+        .map_err(err)?;
     let kind = path_kind(&conn);
-    circle::sync(&conn, store, id).await?;
+    let (store, circle, changed) =
+      (store.clone(), id.to_string(), self.circle_changed.clone());
+    let sync_conn = conn.clone();
+    let mut syncing = tokio::spawn(async move {
+      let got = tokio::time::timeout(
+        circle::SYNC_SESSION_WAIT,
+        circle::sync(&sync_conn, &store, &circle),
+      )
+      .await
+      .map_err(|_| "The member is too slow to sync".to_string())?;
+      if let Ok(n) = &got
+        && *n > 0
+      {
+        let _ = changed.send(circle);
+      }
+      got
+    });
+    if let Ok(done) = tokio::time::timeout(PROBE_SYNC_WAIT, &mut syncing).await {
+      // not a member, say: told now
+      done.map_err(err)??;
+    }
     // a direct path found while syncing, else as connected
     Ok(match path_kind(&conn) {
       PathKind::Unknown => kind,
@@ -1878,7 +1914,12 @@ mod tests {
     let start = Instant::now();
     let probed = tokio::time::timeout(
       Duration::from_secs(3),
-      node_c.probe_circle(&store_c, &info.id, node_d.local_addr()),
+      node_c.probe_circle(
+        &store_c,
+        &info.id,
+        node_d.local_addr(),
+        Duration::from_secs(3),
+      ),
     )
     .await
     .expect("not hung");
@@ -1917,7 +1958,10 @@ mod tests {
     store_e.join(&invite, profile(&node_e)).unwrap();
     for peer in [node_a.local_addr(), node_b.local_addr()] {
       node_e.remember(&peer);
-      let kind = node_e.probe_circle(&store_e, &info.id, peer).await.unwrap();
+      let kind = node_e
+        .probe_circle(&store_e, &info.id, peer, Duration::from_secs(3))
+        .await
+        .unwrap();
       assert_ne!(kind, PathKind::Relay);
     }
     let (_, holders) = store_e.holders(&info.id, &hex, &node_e.id()).unwrap();

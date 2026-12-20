@@ -48,6 +48,14 @@ const MAX_HELLO_FRAME: usize = 2 << 20;
 const HELLO_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// a sync answered, at most so long
 const SESSION_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
+/// a sync asked for, at most so long: under `SESSION_WAIT`, so the asker
+/// gives up first
+pub const SYNC_SESSION_WAIT: std::time::Duration =
+  std::time::Duration::from_secs(150);
+/// waited for each frame of a sync: a member slow to send stopped
+const FRAME_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// frames of catalogs in a sync, at most: what is left comes next time
+const MAX_BATCHES: usize = 256;
 /// syncs answered at once, at most: others closed as busy
 const MAX_SESSIONS: usize = 32;
 /// members removed, as the creator tells, at most
@@ -665,6 +673,9 @@ pub struct CircleStore {
   circles: RwLock<HashMap<String, CircleData>>,
   /// what `may_get` looks up, made again from `circles` on every change
   index: RwLock<ServeIndex>,
+  /// the files of the catalogs got written one sync at a time, the
+  /// latest each: not an older one over a newer
+  saving: std::sync::Mutex<()>,
 }
 
 /// Who may get the blobs this device publishes, looked up by hash: asked
@@ -722,6 +733,8 @@ impl ServeIndex {
 struct Write<'a> {
   circles: std::sync::RwLockWriteGuard<'a, HashMap<String, CircleData>>,
   index: &'a RwLock<ServeIndex>,
+  /// the index made again: false for a change that does not touch it
+  reindex: bool,
 }
 
 impl std::ops::Deref for Write<'_> {
@@ -739,6 +752,9 @@ impl std::ops::DerefMut for Write<'_> {
 
 impl Drop for Write<'_> {
   fn drop(&mut self) {
+    if !self.reindex {
+      return;
+    }
     // made while the circles are still locked: no change missed, nor two
     // indexes made at once out of order
     let index = ServeIndex::of(&self.circles);
@@ -764,6 +780,7 @@ impl CircleStore {
     Self {
       dir: dir.to_path_buf(),
       index: RwLock::new(ServeIndex::of(&circles)),
+      saving: std::sync::Mutex::new(()),
       circles: RwLock::new(circles),
     }
   }
@@ -773,6 +790,16 @@ impl CircleStore {
     Write {
       circles: self.circles.write().unwrap_or_else(|e| e.into_inner()),
       index: &self.index,
+      reindex: true,
+    }
+  }
+
+  /// to change what the index does not hold (or set `reindex` once known)
+  fn lock_unindexed(&self) -> Write<'_> {
+    Write {
+      circles: self.circles.write().unwrap_or_else(|e| e.into_inner()),
+      index: &self.index,
+      reindex: false,
     }
   }
 
@@ -821,26 +848,6 @@ impl CircleStore {
       .and_then(|b| crate::atomic::write_atomic(&path, &b).map_err(err));
     if let Err(e) = res {
       crate::storage::log_error(format!("Error on [circle save]: {e}"));
-    }
-  }
-
-  fn save_seen(&self, circle: &str, seen: &HashMap<String, i64>) {
-    let path = self.circle_dir(circle).join("seen.json");
-    let res = serde_json::to_vec(seen)
-      .map_err(err)
-      .and_then(|b| crate::atomic::write_atomic(&path, &b).map_err(err));
-    if let Err(e) = res {
-      crate::storage::log_error(format!("Error on [circle save]: {e}"));
-    }
-  }
-
-  fn save_nodes(&self, circle: &str, nodes: &HashMap<String, HashSet<String>>) {
-    let path = self.circle_dir(circle).join("nodes.json");
-    let res = serde_json::to_vec(nodes)
-      .map_err(err)
-      .and_then(|b| crate::atomic::write_atomic(&path, &b).map_err(err));
-    if let Err(e) = res {
-      crate::storage::log_error(format!("Error on [circle save nodes]: {e}"));
     }
   }
 
@@ -1060,6 +1067,8 @@ impl CircleStore {
         left: false,
       });
     let prev = body.seq;
+    // written by this device: in the circle, whatever a crash left
+    body.left = false;
     change(&mut body);
     if body.books.len() > MAX_ENTRIES {
       return Err(format!("At most {MAX_ENTRIES} books in a circle"));
@@ -1169,54 +1178,105 @@ impl CircleStore {
 
   /// Catalogs got from a peer: those valid and newer kept. How many.
   pub fn accept(&self, id: &str, catalogs: Vec<SignedCatalog>) -> usize {
-    let mut changed = 0;
-    for signed in catalogs {
-      let Ok(body) = signed.verify(id) else {
-        continue;
-      };
-      let mut circles = self.lock();
+    // verified unlocked: the slow part, searches and serving not held up
+    let verified: Vec<(SignedCatalog, CatalogBody)> = catalogs
+      .into_iter()
+      .filter_map(|signed| signed.verify(id).ok().map(|body| (signed, body)))
+      .collect();
+    if verified.is_empty() {
+      return 0;
+    }
+    // then all in at once: one index made, the files written unlocked
+    let mut authors = Vec::new();
+    let (mut nodes, mut seen) = (false, false);
+    {
+      let mut circles = self.lock_unindexed();
       let Some(data) = circles.get_mut(id) else {
-        return changed;
+        return 0;
       };
-      let newer = data
-        .catalogs
-        .get(&body.author)
-        .is_none_or(|(_, b)| b.seq < body.seq);
-      // our own catalog is ours to write: not one come back older or
-      // forged elsewhere (it would need our author key anyway)
-      if newer {
-        let author = body.author.clone();
-        self.save_catalog(id, &author, &signed);
-        if data.note_nodes(&body) {
-          self.save_nodes(id, &data.nodes);
+      for (signed, body) in verified {
+        let newer = data
+          .catalogs
+          .get(&body.author)
+          .is_none_or(|(_, b)| b.seq < body.seq);
+        // our own catalog is ours to write: not one come back older or
+        // forged elsewhere (it would need our author key anyway)
+        if newer {
+          nodes |= data.note_nodes(&body);
+          authors.push((body.author.clone(), body.seq));
+          data.catalogs.insert(body.author.clone(), (signed, body));
         }
-        data.catalogs.insert(author, (signed, body));
-        changed += 1;
+      }
+      if !authors.is_empty() {
+        seen = data.note_seen(chrono::Utc::now().timestamp_millis());
+        circles.reindex = true;
       }
     }
+    let changed = authors.len();
     if changed > 0 {
-      let mut circles = self.lock();
-      if let Some(data) = circles.get_mut(id)
-        && data.note_seen(chrono::Utc::now().timestamp_millis())
-      {
-        self.save_seen(id, &data.seen);
-      }
+      self.persist(id, &authors, nodes, seen);
     }
     changed
+  }
+
+  /// The catalogs got (author, seq), the nodes and books seen, written:
+  /// as they are now, a catalog only if still the one in memory, so two
+  /// syncs at once never leave an older one on disk.
+  fn persist(&self, id: &str, authors: &[(String, u64)], nodes: bool, seen: bool) {
+    let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+    let (catalogs, nodes, seen) = {
+      let circles = self.read();
+      let Some(data) = circles.get(id) else {
+        return;
+      };
+      let catalogs: Vec<(String, Vec<u8>)> = authors
+        .iter()
+        .filter_map(|(author, seq)| {
+          let (signed, body) = data.catalogs.get(author)?;
+          (body.seq == *seq)
+            .then(|| serde_json::to_vec(signed).ok())
+            .flatten()
+            .map(|bytes| (author.clone(), bytes))
+        })
+        .collect();
+      let nodes = nodes
+        .then(|| serde_json::to_vec(&data.nodes).ok())
+        .flatten();
+      let seen = seen.then(|| serde_json::to_vec(&data.seen).ok()).flatten();
+      (catalogs, nodes, seen)
+    };
+    let dir = self.circle_dir(id);
+    let mut files: Vec<(PathBuf, Vec<u8>)> = catalogs
+      .into_iter()
+      .map(|(author, bytes)| {
+        (dir.join("catalogs").join(format!("{author}.json")), bytes)
+      })
+      .collect();
+    files.extend(nodes.map(|b| (dir.join("nodes.json"), b)));
+    files.extend(seen.map(|b| (dir.join("seen.json"), b)));
+    for (path, bytes) in files {
+      if let Err(e) = crate::atomic::write_atomic(&path, &bytes) {
+        crate::storage::log_error(format!("Error on [circle save]: {e}"));
+      }
+    }
   }
 
   /// The circles looked at by the user now: their books no longer new.
   pub fn viewed(&self, ids: &[String]) {
     let now = chrono::Utc::now().timestamp_millis();
-    for id in ids {
-      let state = {
-        let mut circles = self.lock();
-        let Some(data) = circles.get_mut(id) else {
-          continue;
-        };
-        data.state.viewed_at = Some(now);
-        data.state.clone()
-      };
+    // not what the index holds: not made again
+    let states: Vec<CircleState> = {
+      let mut circles = self.lock_unindexed();
+      ids
+        .iter()
+        .filter_map(|id| {
+          let data = circles.get_mut(id)?;
+          data.state.viewed_at = Some(now);
+          Some(data.state.clone())
+        })
+        .collect()
+    };
+    for state in states {
       if let Err(e) = self.save_state(&state) {
         crate::storage::log_error(format!("Error on [circle viewed]: {e}"));
       }
@@ -1653,7 +1713,8 @@ fn deflated(bytes: &[u8]) -> Option<Vec<u8>> {
 /// inflating to gigabytes refused, not taken.
 fn inflated(bytes: &[u8], most: usize) -> Result<Vec<u8>> {
   use std::io::Read;
-  let mut out = Vec::with_capacity((bytes.len() * 4).min(most));
+  // grown as it inflates: not the most a frame may be, at once
+  let mut out = Vec::with_capacity((bytes.len() * 2).min(most).min(1 << 20));
   flate2::read::DeflateDecoder::new(bytes)
     .take(most as u64 + 1)
     .read_to_end(&mut out)
@@ -1695,6 +1756,30 @@ async fn read_frame(recv: &mut RecvStream, most: usize) -> Result<SyncMessage> {
   serde_json::from_slice(&bytes).map_err(err)
 }
 
+/// The next frame of a sync, in time.
+async fn read_next(recv: &mut RecvStream) -> Result<SyncMessage> {
+  tokio::time::timeout(FRAME_WAIT, read_frame(recv, MAX_FRAME))
+    .await
+    .map_err(|_| "The member is too slow to sync".to_string())?
+}
+
+/// Frames of catalogs counted: an empty one telling more follow, or too
+/// many, refused (a peer spinning a sync out).
+fn check_batch(
+  frames: &mut usize,
+  catalogs: &[SignedCatalog],
+  more: bool,
+) -> Result<()> {
+  *frames += 1;
+  if more && catalogs.is_empty() {
+    return Err("Unexpected answer".into());
+  }
+  if *frames > MAX_BATCHES {
+    return Err("Too many frames in a sync".into());
+  }
+  Ok(())
+}
+
 /// the error of a sync with a node not in the circle
 pub const NOT_IN_CIRCLE: &str = "Not in the circle";
 
@@ -1718,7 +1803,7 @@ pub async fn sync(
     false,
   )
   .await?;
-  let got = match read_frame(&mut recv, MAX_FRAME).await? {
+  let got = match read_next(&mut recv).await? {
     SyncMessage::Reply {
       catalogs,
       have,
@@ -1726,6 +1811,8 @@ pub async fn sync(
       batches: takes_batches,
       deflate,
     } => {
+      let mut frames = 0;
+      check_batch(&mut frames, &catalogs, more)?;
       let mut got = store.accept(id, catalogs);
       let mut more = more;
       while more {
@@ -1733,10 +1820,11 @@ pub async fn sync(
           catalogs,
           more: next,
           ..
-        } = read_frame(&mut recv, MAX_FRAME).await?
+        } = read_next(&mut recv).await?
         else {
           return Err("Unexpected answer".into());
         };
+        check_batch(&mut frames, &catalogs, next)?;
         got += store.accept(id, catalogs);
         more = next;
       }
@@ -1791,6 +1879,7 @@ impl Default for CircleStore {
       dir: std::env::temp_dir().join("mdsilo-circles-none"),
       circles: RwLock::new(HashMap::new()),
       index: RwLock::new(ServeIndex::default()),
+      saving: std::sync::Mutex::new(()),
     }
   }
 }
@@ -1809,6 +1898,7 @@ impl CircleProtocol {
     members: Arc<Mutex<HashMap<String, HashSet<String>>>>,
   ) -> (Self, mpsc::UnboundedReceiver<String>) {
     let (changed, rx) = mpsc::unbounded_channel();
+    // `changed` also given to the node, for its own syncs going on
     (
       Self {
         store,
@@ -1818,6 +1908,13 @@ impl CircleProtocol {
       },
       rx,
     )
+  }
+}
+
+impl CircleProtocol {
+  /// to tell the circles changed by a sync of this node's
+  pub fn notifier(&self) -> mpsc::UnboundedSender<String> {
+    self.changed.clone()
   }
 }
 
@@ -1891,12 +1988,14 @@ impl CircleProtocol {
       write_frame(&mut send, &msg, deflate).await.map_err(io)?;
     }
     let mut changed = 0;
+    let mut frames = 0;
     loop {
       let SyncMessage::Push { catalogs, more } =
-        read_frame(&mut recv, MAX_FRAME).await.map_err(io)?
+        read_next(&mut recv).await.map_err(io)?
       else {
         break;
       };
+      check_batch(&mut frames, &catalogs, more).map_err(io)?;
       changed += self.store.accept(&circle, catalogs);
       if !more {
         break;
@@ -2107,6 +2206,26 @@ pub mod tests {
   }
 
   #[test]
+  fn refuses_syncs_spun_out() {
+    let one = vec![SignedCatalog {
+      payload: "{}".into(),
+      membership: String::new(),
+      sig: String::new(),
+    }];
+    let mut frames = 0;
+    // an empty frame telling more: never sent, refused
+    assert!(check_batch(&mut frames, &[], true).is_err());
+    // nothing to send: one empty frame, the last
+    let mut frames = 0;
+    assert!(check_batch(&mut frames, &[], false).is_ok());
+    let mut frames = 0;
+    for _ in 0..MAX_BATCHES {
+      check_batch(&mut frames, &one, true).unwrap();
+    }
+    assert!(check_batch(&mut frames, &one, false).is_err());
+  }
+
+  #[test]
   fn deflates_frames_and_refuses_bombs() {
     // catalogs as they are: entries of books, signed
     let catalog = |n: usize| {
@@ -2223,6 +2342,45 @@ pub mod tests {
     }
     assert!(keep.exists());
     std::fs::remove_dir_all(&root).unwrap();
+  }
+
+  #[test]
+  fn keeps_the_latest_catalog_on_disk() {
+    let (da, db) = (temp_dir("ka"), temp_dir("kb"));
+    let (a, b) = (CircleStore::open(&da), CircleStore::open(&db));
+    let info = a.create("Club", "", profile("Ann")).unwrap();
+    let id = info.id.clone();
+    let member = Invite::decode(&a.invite(&id, false, vec![]).unwrap()).unwrap();
+    b.join(&member, profile("Bo")).unwrap();
+    let sync = || {
+      let have = b.summary(&id).unwrap();
+      b.accept(&id, a.newer_than(&id, &have))
+    };
+    a.publish(&id, vec![entry(&"a".repeat(64), "One")]).unwrap();
+    assert_eq!(sync(), 1);
+    let old = b.summary(&id).unwrap()[&info.author];
+    a.publish(&id, vec![entry(&"b".repeat(64), "Two")]).unwrap();
+    assert_eq!(sync(), 1);
+    let new = b.summary(&id).unwrap()[&info.author];
+    assert!(new > old);
+    // a sync slower, writing what it got after a newer one: not written
+    b.persist(&id, &[(info.author.clone(), old)], false, false);
+    assert_eq!(
+      CircleStore::open(&db).summary(&id).unwrap()[&info.author],
+      new
+    );
+    // nothing newer: nothing changed
+    assert_eq!(sync(), 0);
+
+    // left, then written again (a crash between): in the circle again
+    b.mark_left(&id).unwrap();
+    b.publish(&id, vec![entry(&"c".repeat(64), "Three")])
+      .unwrap();
+    let me = b.info(&id).unwrap().author;
+    assert!(!b.read()[&id].catalogs[&me].1.left);
+    for d in [da, db] {
+      std::fs::remove_dir_all(d).unwrap();
+    }
   }
 
   #[test]

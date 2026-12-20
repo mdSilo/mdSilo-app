@@ -163,8 +163,9 @@ export const rebuildCircle = (id: string) =>
   invoke<CircleInfo>("circle_rebuild", { id });
 
 const covers = new Map<string, Promise<string | undefined>>();
-/** covers not got, by key: when; not asked again for a while */
-const missed = new Map<string, number>();
+/** covers not got, by key: when, and from which holders online then; not
+ * asked again for a while, unless another holder is online since */
+const missed = new Map<string, { at: number; tried: Set<string> }>();
 /** a cover not got is asked again after so long */
 export const COVER_RETRY_MS = 60_000;
 /** covers asked at once, at most: the others wait */
@@ -188,7 +189,7 @@ async function inTurn<T>(work: () => Promise<T>): Promise<T> {
 /**
  * The cover of a book of a circle, a data URL; got once, a few at once,
  * from the holders online first (`online`: node ids). Not got: not asked
- * again for a while.
+ * again for a while, unless a holder not online then is now.
  */
 export function circleCover(
   book: CircleBook,
@@ -196,8 +197,12 @@ export function circleCover(
 ): Promise<string | undefined> {
   if (!book.cover) return Promise.resolve(undefined);
   const key = book.cover;
-  const at = missed.get(key);
-  if (at !== undefined && Date.now() - at < COVER_RETRY_MS) {
+  const miss = missed.get(key);
+  if (
+    miss &&
+    Date.now() - miss.at < COVER_RETRY_MS &&
+    online.every((id) => miss.tried.has(id))
+  ) {
     return Promise.resolve(undefined);
   }
   let got = covers.get(key);
@@ -213,7 +218,7 @@ export function circleCover(
       .catch(() => {
         // a holder online later may send it
         covers.delete(key);
-        missed.set(key, Date.now());
+        missed.set(key, { at: Date.now(), tried: new Set(online) });
         return undefined;
       });
     covers.set(key, got);

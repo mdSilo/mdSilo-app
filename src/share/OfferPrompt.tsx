@@ -57,14 +57,18 @@ export default function OfferPrompt() {
   }, []);
 
   const offer = queue[0];
-  // when the offer was shown
+  // when the offer was shown, if it took the place of one just answered:
+  // a click meant for that one not taken by it; the first shown, at once
   const shown = useRef(0);
+  const following = useRef(false);
   useEffect(() => {
-    shown.current = Date.now();
+    shown.current = following.current ? Date.now() : 0;
+    following.current = false;
   }, [offer?.id]);
   const settled = () => Date.now() - shown.current >= SETTLE_MS;
   /** this offer out of the queue, not the one after it */
   const drop = (id: string) => {
+    following.current = true;
     setAlways(false);
     setQueue((q) => q.filter((o) => o.id !== id));
   };

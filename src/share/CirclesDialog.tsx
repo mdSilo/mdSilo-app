@@ -118,6 +118,9 @@ export default function CirclesDialog({
   const searches = useRef(0);
   // the library, read once, again when books are added: not at each key
   const lib = useRef<Promise<Library | undefined> | undefined>(undefined);
+  // whether the library's files are on this device, by path: asked once,
+  // again with the library
+  const onDevice = useRef(new Map<string, Promise<boolean>>());
   const library = useCallback(() => {
     lib.current ??= readLibrary(ws).catch(() => undefined);
     return lib.current;
@@ -152,12 +155,23 @@ export default function CirclesDialog({
     const books = await library();
     // in the library, and its file on this device: the library syncs to
     // every device, its books may not
-    const here = new Set<string>();
-    for (const b of found) {
-      const id = books && b.bookHash && bookIdOf(books, b.bookHash);
-      const file = id ? books.books[id]?.file : undefined;
-      if (file && (await exists(joinPath(ws, file)))) here.add(keyOf(b));
-    }
+    const isHere = (file: string) => {
+      const path = joinPath(ws, file);
+      let known = onDevice.current.get(path);
+      if (!known) {
+        known = exists(path).catch(() => false);
+        onDevice.current.set(path, known);
+      }
+      return known;
+    };
+    const checked = await Promise.all(
+      found.map(async (b) => {
+        const id = books && b.bookHash && bookIdOf(books, b.bookHash);
+        const file = id ? books.books[id]?.file : undefined;
+        return file && (await isHere(file)) ? keyOf(b) : undefined;
+      }),
+    );
+    const here = new Set(checked.filter((k): k is string => !!k));
     if (asked === searches.current) setInLibrary(here);
   }, [query, circle, format, lang, newOnly, ws, library]);
   // the search as it is now, for the events subscribed once
@@ -265,6 +279,7 @@ export default function CirclesDialog({
       await clearReceived(id);
       // the library changed: read anew
       lib.current = undefined;
+      onDevice.current.clear();
       onAdded(added);
       setGot((all) => ({
         ...all,
@@ -551,9 +566,11 @@ export default function CirclesDialog({
                 <li className="text-base-content/60">
                   {query || format || lang
                     ? t("No book found.")
-                    : t(
-                        "No book yet. Select books in the library, then Offer in a circle.",
-                      )}
+                    : newOnly
+                      ? t("No new book.")
+                      : t(
+                          "No book yet. Select books in the library, then Offer in a circle.",
+                        )}
                 </li>
               ) : null}
             </ul>
@@ -607,9 +624,12 @@ function Cover({
   const [url, setUrl] = useState<string | undefined>();
   const [seen, setSeen] = useState(typeof IntersectionObserver === "undefined");
   const box = useRef<HTMLDivElement>(null);
-  // the members online as they are now: not got anew when they change
-  const reached = useRef(online);
-  reached.current = online;
+  // its holders online: asked again when one more is (found by a probe
+  // after a first try failed), not at every change of others
+  const holdersOnline = book.holders
+    .flatMap((h) => h.nodeIds)
+    .filter((n) => online[n])
+    .join(" ");
   useEffect(() => {
     const el = box.current;
     if (seen || !el) return;
@@ -619,17 +639,16 @@ function Cover({
     watch.observe(el);
     return () => watch.disconnect();
   }, [seen]);
+  const got = !!url;
   useEffect(() => {
-    if (!seen) return;
+    if (!seen || got) return;
     let live = true;
-    const ids = book.holders
-      .flatMap((h) => h.nodeIds)
-      .filter((n) => reached.current[n]);
-    void circleCover(book, ids).then((u) => live && setUrl(u));
+    const ids = holdersOnline.split(" ").filter(Boolean);
+    void circleCover(book, ids).then((u) => live && u && setUrl(u));
     return () => {
       live = false;
     };
-  }, [book, seen]);
+  }, [book, seen, got, holdersOnline]);
   return url ? (
     <img src={url} alt="" className="object-cover w-8 h-12 rounded-sm" />
   ) : (

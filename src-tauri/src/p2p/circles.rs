@@ -9,8 +9,6 @@ use base64::Engine;
 use iroh::{EndpointAddr, EndpointId};
 use std::collections::HashSet;
 
-/// waited for a member when syncing
-const SYNC_WAIT: Duration = Duration::from_secs(8);
 /// waited for a member when probing it
 const PROBE_WAIT: Duration = Duration::from_secs(3);
 /// the most members probed at once
@@ -135,11 +133,10 @@ async fn probe(
       let (node, store, circle) = (node.clone(), store.clone(), circle.to_string());
       tasks.spawn(async move {
         let id = peer.id;
-        let kind =
-          tokio::time::timeout(PROBE_WAIT, node.probe_circle(&store, &circle, peer))
-            .await
-            .ok()
-            .and_then(|r| r.ok());
+        let kind = node
+          .probe_circle(&store, &circle, peer, PROBE_WAIT)
+          .await
+          .ok();
         (id, kind)
       });
     }
@@ -200,10 +197,8 @@ impl P2p {
         let at_once = at_once.clone();
         tasks.spawn(async move {
           let _turn = at_once.acquire_owned().await.ok()?;
-          tokio::time::timeout(SYNC_WAIT, node.sync_circle(&store, &id, peer))
-            .await
-            .ok()
-            .and_then(|r| r.ok())
+          // bounded inside: reaching it, then each frame and the whole
+          node.sync_circle(&store, &id, peer).await.ok()
         });
       }
       let mut changed = 0;
@@ -500,6 +495,14 @@ pub async fn circle_download(
   }
   let relay_ok = relay_ok.unwrap_or(false);
   let inbox = p2p_dir()?.join("inbox").join(&id);
+  {
+    // checked and reserved at once: two asks of one id, one download
+    let mut inner = p2p.0.lock().await;
+    if inner.receiving.contains_key(&id) {
+      return Err("This download is going on already".into());
+    }
+    inner.receiving.insert(id.clone(), None);
+  }
   let task_id = id.clone();
   // probed and got in one task, canceled as one by `receive_cancel`
   let task = tauri::async_runtime::spawn(async move {
@@ -535,6 +538,8 @@ pub async fn circle_download(
       }
     };
     let mut last_err = String::new();
+    // a holder fallen back to a relay: the others tried, asked at the end
+    let mut relayed = false;
     if usable.len() > 1 {
       // split between them; if that fails, one by one
       let kind = if usable.iter().any(|(_, k)| *k == PathKind::Relay) {
@@ -558,7 +563,10 @@ pub async fn circle_download(
         Ok(received) => return Ok(vec![received]),
         // bigger than any holder tells: the same from each of them
         Err(e) if e == node::TOO_BIG => return Err(e),
-        Err(e) => last_err = e,
+        Err(e) => {
+          relayed |= e == node::RELAY_STOP;
+          last_err = e;
+        }
       }
     }
     for (peer, _) in usable {
@@ -575,20 +583,20 @@ pub async fn circle_download(
         .await;
       match res {
         Ok(received) => return Ok(vec![received]),
-        // asked before going through a relay: not another holder; too
-        // big: the same from any
-        Err(e) if e == node::RELAY_STOP || e == node::TOO_BIG => return Err(e),
+        // too big: the same from any
+        Err(e) if e == node::TOO_BIG => return Err(e),
+        // through a relay: the next holder may be direct
+        Err(e) if e == node::RELAY_STOP => relayed = true,
         Err(e) => last_err = e,
       }
     }
+    // none direct: asked before going through a relay
+    if relayed {
+      return Err(node::RELAY_STOP.into());
+    }
     Err(format!("No holder could send the book: {last_err}"))
   });
-  p2p
-    .0
-    .lock()
-    .await
-    .receiving
-    .insert(id.clone(), task.inner().abort_handle());
+  p2p.hold_task(&id, task.inner().abort_handle()).await;
   let res = task.await;
   let mut inner = p2p.0.lock().await;
   inner.receiving.remove(&id);

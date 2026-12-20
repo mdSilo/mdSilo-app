@@ -106,12 +106,12 @@ describe("OfferPrompt", () => {
     expect(saved[0].devices).toEqual([{ id: FROM, name: "Ann" }]);
   });
 
-  it("declines", async () => {
+  it("declines, the first offer at once", async () => {
     render(<OfferPrompt />);
     await waitFor(() => expect(handlers.has("p2p://offer")).toBe(true));
     offer(offerOf(false));
     const decline = await screen.findByRole("button", { name: "Decline" });
-    await settle();
+    // no offer before it to have meant the click for: taken
     await userEvent.click(decline);
     await waitFor(() => expect(answers).toEqual([false]));
     expect(previews).toEqual([]);

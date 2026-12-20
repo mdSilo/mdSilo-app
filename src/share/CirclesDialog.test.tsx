@@ -4,16 +4,20 @@ import { invoke } from "@tauri-apps/api/core";
 import { mockInvoke } from "@/testUtils";
 import { RELAY_STOP } from "./api";
 import type { CircleBook, CircleInfo } from "./circles";
-import { bestPaths, holdersShown, inviteIn } from "./circles";
+import { bestPaths, circleCover, holdersShown, inviteIn } from "./circles";
 import CirclesDialog from "./CirclesDialog";
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async () => () => {}),
 }));
-const { importBookFile } = vi.hoisted(() => ({ importBookFile: vi.fn() }));
+const { importBookFile, libBooks } = vi.hoisted(() => ({
+  importBookFile: vi.fn(),
+  // the books of the library, by id: { file }
+  libBooks: {} as Record<string, { file: string }>,
+}));
 vi.mock("@/reader/library/library", () => ({
   importBookFile: (ws: string, src: string) => importBookFile(ws, src),
-  readLibrary: async () => ({ version: 1, books: { owned: {} } }),
+  readLibrary: async () => ({ version: 1, books: libBooks }),
   bookIdOf: (lib: { books: Record<string, unknown> }, hash: string) =>
     lib.books[hash] ? hash : undefined,
 }));
@@ -70,6 +74,30 @@ describe("inviteIn", () => {
       INVITE,
     );
     expect(inviteIn("hello")).toBeUndefined();
+  });
+});
+
+describe("circleCover", () => {
+  it("asks again for a cover not got once another holder is online", async () => {
+    let asked = 0;
+    mockInvoke(invoke, {
+      circle_cover: () => {
+        asked += 1;
+        throw new Error("offline");
+      },
+    });
+    // its own cover: the covers missed are kept by the module
+    const book = bookOf("Covered", { cover: "7".repeat(64) });
+    expect(await circleCover(book)).toBeUndefined();
+    expect(asked).toBe(1);
+    // the same holders: not asked again for a while
+    expect(await circleCover(book)).toBeUndefined();
+    expect(asked).toBe(1);
+    // a holder found online since: asked
+    expect(await circleCover(book, ["d".repeat(64)])).toBeUndefined();
+    expect(asked).toBe(2);
+    expect(await circleCover(book, ["d".repeat(64)])).toBeUndefined();
+    expect(asked).toBe(2);
   });
 });
 
@@ -363,6 +391,44 @@ describe("CirclesDialog", () => {
     expect(
       await screen.findByText(/more than 500 members/),
     ).toBeInTheDocument();
+  });
+
+  it("checks the books of the library on the device once, not at each key", async () => {
+    const checked: unknown[] = [];
+    libBooks.moby = { file: "reading/moby.epub" };
+    mockInvoke(invoke, {
+      circle_list: [club],
+      circle_search: [bookOf("Moby Dick", { bookHash: "moby" })],
+      file_exist: (args: Record<string, unknown>) => {
+        checked.push(args.filePath);
+        return true;
+      },
+    });
+    render(<CirclesDialog ws="/ws" onClose={() => {}} onAdded={() => {}} />);
+    expect(await screen.findByText(/In your library/)).toBeInTheDocument();
+    const search = screen.getByLabelText("Search the books of your circles");
+    await userEvent.type(search, "mo");
+    await waitFor(() => expect(search).toHaveValue("mo"));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(screen.getByText(/In your library/)).toBeInTheDocument();
+    expect(checked).toEqual(["/ws/reading/moby.epub"]);
+    delete libBooks.moby;
+  });
+
+  it("tells no new book, not no book, with the new ones only shown", async () => {
+    mockInvoke(invoke, {
+      circle_list: [{ ...club, newBooks: 1 }],
+      circle_facets: { formats: ["epub"], langs: ["en"] },
+      circle_search: (args: Record<string, unknown>) =>
+        (args.filters as { newOnly: boolean }).newOnly
+          ? []
+          : [bookOf("Moby Dick")],
+    });
+    render(<CirclesDialog ws="/ws" onClose={() => {}} onAdded={() => {}} />);
+    await screen.findByText("Moby Dick");
+    await userEvent.click(screen.getByLabelText("New books only (1)"));
+    expect(await screen.findByText("No new book.")).toBeInTheDocument();
+    expect(screen.queryByText(/No book yet/)).toBeNull();
   });
 
   it("marks the books new, filters them, and looks at the circles on closing", async () => {
