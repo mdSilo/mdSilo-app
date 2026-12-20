@@ -155,8 +155,13 @@ export default function ShareDialog({
 
   const stop = async () => {
     if (!share) return;
-    await stopSharing(share.id).catch((e: unknown) => setError(String(e)));
-    setStopped(true);
+    // stopped only once it is: else the code still works, and says so
+    try {
+      await stopSharing(share.id);
+      setStopped(true);
+    } catch (e) {
+      setError(String(e));
+    }
   };
 
   const noted = Object.keys(notes).length;
@@ -252,12 +257,12 @@ export default function ShareDialog({
             {mode === "device" ? (
               <>
                 {sending ? (
-                  <p className="flex items-center gap-2" role="status">
+                  <div className="flex items-center gap-2" role="status">
                     <Spinner />
                     {t("Waiting for {name} to accept…", {
                       name: deviceName(sending),
                     })}
-                  </p>
+                  </div>
                 ) : null}
                 <DevicePicker
                   disabled={sending !== undefined}

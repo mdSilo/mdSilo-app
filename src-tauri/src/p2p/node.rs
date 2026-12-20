@@ -137,6 +137,9 @@ impl Net {
 /// A share of another node, its manifest got, the rest not yet.
 pub struct Pending {
   conn: Connection,
+  /// where the sender is: reached again if the connection is gone, e.g.
+  /// idle while its user thought about a relay
+  addr: EndpointAddr,
   root: Hash,
   pub manifest: Manifest,
   /// its files but the manifest, by name, in the collection's order
@@ -306,15 +309,20 @@ impl Node {
       .lock()
       .map(|n| n.iter().copied().collect())
       .unwrap_or_default();
+    // the hellos of the devices gone, or too old, forgotten
+    if let Ok(mut h) = self.hellos.lock() {
+      h.retain(|id, (_, at)| ids.contains(id) && at.elapsed() < HELLO_KEPT);
+    }
     let mut tasks = tokio::task::JoinSet::new();
     for id in ids {
-      let cached = self.hellos.lock().ok().and_then(|h| {
-        h.get(&id)
-          .filter(|(_, at)| at.elapsed() < HELLO_KEPT)
-          .map(|(hello, _)| hello.clone())
-      });
+      let cached = self
+        .hellos
+        .lock()
+        .ok()
+        .and_then(|h| h.get(&id).map(|(hello, _)| hello.clone()));
       if let Some(hello) = cached {
-        tasks.spawn(async move { (id, Some(hello)) });
+        // as it was got, not got anew: kept no longer than when got
+        tasks.spawn(async move { (id, Some(hello), false) });
         continue;
       }
       let ep = self.endpoint().clone();
@@ -324,13 +332,13 @@ impl Node {
           .await
           .ok()
           .and_then(|h| h.ok());
-        (id, hello)
+        (id, hello, true)
       });
     }
     let mut found = Vec::new();
-    while let Some(Ok((id, hello))) = tasks.join_next().await {
+    while let Some(Ok((id, hello, fresh))) = tasks.join_next().await {
       if let Some(hello) = hello {
-        if let Ok(mut h) = self.hellos.lock() {
+        if fresh && let Ok(mut h) = self.hellos.lock() {
           h.insert(id, (hello.clone(), Instant::now()));
         }
         found.push((id.to_string(), hello));
@@ -894,11 +902,11 @@ impl Node {
       .get_bytes(*manifest_hash)
       .await
       .map_err(err)?;
-    let manifest = manifest::parse(&bytes)?;
-    manifest::check_names(&manifest, &names)?;
+    let manifest = manifest::read(&bytes, &names)?;
     let path = wait_path(&conn).await;
     Ok(Pending {
       peer: conn.remote_id().to_string(),
+      addr: ticket.addr().clone(),
       conn,
       root,
       manifest,
@@ -962,11 +970,24 @@ impl Node {
       return Err("Nothing of the share to receive".into());
     }
     let most = manifest::MAX_BOOK_BYTES * pending.files.len() as u64;
+    let conn = if pending.conn.close_reason().is_some() {
+      tokio::time::timeout(
+        CONNECT_WAIT,
+        self
+          .endpoint()
+          .connect(pending.addr.clone(), iroh_blobs::ALPN),
+      )
+      .await
+      .map_err(|_| "The sender cannot be reached".to_string())?
+      .map_err(|e| format!("The sender cannot be reached: {e}"))?
+    } else {
+      pending.conn.clone()
+    };
     let remote = self.store.remote();
     let mut stream = if wanted.len() == pending.files.len() {
       Box::pin(
         remote
-          .fetch(pending.conn.clone(), HashAndFormat::hash_seq(pending.root))
+          .fetch(conn.clone(), HashAndFormat::hash_seq(pending.root))
           .stream(),
       )
     } else {
@@ -981,7 +1002,7 @@ impl Node {
         .await
         .map_err(err)?
         .missing();
-      Box::pin(remote.execute_get(pending.conn.clone(), missing).stream())
+      Box::pin(remote.execute_get(conn.clone(), missing).stream())
     };
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     // two checks in a row, not a path changing
@@ -993,7 +1014,7 @@ impl Node {
             if done > most {
               return Err("The share is bigger than books can be".into());
             }
-            progress(done, path_kind(&pending.conn));
+            progress(done, path_kind(&conn));
           }
           Some(GetProgressItem::Done(_)) | None => break,
           Some(GetProgressItem::Error(e)) => {
@@ -1001,7 +1022,7 @@ impl Node {
           }
         },
         _ = ticker.tick(), if !relay_ok => {
-          relayed = if path_kind(&pending.conn) == PathKind::Relay { relayed + 1 } else { 0 };
+          relayed = if path_kind(&conn) == PathKind::Relay { relayed + 1 } else { 0 };
           if relayed >= 2 {
             return Err(RELAY_STOP.into());
           }
@@ -1802,6 +1823,16 @@ mod tests {
       )
       .await;
     assert!(outsider.is_err());
+    // a node not in the circle: told at once, not waited for
+    let start = Instant::now();
+    let probed = tokio::time::timeout(
+      Duration::from_secs(3),
+      node_c.probe_circle(&store_c, &info.id, node_d.local_addr()),
+    )
+    .await
+    .expect("not hung");
+    assert_eq!(probed.unwrap_err(), circle::NOT_IN_CIRCLE);
+    assert!(start.elapsed() < Duration::from_secs(3));
 
     // B joins, holds the same book: C gets it from both
     let store_b = Arc::new(CircleStore::open(&dir.join("cb")));

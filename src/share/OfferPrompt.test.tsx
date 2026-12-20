@@ -49,6 +49,9 @@ const preview: Preview = {
   },
 };
 
+/** past the moment a new offer takes no click */
+const settle = () => new Promise((r) => setTimeout(r, 450));
+
 function offer(o: OfferEvent) {
   act(() => handlers.get("p2p://offer")?.({ payload: o }));
 }
@@ -93,6 +96,7 @@ describe("OfferPrompt", () => {
     await userEvent.click(
       screen.getByLabelText("This is my device: take its books without asking"),
     );
+    await settle();
     await userEvent.click(screen.getByRole("button", { name: "Accept" }));
     expect(
       await screen.findByText("1 book added to the library."),
@@ -106,9 +110,9 @@ describe("OfferPrompt", () => {
     render(<OfferPrompt />);
     await waitFor(() => expect(handlers.has("p2p://offer")).toBe(true));
     offer(offerOf(false));
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Decline" }),
-    );
+    const decline = await screen.findByRole("button", { name: "Decline" });
+    await settle();
+    await userEvent.click(decline);
     await waitFor(() => expect(answers).toEqual([false]));
     expect(previews).toEqual([]);
   });
@@ -122,6 +126,37 @@ describe("OfferPrompt", () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
     expect(answers).toEqual([true]);
+  });
+
+  it("answers once, even clicked twice, the next offer kept", async () => {
+    render(<OfferPrompt />);
+    await waitFor(() => expect(handlers.has("p2p://offer")).toBe(true));
+    offer(offerOf(false));
+    offer({ ...offerOf(false), id: "1e", fromName: "Bo" });
+    const decline = await screen.findByRole("button", { name: "Decline" });
+    await settle();
+    await userEvent.dblClick(decline);
+    expect(
+      await screen.findByText("Bo wants to send you 1 book (2.0 KB)."),
+    ).toBeInTheDocument();
+    expect(answers).toEqual([false]);
+  });
+
+  it("tells an offer accepted too late", async () => {
+    mockInvoke(invoke, {
+      offer_answer: () => {
+        throw "The offer has expired";
+      },
+    });
+    render(<OfferPrompt />);
+    await waitFor(() => expect(handlers.has("p2p://offer")).toBe(true));
+    offer(offerOf(false));
+    const accept = await screen.findByRole("button", { name: "Accept" });
+    await settle();
+    await userEvent.click(accept);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The offer has expired",
+    );
   });
 
   it("declines with no workspace to put books in", async () => {

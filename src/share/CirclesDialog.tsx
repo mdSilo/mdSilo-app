@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { BaseModal } from "@/ui/BaseModal";
 import { ConfirmModal } from "@/ui/Dialogs";
 import { Spinner } from "@/ui/ui";
@@ -8,6 +9,7 @@ import {
   importBookFile,
   readLibrary,
 } from "@/reader/library/library";
+import { joinPath } from "@/workspace/util";
 import {
   cancelReceive,
   clearReceived,
@@ -35,6 +37,7 @@ import {
   onCircles,
   onlineInCircle,
   publishInCircle,
+  bestPaths,
   reachOf,
   rebuildCircle,
   searchCircles,
@@ -61,6 +64,10 @@ type Got =
   | { state: "failed"; error: string };
 
 const keyOf = (b: CircleBook) => `${b.circle}/${b.hash}`;
+
+const exists = (filePath: string) =>
+  invoke<boolean>("file_exist", { filePath }).catch(() => false);
+
 
 /** the values to choose from, the one chosen kept among them */
 const withChosen = (values: string[], chosen: string) =>
@@ -103,6 +110,8 @@ export default function CirclesDialog({
   const [online, setOnline] = useState<Record<string, PathKind>>({});
   // the downloads going on, cancelled if the dialog closes
   const downloads = useRef(new Set<string>());
+  // the last search asked: the results of an older one, slower, not shown
+  const searches = useRef(0);
 
   const selected = circles?.find((c) => c.id === circle);
 
@@ -117,6 +126,7 @@ export default function CirclesDialog({
   }, []);
 
   const search = useCallback(async () => {
+    const asked = ++searches.current;
     const [found, all] = await Promise.all([
       searchCircles(query, circle, { format, lang }).catch((e: unknown) => {
         setError(String(e));
@@ -124,16 +134,19 @@ export default function CirclesDialog({
       }),
       circleFacets(circle).catch(() => undefined),
     ]);
+    if (asked !== searches.current) return;
     setResults(found);
     if (all) setFacets(all);
     const lib = await readLibrary(ws).catch(() => undefined);
-    setInLibrary(
-      new Set(
-        found
-          .filter((b) => lib && b.bookHash && bookIdOf(lib, b.bookHash))
-          .map(keyOf),
-      ),
-    );
+    // in the library, and its file on this device: the library syncs to
+    // every device, its books may not
+    const here = new Set<string>();
+    for (const b of found) {
+      const id = lib && b.bookHash && bookIdOf(lib, b.bookHash);
+      const file = id ? lib.books[id]?.file : undefined;
+      if (file && (await exists(joinPath(ws, file)))) here.add(keyOf(b));
+    }
+    if (asked === searches.current) setInLibrary(here);
   }, [query, circle, format, lang, ws]);
 
   // who is online: probed, which also tells them this device is a member
@@ -145,7 +158,7 @@ export default function CirclesDialog({
         .filter(Boolean)
         .map((id) => onlineInCircle(id).catch(() => ({}))),
     );
-    setOnline(Object.assign({}, ...found) as Record<string, PathKind>);
+    setOnline(bestPaths(found));
   }, [ids]);
 
   useEffect(() => {
@@ -227,6 +240,8 @@ export default function CirclesDialog({
           : { state: "failed", error: t("Not added to the library") },
       }));
     } catch (e) {
+      // what came, not imported: not left in the inbox
+      void clearReceived(id).catch(() => undefined);
       setGot((all) => ({
         ...all,
         [key]:
@@ -482,7 +497,7 @@ export default function CirclesDialog({
               ))}
               {results.length === 0 ? (
                 <li className="text-base-content/60">
-                  {query
+                  {query || format || lang
                     ? t("No book found.")
                     : t(
                         "No book yet. Select books in the library, then Offer in a circle.",

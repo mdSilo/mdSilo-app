@@ -1222,6 +1222,7 @@
   "The model has no tools: the passages of one search with your message are sent.": "El modelo no tiene herramientas: se envían los pasajes de una búsqueda con tu mensaje.",
   "The network settings apply once the books being received are in.": "Los ajustes de red se aplicarán cuando terminen de recibirse los libros.",
   "The note does not exist:": "La nota no existe:",
+  "The offer has expired: ask the sender to send the books again.": "La oferta ha caducado: pide a quien la envió que mande los libros de nuevo.",
   "The plugin {id} is not installed.": "El complemento {id} no está instalado.",
   "The provider lists no models: type the name of one.": "El proveedor no lista modelos: escribe el nombre de uno.",
   "The proxy sees the addresses it fetches, and your AI keys when an AI service goes through it. Use one you trust, ideally your own.": "El proxy ve las direcciones que obtiene, y tus claves de IA cuando un servicio de IA pasa por él. Usa uno de confianza, idealmente el tuyo.",

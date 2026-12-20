@@ -209,3 +209,24 @@ export function inviteIn(text: string): string | undefined {
 /** the people holding a book, as shown */
 export const holdersOf = (book: CircleBook) =>
   book.holders.map((h) => h.name || h.author.slice(0, 8));
+
+/** how a member is reached, best first: a better path kept over a worse */
+const PATH_RANK: Record<PathKind, number> = {
+  lan: 0,
+  direct: 1,
+  unknown: 2,
+  relay: 3,
+};
+
+/** The members online of several circles: each by its best path. */
+export function bestPaths(
+  found: Record<string, PathKind>[],
+): Record<string, PathKind> {
+  const best: Record<string, PathKind> = {};
+  for (const one of found) {
+    for (const [id, kind] of Object.entries(one)) {
+      if (!best[id] || PATH_RANK[kind] < PATH_RANK[best[id]]) best[id] = kind;
+    }
+  }
+  return best;
+}

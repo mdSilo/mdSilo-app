@@ -22,7 +22,7 @@ import {
   type PathKind,
   type Preview,
 } from "./api";
-import { relayLimitOf, useShareConfig } from "./config";
+import { loadShareConfig, relayLimitOf, useShareConfig } from "./config";
 import {
   annotationsTargetOf,
   asksRelay,
@@ -71,8 +71,8 @@ export default function ReceiveDialog({
 }: {
   ws: string;
   onClose: () => void;
-  /** the books added, in the workspace */
-  onAdded: (paths: string[]) => void;
+  /** the books added, in the workspace; how many got annotations */
+  onAdded: (paths: string[], notes: number) => void;
   /** a code got otherwise, e.g. of books sent: previewed at once */
   initialCode?: string;
   /** received once previewed, if no relay is to be asked about */
@@ -84,15 +84,18 @@ export default function ReceiveDialog({
   const [state, setState] = useState<Step>({ step: "code" });
   const [error, setError] = useState("");
   // the books of the share already in the library: by name, their path
-  const [inLibrary, setInLibrary] = useState<Map<string, string | undefined>>(
+  const [inLibrary, setInLibrary] = useState<Map<string, string>>(
     () => new Map(),
   );
   // the books of the share to get, by name
   const [chosen, setChosen] = useState<Set<string>>(() => new Set());
   // the share previewed or being received, cancelled if the dialog closes
   const current = useRef<string | undefined>(undefined);
+  // the dialog still open: a preview come after it closed is forgotten
+  const open = useRef(true);
 
   useEffect(() => {
+    open.current = true;
     const unlisten = onProgress(({ id, done, path }) =>
       setState((s) =>
         s.step === "receiving" && s.preview.id === id
@@ -101,6 +104,7 @@ export default function ReceiveDialog({
       ),
     );
     return () => {
+      open.current = false;
       void unlisten.then((f) => f());
       if (current.current) void cancelReceive(current.current);
     };
@@ -116,22 +120,36 @@ export default function ReceiveDialog({
     setState({ step: "asking" });
     try {
       const preview = await previewShare(ticket);
+      if (!open.current) {
+        // closed while asking: the preview not kept, the node let stop
+        void cancelReceive(preview.id);
+        return;
+      }
       current.current = preview.id;
       const lib = await readLibrary(ws).catch(() => undefined);
-      const here = new Map<string, string | undefined>();
+      const here = new Map<string, string>();
       for (const item of preview.manifest.items) {
         const id = lib && item.bookHash && bookIdOf(lib, item.bookHash);
-        if (!id) continue;
-        const file = lib.books[id]?.file;
-        here.set(item.name, file ? joinPath(ws, file) : undefined);
+        const file = id ? lib.books[id]?.file : undefined;
+        // the library syncs to every device, its books may not: here only
+        // if its file is on this one
+        const path = file ? joinPath(ws, file) : undefined;
+        if (path && (await exists(path))) here.set(item.name, path);
       }
       setInLibrary(here);
       const picked = chosenOf(preview, here);
       setChosen(picked);
       const items = itemsToGet(preview, picked, here);
       const size = sizeOf(preview, items);
-      if (auto && items.length && !asksRelay(preview.path, size, limit)) {
-        await receive(preview, relayOkOf(size, limit), items, here);
+      // taken without asking: the relay limit as set, not the default
+      const most = auto
+        ? await loadShareConfig()
+            .then((info) => relayLimitOf(info.config))
+            .catch(() => limit)
+        : limit;
+      if (!open.current) return;
+      if (auto && items.length && !asksRelay(preview.path, size, most)) {
+        await receive(preview, relayOkOf(size, most), items, here);
         return;
       }
       setState({ step: "preview", preview, relay: false });
@@ -193,7 +211,7 @@ export default function ReceiveDialog({
       }
       current.current = undefined;
       await clearReceived(preview.id);
-      onAdded(added);
+      onAdded(added, notes);
       setState({ step: "done", added: added.length, notes, failed });
     } catch (e) {
       if (String(e) === RELAY_STOP) {
@@ -202,6 +220,8 @@ export default function ReceiveDialog({
         return;
       }
       current.current = undefined;
+      // what came, not imported: not left in the inbox
+      void clearReceived(preview.id).catch(() => undefined);
       setError(String(e));
       setState({ step: "code" });
     }

@@ -69,12 +69,25 @@ pub struct Item {
   pub for_name: Option<String>,
 }
 
-/// The manifest of the bytes received, its unknown items left out.
+/// The manifest of a share as received: matched against the names of its
+/// collection (all its items, those of a later version too), then its
+/// unknown items left out; a book in it at least.
+pub fn read(bytes: &[u8], names: &[String]) -> Result<Manifest, String> {
+  let mut manifest = parse(bytes)?;
+  check_names(&manifest, names)?;
+  manifest.items.retain(|i| i.kind != ItemKind::Unknown);
+  if !manifest.items.iter().any(|i| i.kind == ItemKind::Book) {
+    return Err("The share holds no book".into());
+  }
+  Ok(manifest)
+}
+
+/// The manifest of the bytes received, all its items.
 pub fn parse(bytes: &[u8]) -> Result<Manifest, String> {
   if bytes.len() > MAX_MANIFEST_BYTES {
     return Err("The manifest of the share is too big".into());
   }
-  let mut manifest: Manifest = serde_json::from_slice(bytes)
+  let manifest: Manifest = serde_json::from_slice(bytes)
     .map_err(|e| format!("The manifest of the share cannot be read: {e}"))?;
   if manifest.version != MANIFEST_VERSION {
     return Err(format!(
@@ -82,27 +95,34 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest, String> {
       manifest.version
     ));
   }
-  manifest.items.retain(|i| i.kind != ItemKind::Unknown);
-  if manifest.items.is_empty() || manifest.items.len() > MAX_ITEMS {
+  if manifest.items.is_empty() {
     return Err("The share holds no book".into());
+  }
+  if manifest.items.len() > MAX_ITEMS {
+    return Err(format!(
+      "The share holds too many files (at most {MAX_ITEMS})"
+    ));
   }
   Ok(manifest)
 }
 
 /// The manifest matches the names of the collection: the manifest first,
-/// then exactly the files it tells of.
+/// then exactly the files it tells of, each once.
 pub fn check_names(manifest: &Manifest, names: &[String]) -> Result<(), String> {
+  use std::collections::HashSet;
   let bad = || Err("The share does not hold what it tells".to_string());
   let Some((first, files)) = names.split_first() else {
     return bad();
   };
-  if first != MANIFEST_NAME || files.len() != manifest.items.len() {
+  let files: HashSet<&str> = files.iter().map(String::as_str).collect();
+  let items: HashSet<&str> =
+    manifest.items.iter().map(|i| i.name.as_str()).collect();
+  if first != MANIFEST_NAME
+    || files.len() != names.len() - 1
+    || items.len() != manifest.items.len()
+    || files != items
+  {
     return bad();
-  }
-  for item in &manifest.items {
-    if !files.iter().any(|n| n == &item.name) {
-      return bad();
-    }
   }
   Ok(())
 }
@@ -211,14 +231,28 @@ mod tests {
     assert_eq!(parse(&bytes).unwrap(), m);
   }
 
+  fn names(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+  }
+
   #[test]
   fn skips_unknown_items_and_refuses_empty() {
+    // the files of a later version in the collection too: matched, skipped
     let json = br#"{"version":1,"items":[{"kind":"video","name":"x.mp4"},{"kind":"book","name":"a.epub"}]}"#;
-    let m = parse(json).unwrap();
+    let all = names(&["manifest.json", "a.epub", "x.mp4"]);
+    let m = read(json, &all).unwrap();
     assert_eq!(m.items.len(), 1);
-    assert!(
-      parse(br#"{"version":1,"items":[{"kind":"video","name":"x"}]}"#).is_err()
-    );
+    assert_eq!(parse(json).unwrap().items.len(), 2);
+    let only = br#"{"version":1,"items":[{"kind":"video","name":"x"}]}"#;
+    assert!(read(only, &names(&["manifest.json", "x"])).is_err());
+    // annotations alone: no book
+    let notes = br#"{"version":1,"items":[{"kind":"annotations","name":"a.epub.md","for":"a.epub"}]}"#;
+    assert!(read(notes, &names(&["manifest.json", "a.epub.md"])).is_err());
+    let many: Vec<Item> = (0..=MAX_ITEMS)
+      .map(|i| book(&format!("{i}.epub")))
+      .collect();
+    let bytes = serde_json::to_vec(&manifest(many)).unwrap();
+    assert!(parse(&bytes).unwrap_err().contains("too many"));
     assert!(
       parse(br#"{"version":2,"items":[{"kind":"book","name":"a.epub"}]}"#).is_err()
     );
@@ -229,8 +263,15 @@ mod tests {
   #[test]
   fn checks_the_names_of_the_collection() {
     let m = manifest(vec![book("a.epub"), book("b.pdf")]);
-    let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     assert!(check_names(&m, &names(&["manifest.json", "b.pdf", "a.epub"])).is_ok());
+    // a name twice, in the manifest or the collection: refused
+    let twice = manifest(vec![book("a.epub"), book("a.epub")]);
+    assert!(
+      check_names(&twice, &names(&["manifest.json", "a.epub", "evil.bin"])).is_err()
+    );
+    assert!(
+      check_names(&m, &names(&["manifest.json", "a.epub", "a.epub"])).is_err()
+    );
     assert!(check_names(&m, &names(&["a.epub", "b.pdf", "manifest.json"])).is_err());
     assert!(check_names(&m, &names(&["manifest.json", "a.epub"])).is_err());
     assert!(check_names(&m, &names(&["manifest.json", "a.epub", "c.pdf"])).is_err());

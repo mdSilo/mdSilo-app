@@ -37,6 +37,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::{Mutex, mpsc, oneshot};
@@ -82,11 +83,35 @@ struct Inner {
   sweeping: bool,
   /// the network changed while receiving: the node to start anew after
   stale: bool,
+  /// commands using the node outside the lock (a preview, the devices
+  /// nearby, a download): it is not stopped meanwhile
+  busy: Arc<AtomicUsize>,
+}
+
+/// The node in use while held, see `Inner::busy`
+struct Busy(Arc<AtomicUsize>);
+
+impl Drop for Busy {
+  fn drop(&mut self) {
+    self.0.fetch_sub(1, Ordering::SeqCst);
+  }
 }
 
 impl Inner {
+  /// The node kept running until this is dropped.
+  fn hold(&self) -> Busy {
+    self.busy.fetch_add(1, Ordering::SeqCst);
+    Busy(self.busy.clone())
+  }
+
+  /// The node still the one got before, not restarted meanwhile.
+  fn same_node(&self, node: &Arc<Node>) -> bool {
+    self.node.as_ref().is_some_and(|n| Arc::ptr_eq(n, node))
+  }
+
   fn is_idle(&self) -> bool {
-    self.shares.list.is_empty()
+    self.busy.load(Ordering::SeqCst) == 0
+      && self.shares.list.is_empty()
       && self.pending.is_empty()
       && self.receiving.is_empty()
       && self.offers.is_empty()
@@ -357,6 +382,19 @@ impl P2p {
   }
 }
 
+impl P2p {
+  /// A transfer ended: the new network settings applied now, if they
+  /// waited for the last one.
+  async fn received(&self, inner: &mut Inner) {
+    if inner.stale
+      && inner.receiving.is_empty()
+      && let Err(e) = self.restart(inner).await
+    {
+      crate::storage::log_error(format!("Error on [p2p restart]: {e}"));
+    }
+  }
+}
+
 fn save_shares(shares: &Shares) {
   if let Ok(dir) = p2p_dir() {
     let _ = std::fs::create_dir_all(&dir);
@@ -380,7 +418,11 @@ fn is_id(id: &str) -> bool {
 
 pub fn parse_ticket(text: &str) -> Result<BlobTicket> {
   let text = text.trim();
-  let text = text.strip_prefix(TICKET_PREFIX).unwrap_or(text);
+  // the prefix in any case, as the frontend finds it
+  let text = match text.get(..TICKET_PREFIX.len()) {
+    Some(p) if p.eq_ignore_ascii_case(TICKET_PREFIX) => &text[TICKET_PREFIX.len()..],
+    _ => text,
+  };
   BlobTicket::from_str(text)
     .map_err(|_| "This is not a share code of mdSilo".to_string())
 }
@@ -466,8 +508,16 @@ pub async fn p2p_set_config(
     // taking books sent: on now
     p2p.node(&mut inner).await?;
   }
-  if let Some(node) = &inner.node {
+  if let Some(node) = inner.node.clone() {
     node.set_hello(inner.hello());
+    // the name told in the circles too, synced to their members
+    if old.display_name != inner.config.display_name && !inner.circles.is_empty() {
+      inner.circles.refresh_profiles(&inner.profile(node.id()));
+      let this = p2p.inner().clone();
+      tauri::async_runtime::spawn(async move {
+        this.sync_circles(None).await;
+      });
+    }
   }
   info_of(&inner)
 }
@@ -496,7 +546,8 @@ pub async fn p2p_reset_identity(p2p: State<'_, P2p>) -> Result<ConfigInfo> {
   if path.exists() {
     std::fs::remove_file(&path).map_err(|e| e.to_string())?;
   }
-  if inner.config.enabled && inner.config.listen {
+  // in a circle too: its members told the new node id, and served by it
+  if inner.config.enabled && (inner.config.listen || !inner.circles.is_empty()) {
     p2p.node(&mut inner).await?;
   }
   info_of(&inner)
@@ -617,6 +668,13 @@ fn manifest_of(
         files.push((notes_name, notes));
       }
     }
+  }
+  // each book with its annotations: two files, the receiver's limit too
+  if entries.len() > manifest::MAX_ITEMS {
+    return Err(format!(
+      "Too many files to share at once: at most {} books and annotations",
+      manifest::MAX_ITEMS
+    ));
   }
   let manifest = Manifest {
     version: manifest::MANIFEST_VERSION,
@@ -772,15 +830,21 @@ pub async fn receive_preview(
   ticket: String,
 ) -> Result<Preview> {
   let ticket = parse_ticket(&ticket)?;
-  let node = {
+  let (node, _busy) = {
     let mut inner = p2p.0.lock().await;
-    p2p.node(&mut inner).await?
+    let node = p2p.node(&mut inner).await?;
+    (node, inner.hold())
   };
   if ticket.addr().id.to_string() == node.id() {
     return Err("This share is of this device".into());
   }
   // not holding the lock: the sender may be slow to answer
   let pending = node.preview(&ticket).await?;
+  let mut inner = p2p.0.lock().await;
+  // restarted meanwhile (settings changed): its connection is gone
+  if !inner.same_node(&node) {
+    return Err("Sharing was restarted: try again".into());
+  }
   let id = new_id();
   let preview = Preview {
     id: id.clone(),
@@ -788,7 +852,7 @@ pub async fn receive_preview(
     peer: pending.peer.clone(),
     path: pending.path,
   };
-  p2p.0.lock().await.pending.insert(id, Arc::new(pending));
+  inner.pending.insert(id, Arc::new(pending));
   Ok(preview)
 }
 
@@ -871,13 +935,7 @@ pub async fn receive_start(
   if !matches!(&res, Err(e) if e == node::RELAY_STOP) {
     inner.pending.remove(&id);
   }
-  // the new network settings, now
-  if inner.stale
-    && inner.receiving.is_empty()
-    && let Err(e) = p2p.restart(&mut inner).await
-  {
-    crate::storage::log_error(format!("Error on [p2p restart]: {e}"));
-  }
+  p2p.received(&mut inner).await;
   res
 }
 
@@ -931,9 +989,10 @@ pub struct NearbyDevice {
 /// them (and be found).
 #[tauri::command]
 pub async fn p2p_nearby(p2p: State<'_, P2p>) -> Result<Vec<NearbyDevice>> {
-  let (node, config) = {
+  let (node, config, _busy) = {
     let mut inner = p2p.0.lock().await;
-    (p2p.node(&mut inner).await?, inner.config.clone())
+    let node = p2p.node(&mut inner).await?;
+    (node, inner.config.clone(), inner.hold())
   };
   Ok(
     node
@@ -1099,6 +1158,10 @@ mod tests {
         .hash(),
       ticket.hash()
     );
+    assert_eq!(
+      parse_ticket(&format!("MDSILO:{text}")).unwrap().hash(),
+      ticket.hash()
+    );
   }
 
   #[test]
@@ -1166,6 +1229,9 @@ mod tests {
     // any other file as its annotations: refused
     assert!(manifest_of(&[with(&a, &txt)], None).is_err());
     assert!(manifest_of(&[with(&b, &notes)], None).is_err());
+    // 33 books with their annotations: 66 files, more than a share holds
+    let many: Vec<ShareItem> = (0..33).map(|_| with(&a, &notes)).collect();
+    assert!(manifest_of(&many, None).unwrap_err().contains("Too many"));
     std::fs::remove_dir_all(&dir).unwrap();
   }
 }

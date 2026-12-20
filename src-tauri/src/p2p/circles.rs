@@ -181,19 +181,20 @@ pub async fn circle_invite(
 #[tauri::command]
 pub async fn circle_join(p2p: State<'_, P2p>, invite: String) -> Result<CircleInfo> {
   let invite = Invite::decode(&invite)?;
-  let (node, store) = {
+  let store = {
     let mut inner = p2p.0.lock().await;
     let node = p2p.node(&mut inner).await?;
+    // before joining: nothing written for an invite of one's own
+    if invite.peers.iter().any(|p| p.id.to_string() == node.id()) {
+      return Err("This invite is of this device".into());
+    }
     let profile = inner.profile(node.id());
     inner.circles.join(&invite, profile)?;
     for peer in &invite.peers {
       node.remember(peer);
     }
-    (node, inner.circles.clone())
+    inner.circles.clone()
   };
-  if invite.peers.iter().any(|p| p.id.to_string() == node.id()) {
-    return Err("This invite is of this device".into());
-  }
   p2p.sync_circles(Some(invite.circle.clone())).await;
   let inner = p2p.0.lock().await;
   if let Some(node) = &inner.node {
@@ -204,8 +205,8 @@ pub async fn circle_join(p2p: State<'_, P2p>, invite: String) -> Result<CircleIn
     .ok_or_else(|| "No such circle".into())
 }
 
-/// Leave a circle: this device's books withdrawn (told to the members
-/// reached), then all of it forgotten here.
+/// Leave a circle: told to the members reached (no book, no node, gone),
+/// then all of it forgotten here.
 #[tauri::command]
 pub async fn circle_leave(p2p: State<'_, P2p>, id: String) -> Result<()> {
   let store = p2p.0.lock().await.circles.clone();
@@ -213,7 +214,7 @@ pub async fn circle_leave(p2p: State<'_, P2p>, id: String) -> Result<()> {
     return Err("No such circle".into());
   }
   if store.writable(&id) {
-    store.write_mine(&id, |b| b.books.clear())?;
+    store.mark_left(&id)?;
     p2p.sync_circles(Some(id.clone())).await;
   }
   let inner = p2p.0.lock().await;
@@ -361,6 +362,9 @@ pub async fn circle_download(
   let blake3 = iroh_blobs::Hash::from_str(&hash).map_err(|_| "Not a book hash")?;
   let (node, store) = {
     let mut inner = p2p.0.lock().await;
+    if inner.receiving.contains_key(&id) {
+      return Err("This download is going on already".into());
+    }
     (p2p.node(&mut inner).await?, inner.circles.clone())
   };
   let (entry, holders) = store
@@ -375,25 +379,26 @@ pub async fn circle_download(
   if peers.is_empty() {
     return Err("No other member holds this book".into());
   }
-  // who is online, how reached; also telling them this node is a member
-  let addrs = peers.iter().map(|p| EndpointAddr::new(*p)).collect();
-  let reached = probe(&node, &store, &circle, addrs).await;
-  if reached.is_empty() {
-    return Err("No member holding this book is online".into());
-  }
   let relay_ok = relay_ok.unwrap_or(false);
-  // direct ones first
-  let mut usable: Vec<(EndpointId, PathKind)> = reached
-    .into_iter()
-    .filter(|(_, kind)| relay_ok || *kind != PathKind::Relay)
-    .collect();
-  if usable.is_empty() {
-    return Err(node::RELAY_STOP.into());
-  }
-  usable.sort_by_key(|(_, kind)| *kind == PathKind::Relay);
   let inbox = p2p_dir()?.join("inbox").join(&id);
   let task_id = id.clone();
+  // probed and got in one task, canceled as one by `receive_cancel`
   let task = tauri::async_runtime::spawn(async move {
+    // who is online, how reached; also telling them this node is a member
+    let addrs = peers.iter().map(|p| EndpointAddr::new(*p)).collect();
+    let reached = probe(&node, &store, &circle, addrs).await;
+    if reached.is_empty() {
+      return Err("No member holding this book is online".to_string());
+    }
+    // direct ones first
+    let mut usable: Vec<(EndpointId, PathKind)> = reached
+      .into_iter()
+      .filter(|(_, kind)| relay_ok || *kind != PathKind::Relay)
+      .collect();
+    if usable.is_empty() {
+      return Err(node::RELAY_STOP.into());
+    }
+    usable.sort_by_key(|(_, kind)| *kind == PathKind::Relay);
     let mut last = std::time::Instant::now();
     let mut tell = |done: u64, path: PathKind| {
       if last.elapsed() >= Duration::from_millis(200) {
@@ -461,7 +466,9 @@ pub async fn circle_download(
     .receiving
     .insert(id.clone(), task.inner().abort_handle());
   let res = task.await;
-  p2p.0.lock().await.receiving.remove(&id);
+  let mut inner = p2p.0.lock().await;
+  inner.receiving.remove(&id);
+  p2p.received(&mut inner).await;
   res.unwrap_or_else(|_| Err("Canceled".into()))
 }
 
@@ -529,7 +536,7 @@ pub async fn circle_rebuild(p2p: State<'_, P2p>, id: String) -> Result<CircleInf
       node.tag_book(&made.id, hash).await?;
     }
   }
-  store.write_mine(&id, |b| b.books.clear())?;
+  store.mark_left(&id)?;
   p2p.sync_circles(Some(id.clone())).await;
   let inner = p2p.0.lock().await;
   inner.circles.leave(&id)?;

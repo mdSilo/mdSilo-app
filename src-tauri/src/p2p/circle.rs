@@ -203,6 +203,10 @@ pub struct CatalogBody {
   pub meta: Option<CircleMeta>,
   #[serde(default)]
   pub books: Vec<BookEntry>,
+  /// the member left the circle: not counted, not synced with, not served;
+  /// its catalog kept, an older one not taken back
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub left: bool,
 }
 
 /// A catalog with its signatures, as synced: `payload` is the body's JSON,
@@ -502,14 +506,14 @@ impl CircleData {
       .unwrap_or_default()
   }
 
-  /// the catalogs of the members not removed
+  /// the catalogs of the members not removed, nor gone
   fn members(&self) -> impl Iterator<Item = &CatalogBody> {
     let blocked = self.blocked();
     self
       .catalogs
       .values()
       .map(|(_, b)| b)
-      .filter(move |b| !blocked.contains(b.author.as_str()))
+      .filter(move |b| !b.left && !blocked.contains(b.author.as_str()))
   }
 
   fn info(&self) -> CircleInfo {
@@ -749,6 +753,16 @@ impl CircleStore {
     )
   }
 
+  /// This device's catalog told as gone: no book, no node, `left`; to sync
+  /// before leaving, for the members to count it out.
+  pub fn mark_left(&self, id: &str) -> Result<()> {
+    self.write_mine(id, |b| {
+      b.books.clear();
+      b.profile.node_ids.clear();
+      b.left = true;
+    })
+  }
+
   /// Leave: this device's catalog emptied (and synced by the caller
   /// before), then all forgotten.
   pub fn leave(&self, id: &str) -> Result<()> {
@@ -798,6 +812,7 @@ impl CircleStore {
         profile: Profile::default(),
         meta: None,
         books: vec![],
+        left: false,
       });
     let prev = body.seq;
     change(&mut body);
@@ -1109,6 +1124,7 @@ impl CircleStore {
     let mut list: Vec<MemberInfo> = data
       .catalogs
       .values()
+      .filter(|(_, b)| !b.left)
       .map(|(_, b)| MemberInfo {
         author: b.author.clone(),
         name: b.profile.name.clone(),
@@ -1303,6 +1319,9 @@ async fn read_frame(recv: &mut RecvStream, most: usize) -> Result<SyncMessage> {
   serde_json::from_slice(&bytes).map_err(err)
 }
 
+/// the error of a sync with a node not in the circle
+pub const NOT_IN_CIRCLE: &str = "Not in the circle";
+
 /// Sync a circle with a node connected: what each lacks, sent. The
 /// catalogs got, how many.
 pub async fn sync(
@@ -1327,7 +1346,11 @@ pub async fn sync(
       write_frame(&mut send, &SyncMessage::Push { catalogs: push }).await?;
       got
     }
-    SyncMessage::Unknown => 0,
+    // the peer is not in the circle (any more): closed now, not waited for
+    SyncMessage::Unknown => {
+      conn.close(0u32.into(), b"unknown");
+      return Err(NOT_IN_CIRCLE.into());
+    }
     _ => return Err("Unexpected answer".into()),
   };
   send.finish().map_err(err)?;
@@ -1669,6 +1692,19 @@ pub mod tests {
     assert!(!moby[0].mine);
     assert_eq!(c.list()[0].members, 2);
     assert_eq!(c.peers(&info.id, "").len(), 2);
+    // a member gone: not counted, not listed, not synced with, once told
+    let dd = temp_dir("d");
+    let d = CircleStore::open(&dd);
+    d.join(&member, profile("Di")).unwrap();
+    let have = c.summary(&info.id).unwrap();
+    c.accept(&info.id, d.newer_than(&info.id, &have));
+    assert_eq!(c.list()[0].members, 3);
+    d.mark_left(&info.id).unwrap();
+    let have = c.summary(&info.id).unwrap();
+    c.accept(&info.id, d.newer_than(&info.id, &have));
+    assert_eq!(c.list()[0].members, 2);
+    assert_eq!(c.members(&info.id).len(), 2);
+    assert_eq!(c.peers(&info.id, "").len(), 2);
     // the same seq again: nothing new
     let have = c.summary(&info.id).unwrap();
     assert!(a.newer_than(&info.id, &have).is_empty());
@@ -1749,7 +1785,7 @@ pub mod tests {
     c.leave(&info.id).unwrap();
     assert!(c.is_empty());
     assert!(!dc.join(&info.id).exists());
-    for d in [da, db, dc] {
+    for d in [da, db, dc, dd] {
       std::fs::remove_dir_all(d).unwrap();
     }
   }

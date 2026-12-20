@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { mockInvoke } from "@/testUtils";
 import { RELAY_STOP } from "./api";
 import type { CircleBook, CircleInfo } from "./circles";
-import { inviteIn } from "./circles";
+import { bestPaths, inviteIn } from "./circles";
 import CirclesDialog from "./CirclesDialog";
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -48,6 +48,17 @@ const bookOf = (
   holders: [{ author: "b".repeat(64), name: "Bo", nodeIds: ["d".repeat(64)] }],
   mine: false,
   ...extra,
+});
+
+describe("bestPaths", () => {
+  it("keeps the best path of a member in several circles", () => {
+    expect(
+      bestPaths([
+        { a: "lan", b: "relay" },
+        { a: "relay", b: "direct", c: "unknown" },
+      ]),
+    ).toEqual({ a: "lan", b: "direct", c: "unknown" });
+  });
 });
 
 describe("inviteIn", () => {

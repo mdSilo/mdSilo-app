@@ -264,9 +264,16 @@ export function SharingSettings() {
               type="number"
               className="input input-sm w-24"
               min={0}
+              step={1}
               value={draft.relayLimitMb}
               onChange={(e) =>
-                change({ relayLimitMb: Math.max(0, Number(e.target.value)) })
+                // whole MB: the app takes no fraction
+                change({
+                  relayLimitMb: Math.max(
+                    0,
+                    Math.trunc(Number(e.target.value)) || 0,
+                  ),
+                })
               }
             />
           </label>

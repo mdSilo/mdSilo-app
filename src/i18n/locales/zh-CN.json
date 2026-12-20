@@ -1222,6 +1222,7 @@
   "The model has no tools: the passages of one search with your message are sent.": "模型不能使用工具：将发送用你的消息搜索一次所得的段落。",
   "The network settings apply once the books being received are in.": "网络设置将在正在接收的书完成后生效。",
   "The note does not exist:": "笔记不存在：",
+  "The offer has expired: ask the sender to send the books again.": "这次发送已过期：请让对方重新发送。",
   "The plugin {id} is not installed.": "插件 {id} 未安装。",
   "The provider lists no models: type the name of one.": "该服务不列出模型：请输入模型名称。",
   "The proxy sees the addresses it fetches, and your AI keys when an AI service goes through it. Use one you trust, ideally your own.": "代理能看到它抓取的地址，AI 服务经由它时也能看到你的 AI 密钥。请使用你信任的代理，最好是自己部署的。",

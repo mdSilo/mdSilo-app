@@ -105,21 +105,31 @@ impl Config {
       .filter(|c| !c.is_control())
       .take(MAX_NAME_CHARS)
       .collect();
+    // the relays checked when used; else those not fit left out, the
+    // settings saved still (their field hidden, not to be fixed there)
+    let used = self.relay == Relay::Custom && !self.lan_only;
     let mut urls: Vec<String> = Vec::new();
     for url in &self.relay_urls {
       let url = url.trim();
       if url.is_empty() {
         continue;
       }
-      let parsed = relay_url(url)?.to_string();
+      let parsed = match relay_url(url) {
+        Ok(u) => u.to_string(),
+        Err(e) if used => return Err(e),
+        Err(_) => continue,
+      };
       if !urls.contains(&parsed) {
         urls.push(parsed);
       }
     }
     if urls.len() > MAX_RELAYS {
-      return Err(format!("At most {MAX_RELAYS} relays"));
+      if used {
+        return Err(format!("At most {MAX_RELAYS} relays"));
+      }
+      urls.truncate(MAX_RELAYS);
     }
-    if self.relay == Relay::Custom && urls.is_empty() {
+    if used && urls.is_empty() {
       return Err("No relay URL given".into());
     }
     self.relay_urls = urls;
@@ -232,6 +242,20 @@ mod tests {
     assert!(bad(&[]).checked().is_err());
     assert!(bad(&["ftp://x.org"]).checked().is_err());
     assert!(bad(&["not a url"]).checked().is_err());
+    // not used: a bad one left out, the settings saved
+    let unused = Config {
+      relay: Relay::Default,
+      ..bad(&["not a url", "https://relay.example.com"])
+    };
+    assert_eq!(
+      unused.checked().unwrap().relay_urls,
+      ["https://relay.example.com/"]
+    );
+    let lan = Config {
+      lan_only: true,
+      ..bad(&["not a url"])
+    };
+    assert!(lan.checked().unwrap().relay_urls.is_empty());
     let until_stopped = Config {
       default_expiry: 0,
       ..Default::default()

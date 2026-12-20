@@ -122,6 +122,8 @@ describe("ReceiveDialog", () => {
     library.books = { owned: { file: "reading/a.epub" } };
     const starts: unknown[] = [];
     mockInvoke(invoke, {
+      file_exist: (args: Record<string, unknown>) =>
+        args.filePath === "/ws/reading/a.epub",
       receive_preview: previewOf("relay", RELAY_LIMIT + 1),
       receive_start: (args: Record<string, unknown>) => {
         starts.push([args.relayOk, args.items]);
@@ -171,7 +173,8 @@ describe("ReceiveDialog", () => {
           },
         ];
       },
-      file_exist: false,
+      file_exist: (args: Record<string, unknown>) =>
+        args.filePath === "/ws/reading/a.epub",
       copy_file: (args: Record<string, unknown>) => {
         copies.push(args.toPath);
         return true;
@@ -220,6 +223,50 @@ describe("ReceiveDialog", () => {
       await screen.findByText(/Annotations of 1 book received/),
     ).toBeTruthy();
     expect(copies).toEqual(["/ws/reading/a.epub.from-Bo.md"]);
+  });
+
+  it("gets a book of the library whose file is not on this device", async () => {
+    // in library.json, synced from another device, its file not here
+    library.books = { owned: { file: "reading/a.epub" } };
+    const starts: unknown[] = [];
+    mockInvoke(invoke, {
+      receive_preview: previewOf("lan", 10),
+      receive_start: (args: Record<string, unknown>) => {
+        starts.push(args.items);
+        return [book];
+      },
+      file_exist: false,
+      receive_clear: undefined,
+    });
+    await preview();
+    expect(await screen.findByText("A Book")).toBeTruthy();
+    expect(screen.queryByText("In your library")).toBeNull();
+    const box = screen.getByLabelText("Receive A Book");
+    expect((box as HTMLInputElement).checked).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: "Receive" }));
+    expect(
+      await screen.findByText("1 book added to the library."),
+    ).toBeTruthy();
+    expect(starts).toEqual([["a.epub"]]);
+  });
+
+  it("forgets a preview come after the dialog closed", async () => {
+    let answer: (p: Preview) => void = () => {};
+    const canceled: unknown[] = [];
+    mockInvoke(invoke, {
+      receive_preview: () => new Promise<Preview>((r) => (answer = r)),
+      receive_cancel: (args: Record<string, unknown>) => {
+        canceled.push(args.id);
+      },
+    });
+    const { unmount } = render(
+      <ReceiveDialog ws="/ws" onClose={() => {}} onAdded={() => {}} />,
+    );
+    await userEvent.type(screen.getByLabelText("Share code"), CODE);
+    await userEvent.click(screen.getByRole("button", { name: "Next" }));
+    unmount();
+    answer(previewOf("lan", 10));
+    await vi.waitFor(() => expect(canceled).toEqual(["1f"]));
   });
 
   it("refuses what is not a share code", async () => {
