@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 /// The name of the manifest in the collection, its first file
 pub const MANIFEST_NAME: &str = "manifest.json";
 pub const MANIFEST_VERSION: u32 = 1;
-const MAX_MANIFEST_BYTES: usize = 64 * 1024;
+pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 /// as `MAX_BOOK_BYTES` of src/feed/opds.ts
 pub const MAX_BOOK_BYTES: u64 = 512 << 20;
 pub const MAX_ITEMS: usize = 64;
@@ -116,7 +116,7 @@ pub fn safe_file_name(name: &str) -> Option<String> {
     .chars()
     .map(|c| match c {
       '<' | '>' | ':' | '"' | '|' | '?' | '*' => '_',
-      c if c.is_control() => '_',
+      c if c.is_control() || is_bidi(c) => '_',
       c => c,
     })
     .collect();
@@ -131,8 +131,11 @@ pub fn safe_file_name(name: &str) -> Option<String> {
     Some(dot) if dot > 0 => (&cleaned[..dot], &cleaned[dot..]),
     _ => (cleaned, ""),
   };
+  // Windows tells a device by the name before the first dot: `CON.epub.md`
+  // too; trailing spaces there ignored
   const DEVICES: &[&str] = &["CON", "PRN", "AUX", "NUL"];
-  let upper = stem.to_ascii_uppercase();
+  let first = cleaned.split('.').next().unwrap_or_default().trim_end();
+  let upper = first.to_ascii_uppercase();
   let device = DEVICES.contains(&upper.as_str())
     || ((upper.starts_with("COM") || upper.starts_with("LPT"))
       && upper.len() == 4
@@ -151,6 +154,12 @@ pub fn safe_file_name(name: &str) -> Option<String> {
     return None;
   }
   Some(format!("{stem}{ext}"))
+}
+
+/// A character that turns the direction of the text: a name shown would not
+/// read as it is (e.g. `koob.exe` shown as `exe.book`)
+pub fn is_bidi(c: char) -> bool {
+  matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 /// The annotations file of a book, `<book>.md`, as `annotationsPathOf`
@@ -250,6 +259,16 @@ mod tests {
     assert_eq!(safe_file_name("x\u{0}y\n.pdf").as_deref(), Some("x_y_.pdf"));
     assert_eq!(safe_file_name("CON.epub").as_deref(), Some("_CON.epub"));
     assert_eq!(safe_file_name("com1.pdf").as_deref(), Some("_com1.pdf"));
+    // a device by the name before the first dot
+    assert_eq!(
+      safe_file_name("CON.epub.md").as_deref(),
+      Some("_CON.epub.md")
+    );
+    assert_eq!(safe_file_name("nul .a.pdf").as_deref(), Some("_nul .a.pdf"));
+    assert_eq!(
+      safe_file_name("a\u{202E}buPe.exe.epub").as_deref(),
+      Some("a_buPe.exe.epub")
+    );
     assert_eq!(
       safe_file_name("console.pdf").as_deref(),
       Some("console.pdf")

@@ -67,6 +67,10 @@ const HELLO_KEPT: Duration = Duration::from_secs(30);
 const HELLO_WAIT: Duration = Duration::from_secs(4);
 /// waited to reach a device to send it books
 const CONNECT_WAIT: Duration = Duration::from_secs(20);
+/// waited for the manifest of a share, once connected
+const PREVIEW_WAIT: Duration = Duration::from_secs(30);
+/// a preview got, at most: the hash seq, the names (meta), the manifest
+const MAX_PREVIEW_BYTES: u64 = manifest::MAX_MANIFEST_BYTES as u64 + (256 << 10);
 
 /// How the peer is reached
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -180,6 +184,8 @@ pub struct Node {
   /// the devices counted as having got a share (share id, node id), once
   /// taken
   downloads: Mutex<Option<mpsc::UnboundedReceiver<(String, String)>>>,
+  /// the nodes that synced a circle, by circle: served its books
+  circle_members: Arc<Mutex<HashMap<String, HashSet<String>>>>,
 }
 
 impl Node {
@@ -251,7 +257,15 @@ impl Node {
       circle_changes: Mutex::new(Some(circle_rx)),
       memory,
       downloads: Mutex::new(Some(downloads)),
+      circle_members,
     })
+  }
+
+  /// The nodes that synced a circle forgotten: it was left.
+  pub fn forget_circle(&self, id: &str) {
+    if let Ok(mut m) = self.circle_members.lock() {
+      m.remove(id);
+    }
   }
 
   fn endpoint(&self) -> &Endpoint {
@@ -456,17 +470,15 @@ impl Node {
       else {
         continue;
       };
-      let got = tokio::time::timeout(
-        CONNECT_WAIT,
-        self
-          .store
-          .remote()
-          .fetch(conn.clone(), HashAndFormat::raw(hash))
-          .complete(),
-      )
-      .await;
+      // stopped once bigger than it may be: not got whole first
+      let fetch = self
+        .store
+        .remote()
+        .fetch(conn.clone(), HashAndFormat::raw(hash))
+        .stream();
+      let got = tokio::time::timeout(CONNECT_WAIT, got_within(fetch, most)).await;
       conn.close(0u32.into(), b"done");
-      if matches!(got, Ok(Ok(_)))
+      if matches!(got, Ok(Ok(())))
         && let Ok(BlobStatus::Complete { size }) =
           self.store.blobs().status(hash).await
         && size <= most
@@ -836,27 +848,46 @@ impl Node {
       .temp_tag(HashAndFormat::hash_seq(root))
       .await
       .map_err(err)?;
-    let conn = self
-      .endpoint()
-      .connect(ticket.addr().clone(), iroh_blobs::ALPN)
-      .await
-      .map_err(|e| format!("The sender cannot be reached: {e}"))?;
-    // the hash seq, the names (meta) and the manifest, not the books
+    let conn = tokio::time::timeout(
+      CONNECT_WAIT,
+      self
+        .endpoint()
+        .connect(ticket.addr().clone(), iroh_blobs::ALPN),
+    )
+    .await
+    .map_err(|_| "The sender cannot be reached".to_string())?
+    .map_err(|e| format!("The sender cannot be reached: {e}"))?;
+    // the hash seq, the names (meta) and the manifest, not the books: small,
+    // stopped once bigger than they may be
     let request = GetRequest::builder()
       .root(ChunkRanges::all())
       .child(0, ChunkRanges::all())
       .child(1, ChunkRanges::all())
       .build(root);
-    self
+    let get = self
       .store
       .remote()
       .execute_get(conn.clone(), request)
+      .stream();
+    tokio::time::timeout(PREVIEW_WAIT, got_within(get, MAX_PREVIEW_BYTES))
       .await
+      .map_err(|_| "The sender is too slow to answer".to_string())?
       .map_err(|e| format!("The share cannot be got, stopped or expired? {e}"))?;
     let collection = Collection::load(root, &*self.store).await.map_err(err)?;
     let entries: Vec<(String, Hash)> = collection.iter().cloned().collect();
     let names: Vec<String> = entries.iter().map(|(n, _)| n.clone()).collect();
     let (_, manifest_hash) = entries.first().ok_or("The share is empty")?;
+    match self
+      .store
+      .blobs()
+      .status(*manifest_hash)
+      .await
+      .map_err(err)?
+    {
+      BlobStatus::Complete { size }
+        if size <= manifest::MAX_MANIFEST_BYTES as u64 => {}
+      _ => return Err("The manifest of the share is too big".into()),
+    }
     let bytes = self
       .store
       .blobs()
@@ -1044,6 +1075,25 @@ impl Node {
     let _ = self.router.shutdown().await;
     let _ = self.store.shutdown().await;
   }
+}
+
+/// A transfer to its end, stopped once more than `most` bytes came.
+async fn got_within(
+  stream: impl n0_future::Stream<Item = GetProgressItem>,
+  most: u64,
+) -> Result<()> {
+  let mut stream = Box::pin(stream);
+  while let Some(item) = stream.next().await {
+    match item {
+      GetProgressItem::Progress(done) if done > most => {
+        return Err("bigger than it may be".into());
+      }
+      GetProgressItem::Progress(_) => {}
+      GetProgressItem::Done(_) => return Ok(()),
+      GetProgressItem::Error(e) => return Err(e.to_string()),
+    }
+  }
+  Ok(())
 }
 
 /// mDNS for the endpoint, found by mdSilo's nodes only; the nodes it finds
@@ -1312,6 +1362,7 @@ mod tests {
         expires_at: None,
         to: None,
         max_downloads: None,
+        for_node: None,
         downloaded_by: vec![],
       }],
     };
@@ -1415,6 +1466,7 @@ mod tests {
         expires_at: None,
         to: None,
         max_downloads: None,
+        for_node: None,
         downloaded_by: vec![],
       }],
     };
@@ -1520,6 +1572,7 @@ mod tests {
         expires_at: None,
         to: None,
         max_downloads: Some(1),
+        for_node: None,
         downloaded_by: vec![],
       }],
     };
@@ -1908,6 +1961,7 @@ mod tests {
       expires_at: None,
       to: None,
       max_downloads: None,
+      for_node: None,
       downloaded_by: vec![],
     });
     sender.set_allow(allow.allow(0));

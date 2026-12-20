@@ -261,6 +261,12 @@ impl P2p {
           let _ = incoming.reply.send(Answer::no("off"));
           continue;
         };
+        // as many waiting as the queue allows: more declined, not told
+        inner.offers.retain(|_, reply| !reply.is_closed());
+        if inner.offers.len() >= offer::QUEUE {
+          let _ = incoming.reply.send(Answer::no("busy"));
+          continue;
+        }
         let id = new_id();
         let event = OfferEvent {
           id: id.clone(),
@@ -586,8 +592,12 @@ fn manifest_of(
       for_name: None,
     });
     files.push((name.clone(), path));
-    // its annotations, if any
-    if let Some(notes) = item.annotations.as_deref().map(PathBuf::from) {
+    // its annotations, if any: `<book>.md` beside it, no other file
+    if let Some(notes) = item.annotations.as_deref() {
+      if notes != format!("{}.md", item.path) {
+        return Err(format!("Not the annotations of {}", item.path));
+      }
+      let notes = PathBuf::from(notes);
       let size = std::fs::metadata(&notes)
         .ok()
         .filter(|m| m.is_file() && m.len() <= manifest::MAX_ANNOTATIONS_BYTES)
@@ -651,7 +661,12 @@ pub async fn share_create(
   if max.is_some_and(|m| m > MAX_DOWNLOADS) {
     return Err(format!("At most {MAX_DOWNLOADS} devices"));
   }
-  Ok(p2p.share(&items, from_name, expires_in, None, max).await?.0)
+  Ok(
+    p2p
+      .share(&items, from_name, expires_in, None, max, None)
+      .await?
+      .0,
+  )
 }
 
 impl P2p {
@@ -663,6 +678,7 @@ impl P2p {
     expires_in: Option<i64>,
     to: Option<String>,
     max_downloads: Option<u32>,
+    for_node: Option<String>,
   ) -> Result<(ShareInfo, Offer)> {
     let (name, default_expiry) = {
       let inner = self.0.lock().await;
@@ -700,6 +716,7 @@ impl P2p {
       },
       to,
       max_downloads,
+      for_node,
       downloaded_by: vec![],
     };
     let info = ShareInfo::from(&share);
@@ -955,8 +972,15 @@ pub async fn send_books(
     .map_err(|_| "Not a node id".to_string())?;
   let label = to_name.filter(|n| !n.trim().is_empty()).unwrap_or(to);
   let (info, offer) = p2p
-    // for that device only: got once
-    .share(&items, None, Some(SENT_EXPIRES_IN), Some(label), Some(1))
+    // for that device only: got once, by it alone
+    .share(
+      &items,
+      None,
+      Some(SENT_EXPIRES_IN),
+      Some(label),
+      Some(1),
+      Some(peer.to_string()),
+    )
     .await?;
   let node = p2p
     .0
@@ -1136,8 +1160,12 @@ mod tests {
     assert_eq!(m.items[1].name, "a.epub.md");
     assert_eq!(m.items[1].for_name.as_deref(), Some("a.epub"));
     assert_eq!(files[1].1, notes);
-    let (m, _) = manifest_of(&[with(&a, &dir.join("none.md"))], None).unwrap();
+    let gone = dir.join("x").join("a.epub.md");
+    let (m, _) = manifest_of(&[with(&b, &gone)], None).unwrap();
     assert_eq!(m.items.len(), 1);
+    // any other file as its annotations: refused
+    assert!(manifest_of(&[with(&a, &txt)], None).is_err());
+    assert!(manifest_of(&[with(&b, &notes)], None).is_err());
     std::fs::remove_dir_all(&dir).unwrap();
   }
 }

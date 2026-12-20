@@ -30,6 +30,9 @@ pub struct Share {
   /// got by at most so many devices; none: by any who has the code
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub max_downloads: Option<u32>,
+  /// sent to this node: got by it only, not by another having the code
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub for_node: Option<String>,
   /// the node ids of the devices that got its books (or began to)
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub downloaded_by: Vec<String>,
@@ -77,21 +80,17 @@ impl Shares {
   pub fn allow(&self, now: i64) -> Allow {
     let mut allow = Allow::default();
     for share in self.list.iter().filter(|s| s.is_active(now)) {
-      if let Some(max) = share.max_downloads {
+      if share.max_downloads.is_some() || share.for_node.is_some() {
         allow.limited.push(Limited {
           id: share.id.clone(),
           root: share.root.clone(),
-          // the manifest first, then the files
-          manifest: share.blobs.first().cloned().unwrap_or_default(),
-          files: share.blobs.iter().skip(1).cloned().collect(),
-          max: max as usize,
+          max: share.max_downloads.map_or(usize::MAX, |m| m as usize),
           peers: share.downloaded_by.iter().cloned().collect(),
+          for_node: share.for_node.clone(),
         });
         continue;
       }
       allow.roots.insert(share.root.clone());
-      allow.roots_and_blobs.insert(share.root.clone());
-      allow.roots_and_blobs.extend(share.blobs.iter().cloned());
     }
     allow
   }
@@ -115,11 +114,11 @@ impl Shares {
 struct Limited {
   id: String,
   root: String,
-  manifest: String,
-  files: HashSet<String>,
   max: usize,
   /// the devices counted, by node id
   peers: HashSet<String>,
+  /// the only node that may get it
+  for_node: Option<String>,
 }
 
 /// What a request for a hash may do
@@ -134,32 +133,28 @@ pub enum Verdict {
   },
 }
 
-/// What may be got from this node, by hex hash.
+/// What may be got from this node, by hex hash: a share by its code only,
+/// the collection of its root (a hash seq) and its children; never a blob
+/// of it alone, by a hash known otherwise (e.g. of a book of a circle).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Allow {
   /// of the shares any may get
   roots: HashSet<String>,
-  roots_and_blobs: HashSet<String>,
   limited: Vec<Limited>,
 }
 
 impl Allow {
-  /// A request for the hash: a collection (its hash seq and children) only
-  /// if shared as such, a single blob if any share holds it.
+  /// A request for the hash: the collection of a share any may get.
   pub fn allows(&self, hash: &str, as_blob: bool) -> bool {
-    if as_blob {
-      self.roots_and_blobs.contains(hash)
-    } else {
-      self.roots.contains(hash)
-    }
+    !as_blob && self.roots.contains(hash)
   }
 
   /// A request for the hash by the node `peer`, of a share any may get, or
-  /// of one got by a few devices only. There, a device already counted may
-  /// get it again (e.g. to go on after a relay stop); another one only while
-  /// the share is not used up, and is counted once it asks for a file of it:
-  /// `files` (a collection's request reaching its files), or a file's blob.
-  /// The preview (the manifest only) is not counted.
+  /// of one got by a few devices (or one node) only. There, a device already
+  /// counted may get it again (e.g. to go on after a relay stop); another
+  /// one only while the share is not used up, and is counted once its
+  /// request reaches the files (`files`). The preview (the manifest only) is
+  /// not counted.
   pub fn request(
     &mut self,
     hash: &str,
@@ -174,13 +169,10 @@ impl Allow {
       return Verdict::Refused;
     };
     for share in self.limited.iter_mut() {
-      let (holds, a_file) = if as_blob {
-        let file = share.files.contains(hash);
-        (file || share.root == hash || share.manifest == hash, file)
-      } else {
-        (share.root == hash, files)
-      };
-      if !holds {
+      if as_blob
+        || share.root != hash
+        || share.for_node.as_ref().is_some_and(|n| n != peer)
+      {
         continue;
       }
       if share.peers.contains(peer) {
@@ -189,7 +181,7 @@ impl Allow {
       if share.peers.len() >= share.max {
         continue;
       }
-      if !a_file {
+      if !files {
         return Verdict::Allowed;
       }
       share.peers.insert(peer.to_string());
@@ -232,6 +224,7 @@ mod tests {
       expires_at,
       to: None,
       max_downloads: None,
+      for_node: None,
       downloaded_by: vec![],
     }
   }
@@ -254,9 +247,10 @@ mod tests {
       allow.request("root-a", false, false, Some("p1")),
       Verdict::Allowed
     );
+    // a blob of it alone: never, not even the manifest
     assert_eq!(
       allow.request("meta-a", true, false, Some("p1")),
-      Verdict::Allowed
+      Verdict::Refused
     );
     let counted = |p: &str| Verdict::Counted {
       share: "a".into(),
@@ -271,8 +265,13 @@ mod tests {
       allow.request("root-a", false, true, Some("p1")),
       Verdict::Allowed
     );
+    // a book's blob asked alone: refused, not counted
     assert_eq!(
       allow.request("book-a", true, false, Some("p2")),
+      Verdict::Refused
+    );
+    assert_eq!(
+      allow.request("root-a", false, true, Some("p2")),
       counted("p2")
     );
     // used up: others refused, even a preview; the counted still served
@@ -281,11 +280,7 @@ mod tests {
       Verdict::Refused
     );
     assert_eq!(
-      allow.request("book-a", true, false, Some("p3")),
-      Verdict::Refused
-    );
-    assert_eq!(
-      allow.request("book-a", true, false, Some("p2")),
+      allow.request("root-a", false, true, Some("p2")),
       Verdict::Allowed
     );
     assert_eq!(
@@ -323,9 +318,10 @@ mod tests {
       list: vec![limited, open],
     }
     .allow(0);
+    // by its own code only
     assert_eq!(
       allow.request("book-a", true, false, Some("p2")),
-      Verdict::Allowed
+      Verdict::Refused
     );
     assert_eq!(
       allow.request("root-a", false, true, Some("p2")),
@@ -338,6 +334,30 @@ mod tests {
     assert_eq!(
       allow.request("root-c", false, true, Some("p1")),
       Verdict::Refused
+    );
+  }
+
+  #[test]
+  fn a_share_sent_to_a_node_is_for_it_only() {
+    let mut sent = share("a", None);
+    sent.max_downloads = Some(1);
+    sent.for_node = Some("p1".into());
+    let mut allow = Shares { list: vec![sent] }.allow(0);
+    // another node, with the code: not even a preview
+    assert_eq!(
+      allow.request("root-a", false, false, Some("p2")),
+      Verdict::Refused
+    );
+    assert_eq!(
+      allow.request("root-a", false, true, Some("p2")),
+      Verdict::Refused
+    );
+    assert_eq!(
+      allow.request("root-a", false, true, Some("p1")),
+      Verdict::Counted {
+        share: "a".into(),
+        peer: "p1".into()
+      }
     );
   }
 
@@ -362,8 +382,9 @@ mod tests {
     };
     let allow = shares.allow(50);
     assert!(allow.allows("root-a", false));
-    assert!(allow.allows("root-a", true));
-    assert!(allow.allows("book-a", true));
+    // no blob of it alone: its code is needed
+    assert!(!allow.allows("root-a", true));
+    assert!(!allow.allows("book-a", true));
     // a blob of the collection is no hash seq to follow
     assert!(!allow.allows("book-a", false));
     // expired

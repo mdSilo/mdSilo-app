@@ -41,6 +41,17 @@ pub const MAX_ENTRY_BYTES: usize = 4096;
 pub const MAX_ENTRIES: usize = 10_000;
 /// a message of the sync, at most
 const MAX_FRAME: usize = 48 << 20;
+/// the first message of a sync, from a node not known yet, at most: what it
+/// has (author → seq), not catalogs
+const MAX_HELLO_FRAME: usize = 2 << 20;
+/// waited for the hello of a node syncing
+const HELLO_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// a sync answered, at most so long
+const SESSION_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
+/// syncs answered at once, at most: others closed as busy
+const MAX_SESSIONS: usize = 32;
+/// members removed, as the creator tells, at most
+const MAX_BLOCKED: usize = 10_000;
 const MAX_NAME_CHARS: usize = 80;
 const MAX_DESCRIPTION_CHARS: usize = 1000;
 /// a cover thumbnail, at most
@@ -83,7 +94,7 @@ fn clean(text: &str, most: usize) -> String {
   text
     .trim()
     .chars()
-    .filter(|c| !c.is_control())
+    .filter(|c| !c.is_control() && !manifest::is_bidi(*c))
     .take(most)
     .collect()
 }
@@ -269,6 +280,20 @@ impl SignedCatalog {
         .cloned()
         .collect(),
     };
+    // the creator's only (as the readers check), still made fit to show
+    body.meta = body.meta.map(|m| {
+      let mut seen = HashSet::new();
+      CircleMeta {
+        name: clean(&m.name, MAX_NAME_CHARS),
+        description: clean(&m.description, MAX_DESCRIPTION_CHARS),
+        blocked: m
+          .blocked
+          .into_iter()
+          .filter(|a| PublicKey::from_str(a).is_ok() && seen.insert(a.clone()))
+          .take(MAX_BLOCKED)
+          .collect(),
+      }
+    });
     Ok(body)
   }
 }
@@ -445,9 +470,23 @@ pub struct CircleData {
   pub state: CircleState,
   /// by author: verified
   pub catalogs: HashMap<String, (SignedCatalog, CatalogBody)>,
+  /// by author: every node id its catalogs ever told, kept in `nodes.json`;
+  /// a member removed is not served by an old node of its own, even once
+  /// its catalog tells none
+  pub nodes: HashMap<String, HashSet<String>>,
 }
 
 impl CircleData {
+  /// The node ids of a catalog noted as the author's: any new.
+  fn note_nodes(&mut self, body: &CatalogBody) -> bool {
+    let known = self.nodes.entry(body.author.clone()).or_default();
+    let mut new = false;
+    for node in &body.profile.node_ids {
+      new |= known.insert(node.clone());
+    }
+    new
+  }
+
   /// the creator's meta, if known
   fn meta(&self) -> Option<&CircleMeta> {
     self
@@ -578,6 +617,16 @@ impl CircleStore {
     }
   }
 
+  fn save_nodes(&self, circle: &str, nodes: &HashMap<String, HashSet<String>>) {
+    let path = self.circle_dir(circle).join("nodes.json");
+    let res = serde_json::to_vec(nodes)
+      .map_err(err)
+      .and_then(|b| crate::atomic::write_atomic(&path, &b).map_err(err));
+    if let Err(e) = res {
+      crate::storage::log_error(format!("Error on [circle save nodes]: {e}"));
+    }
+  }
+
   /// A new circle, made by this device.
   pub fn create(
     &self,
@@ -613,6 +662,7 @@ impl CircleStore {
       CircleData {
         state,
         catalogs: HashMap::new(),
+        nodes: HashMap::new(),
       },
     );
     self.write_mine(&id, |body| {
@@ -650,8 +700,18 @@ impl CircleStore {
     let id = state.id.clone();
     {
       let mut circles = self.lock();
-      let catalogs = circles.remove(&id).map(|c| c.catalogs).unwrap_or_default();
-      circles.insert(id.clone(), CircleData { state, catalogs });
+      let (catalogs, nodes) = circles
+        .remove(&id)
+        .map(|c| (c.catalogs, c.nodes))
+        .unwrap_or_default();
+      circles.insert(
+        id.clone(),
+        CircleData {
+          state,
+          catalogs,
+          nodes,
+        },
+      );
     }
     if invite.secret.is_some() {
       self.write_mine(&id, |body| body.profile = profile)?;
@@ -692,6 +752,15 @@ impl CircleStore {
   /// Leave: this device's catalog emptied (and synced by the caller
   /// before), then all forgotten.
   pub fn leave(&self, id: &str) -> Result<()> {
+    // a circle id only, never a path: `..` or `/x` would reach other dirs
+    if PublicKey::from_str(id)
+      .ok()
+      .map(|k| k.to_string())
+      .as_deref()
+      != Some(id)
+    {
+      return Err("No such circle".into());
+    }
     self.lock().remove(id);
     let dir = self.circle_dir(id);
     if dir.exists() {
@@ -858,6 +927,9 @@ impl CircleStore {
       if newer {
         let author = body.author.clone();
         self.save_catalog(id, &author, &signed);
+        if data.note_nodes(&body) {
+          self.save_nodes(id, &data.nodes);
+        }
         data.catalogs.insert(author, (signed, body));
         changed += 1;
       }
@@ -1118,10 +1190,15 @@ impl CircleStore {
       if !published {
         return false;
       }
+      // by any node its catalogs ever told: a catalog of a member removed,
+      // telling no node now, would let its old ones through
       let blocked = data.blocked();
-      let removed = data.catalogs.values().any(|(_, b)| {
-        blocked.contains(b.author.as_str())
-          && b.profile.node_ids.iter().any(|n| n == node)
+      let removed = blocked.iter().any(|author| {
+        data.nodes.get(*author).is_some_and(|n| n.contains(node))
+          || data
+            .catalogs
+            .get(*author)
+            .is_some_and(|(_, b)| b.profile.node_ids.iter().any(|n| n == node))
       });
       if removed {
         return false;
@@ -1152,7 +1229,21 @@ fn load_circle(dir: &Path) -> Option<CircleData> {
       }
     }
   }
-  Some(CircleData { state, catalogs })
+  let nodes = std::fs::read(dir.join("nodes.json"))
+    .ok()
+    .and_then(|b| serde_json::from_slice(&b).ok())
+    .unwrap_or_default();
+  let mut data = CircleData {
+    state,
+    catalogs,
+    nodes,
+  };
+  let bodies: Vec<CatalogBody> =
+    data.catalogs.values().map(|(_, b)| b.clone()).collect();
+  for body in &bodies {
+    data.note_nodes(body);
+  }
+  Some(data)
 }
 
 // --- syncing ---
@@ -1188,15 +1279,27 @@ async fn write_frame(send: &mut SendStream, msg: &SyncMessage) -> Result<()> {
   send.write_all(&bytes).await.map_err(err)
 }
 
-async fn read_frame(recv: &mut RecvStream) -> Result<SyncMessage> {
+/// A message of at most `most` bytes, its room grown as its bytes come:
+/// not taken at once for a length told by anyone.
+async fn read_frame(recv: &mut RecvStream, most: usize) -> Result<SyncMessage> {
+  const CHUNK: usize = 64 * 1024;
   let mut len = [0u8; 4];
   recv.read_exact(&mut len).await.map_err(err)?;
   let len = u32::from_be_bytes(len) as usize;
-  if len > MAX_FRAME {
+  if len > most {
     return Err("Catalog too big".into());
   }
-  let mut bytes = vec![0u8; len];
-  recv.read_exact(&mut bytes).await.map_err(err)?;
+  let mut bytes = Vec::with_capacity(len.min(CHUNK));
+  let mut chunk = vec![0u8; CHUNK.min(len.max(1))];
+  while bytes.len() < len {
+    let want = (len - bytes.len()).min(chunk.len());
+    let n = recv
+      .read(&mut chunk[..want])
+      .await
+      .map_err(err)?
+      .ok_or("The sync stopped short")?;
+    bytes.extend_from_slice(&chunk[..n]);
+  }
   serde_json::from_slice(&bytes).map_err(err)
 }
 
@@ -1217,7 +1320,7 @@ pub async fn sync(
     },
   )
   .await?;
-  let got = match read_frame(&mut recv).await? {
+  let got = match read_frame(&mut recv, MAX_FRAME).await? {
     SyncMessage::Reply { catalogs, have } => {
       let got = store.accept(id, catalogs);
       let push = store.newer_than(id, &have);
@@ -1241,6 +1344,8 @@ pub struct CircleProtocol {
   changed: mpsc::UnboundedSender<String>,
   /// the nodes that proved to know a circle (its id), by circle
   members: Arc<Mutex<HashMap<String, HashSet<String>>>>,
+  /// syncs answered at once
+  sessions: Arc<tokio::sync::Semaphore>,
 }
 
 /// No circle, nowhere: a stand-in until the store is opened
@@ -1272,6 +1377,7 @@ impl CircleProtocol {
         store,
         changed,
         members,
+        sessions: Arc::new(tokio::sync::Semaphore::new(MAX_SESSIONS)),
       },
       rx,
     )
@@ -1280,12 +1386,33 @@ impl CircleProtocol {
 
 impl ProtocolHandler for CircleProtocol {
   async fn accept(&self, conn: Connection) -> std::result::Result<(), AcceptError> {
+    // a few at once, each for a while: not held open by anyone
+    let Ok(_permit) = self.sessions.clone().try_acquire_owned() else {
+      conn.close(2u32.into(), b"busy");
+      return Ok(());
+    };
+    let timeout =
+      |_| AcceptError::from_err(std::io::Error::other("The sync took too long"));
+    tokio::time::timeout(SESSION_WAIT, self.answer(conn))
+      .await
+      .map_err(timeout)?
+  }
+}
+
+impl CircleProtocol {
+  async fn answer(&self, conn: Connection) -> std::result::Result<(), AcceptError> {
     let peer = conn.remote_id().to_string();
-    let (mut send, mut recv) = conn.accept_bi().await?;
     let io = |e: String| AcceptError::from_err(std::io::Error::other(e));
-    let SyncMessage::Hello { circle, have } =
-      read_frame(&mut recv).await.map_err(io)?
-    else {
+    let late = |_| io("No hello in time".into());
+    let hello = async {
+      let (send, mut recv) = conn.accept_bi().await?;
+      let msg = read_frame(&mut recv, MAX_HELLO_FRAME).await.map_err(io)?;
+      Ok::<_, AcceptError>((send, recv, msg))
+    };
+    let (mut send, mut recv, msg) = tokio::time::timeout(HELLO_WAIT, hello)
+      .await
+      .map_err(late)??;
+    let SyncMessage::Hello { circle, have } = msg else {
       conn.close(1u32.into(), b"bad request");
       return Ok(());
     };
@@ -1312,7 +1439,7 @@ impl ProtocolHandler for CircleProtocol {
     .await
     .map_err(io)?;
     if let SyncMessage::Push { catalogs } =
-      read_frame(&mut recv).await.map_err(io)?
+      read_frame(&mut recv, MAX_FRAME).await.map_err(io)?
       && self.store.accept(&circle, catalogs) > 0
     {
       let _ = self.changed.send(circle);
@@ -1466,6 +1593,21 @@ pub mod tests {
   }
 
   #[test]
+  fn leaves_by_a_circle_id_only() {
+    // all in a dir of the test: a path taken for an id reaches `keep` only
+    let root = temp_dir("leave");
+    let keep = root.join("keep");
+    std::fs::create_dir_all(&keep).unwrap();
+    let store = CircleStore::open(&root.join("circles"));
+    let abs = keep.to_string_lossy().to_string();
+    for bad in ["../keep", "..", abs.as_str(), ""] {
+      assert!(store.leave(bad).is_err());
+    }
+    assert!(keep.exists());
+    std::fs::remove_dir_all(&root).unwrap();
+  }
+
+  #[test]
   fn joins_publishes_and_searches() {
     let (da, db, dc) = (temp_dir("a"), temp_dir("b"), temp_dir("c"));
     let (a, b, c) = (
@@ -1578,6 +1720,13 @@ pub mod tests {
     let synced_b =
       HashMap::from([(info.id.clone(), HashSet::from([bo_node.clone()]))]);
     assert!(!a.may_get(&a_book, &bo_node, &synced_b));
+    // B then tells no node: its old one still refused, after a restart too
+    b.write_mine(&info.id, |body| body.profile.node_ids.clear())
+      .unwrap();
+    let have = a.summary(&info.id).unwrap();
+    a.accept(&info.id, b.newer_than(&info.id, &have));
+    assert!(!a.may_get(&a_book, &bo_node, &synced_b));
+    assert!(!CircleStore::open(&da).may_get(&a_book, &bo_node, &synced_b));
     // not published: not served
     assert!(!a.may_get(&"f".repeat(64), &c_node, &synced));
     let members = a.members(&info.id);

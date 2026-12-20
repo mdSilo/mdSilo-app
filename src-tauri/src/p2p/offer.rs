@@ -23,7 +23,9 @@ const LINGER: Duration = Duration::from_secs(5);
 const MAX_TITLES: usize = 64;
 const MAX_TITLE_CHARS: usize = 200;
 /// offers waiting for an answer, at most: others declined as busy
-const QUEUE: usize = 4;
+pub const QUEUE: usize = 4;
+/// waited for the request of a node connected
+const REQUEST_WAIT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -156,11 +158,20 @@ impl OfferProtocol {
 impl ProtocolHandler for OfferProtocol {
   async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
     let from = conn.remote_id().to_string();
-    let (mut send, mut recv) = conn.accept_bi().await?;
-    let bytes = recv
-      .read_to_end(MAX_MESSAGE)
-      .await
-      .map_err(AcceptError::from_err)?;
+    // its request soon, or the connection dropped: not held open by anyone
+    let request = async {
+      let (send, mut recv) = conn.accept_bi().await?;
+      let bytes = recv
+        .read_to_end(MAX_MESSAGE)
+        .await
+        .map_err(AcceptError::from_err)?;
+      Ok::<_, AcceptError>((send, bytes))
+    };
+    let Ok(got) = tokio::time::timeout(REQUEST_WAIT, request).await else {
+      conn.close(1u32.into(), b"too slow");
+      return Ok(());
+    };
+    let (mut send, bytes) = got?;
     let Ok(request) = serde_json::from_slice::<Request>(&bytes) else {
       conn.close(1u32.into(), b"bad request");
       return Ok(());

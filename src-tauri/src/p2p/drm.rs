@@ -38,31 +38,69 @@ fn epub_protected(path: &Path) -> bool {
   let Ok(mut zip) = zip::ZipArchive::new(file) else {
     return false;
   };
+  // by name, any case: the readers do not mind it
+  let named = |wanted: &str| {
+    zip
+      .file_names()
+      .filter_map(|n| n.ok().map(|n| n.to_string()))
+      .find(|n| n.eq_ignore_ascii_case(wanted))
+  };
   // Adobe ADEPT, Readium LCP
-  for rights in ["META-INF/rights.xml", "META-INF/license.lcpl"] {
-    if zip.by_name(rights).is_ok() {
-      return true;
-    }
+  if named("META-INF/rights.xml").is_some()
+    || named("META-INF/license.lcpl").is_some()
+  {
+    return true;
   }
-  let Ok(entry) = zip.by_name("META-INF/encryption.xml") else {
+  let Some(name) = named("META-INF/encryption.xml") else {
     return false;
   };
-  let mut xml = String::new();
+  // there but not read whole: taken as DRM, not let through
+  let Ok(entry) = zip.by_name(&name) else {
+    return true;
+  };
+  let mut bytes = Vec::new();
   if entry
-    .take(MAX_ENCRYPTION_XML)
-    .read_to_string(&mut xml)
+    .take(MAX_ENCRYPTION_XML + 1)
+    .read_to_end(&mut bytes)
     .is_err()
+    || bytes.len() as u64 > MAX_ENCRYPTION_XML
   {
-    return false;
+    return true;
   }
-  encryption_is_drm(&xml)
+  encryption_is_drm(&xml_text(&bytes))
+}
+
+/// The text of XML bytes: UTF-16 by its byte order mark, else UTF-8
+fn xml_text(bytes: &[u8]) -> String {
+  let utf16 = |be: bool| {
+    let units: Vec<u16> = bytes[2..]
+      .as_chunks::<2>()
+      .0
+      .iter()
+      .map(|c| {
+        if be {
+          u16::from_be_bytes([c[0], c[1]])
+        } else {
+          u16::from_le_bytes([c[0], c[1]])
+        }
+      })
+      .collect();
+    String::from_utf16_lossy(&units)
+  };
+  match bytes {
+    [0xFE, 0xFF, ..] => utf16(true),
+    [0xFF, 0xFE, ..] => utf16(false),
+    _ => String::from_utf8_lossy(bytes).into_owned(),
+  }
 }
 
 /// Any content encrypted by other than font obfuscation
 pub fn encryption_is_drm(xml: &str) -> bool {
-  let re =
+  static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+  let re = RE.get_or_init(|| {
     regex::Regex::new(r#"EncryptionMethod[^>]*Algorithm\s*=\s*["']([^"']+)["']"#)
-      .expect("valid regex");
+      .expect("valid regex")
+  });
   re.captures_iter(xml)
     .any(|c| !FONT_OBFUSCATION.contains(&c[1].trim()))
 }
@@ -119,6 +157,20 @@ mod tests {
     assert!(!is_protected(&fonts));
     assert!(is_protected(&drm));
     assert!(is_protected(&adobe));
+    // the names in another case, the XML in UTF-16
+    let upper = epub(
+      &dir,
+      "upper.epub",
+      &[("meta-inf/ENCRYPTION.xml", ENCRYPTED)],
+    );
+    assert!(is_protected(&upper));
+    let mut utf16 = vec![0xFF, 0xFE];
+    utf16.extend(ENCRYPTED.encode_utf16().flat_map(|u| u.to_le_bytes()));
+    assert!(encryption_is_drm(&xml_text(&utf16)));
+    // too big to read whole: taken as DRM
+    let big = format!("{OBFUSCATED}{}", " ".repeat(MAX_ENCRYPTION_XML as usize));
+    let big = epub(&dir, "big.epub", &[("META-INF/encryption.xml", &big)]);
+    assert!(is_protected(&big));
     // not a zip: not ours to tell
     let broken = dir.join("broken.epub");
     std::fs::write(&broken, b"nope").unwrap();

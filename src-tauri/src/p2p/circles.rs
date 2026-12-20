@@ -209,6 +209,9 @@ pub async fn circle_join(p2p: State<'_, P2p>, invite: String) -> Result<CircleIn
 #[tauri::command]
 pub async fn circle_leave(p2p: State<'_, P2p>, id: String) -> Result<()> {
   let store = p2p.0.lock().await.circles.clone();
+  if store.info(&id).is_none() {
+    return Err("No such circle".into());
+  }
   if store.writable(&id) {
     store.write_mine(&id, |b| b.books.clear())?;
     p2p.sync_circles(Some(id.clone())).await;
@@ -216,6 +219,7 @@ pub async fn circle_leave(p2p: State<'_, P2p>, id: String) -> Result<()> {
   let inner = p2p.0.lock().await;
   inner.circles.leave(&id)?;
   if let Some(node) = inner.node.clone() {
+    node.forget_circle(&id);
     node.set_allow(inner.allow());
     node.keep_books(&inner.circles.my_keys()).await?;
   }
@@ -529,6 +533,7 @@ pub async fn circle_rebuild(p2p: State<'_, P2p>, id: String) -> Result<CircleInf
   p2p.sync_circles(Some(id.clone())).await;
   let inner = p2p.0.lock().await;
   inner.circles.leave(&id)?;
+  node.forget_circle(&id);
   node.set_allow(inner.allow());
   node.keep_books(&inner.circles.my_keys()).await?;
   Ok(made)

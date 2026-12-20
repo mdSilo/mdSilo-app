@@ -94,7 +94,7 @@ While you are in a circle, mdSilo keeps it in sync with the members it can reach
 
 **Members** lists everyone, the creator, and who is online. The creator can:
 
-- **Remove** a member: the others' apps hide their books and stop serving them. **Let back** undoes it.
+- **Remove** a member: the others' apps hide their books and stop serving them. **Let back** undoes it. This only holds for someone who plays along: a removed member still has the invite, and with a new device identity can get books again.
 - **Rebuild the circle**: whoever has an invite can still read the catalog, so to shut someone out for good, this makes a new circle with your books and leaves the old one. Then invite again the people you want in it.
 
 **Leave** withdraws all your books and forgets the circle.

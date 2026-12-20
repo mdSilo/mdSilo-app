@@ -515,7 +515,7 @@ A circle is an **invite-only** group, such as a reading club, a lab, or friends.
 
 **Limitation**: an iroh-docs write capability **cannot be revoked** once given. A removed member can still read the catalog and keep writing (only ignored by others). To remove them for good, "rebuild the circle": the creator makes a new namespace and sends new invites to the remaining members; the old circle is abandoned. The UI must say so.
 
-**As implemented (C2)**: *Members* in the circle's panel lists the members; the creator can remove one and let them back. *Rebuild the circle* makes the new circle with the creator's books, withdraws them from the old one and leaves it, then shows the new invite.
+**As implemented (C2)**: *Members* in the circle's panel lists the members; the creator can remove one and let them back. The members' apps refuse every node id a removed member's catalogs ever told (kept in `circles/<id>/nodes.json`), not only the ones its latest catalog tells; a removed member with a new node id is not known, so only rebuilding shuts out someone who does not play along. *Rebuild the circle* makes the new circle with the creator's books, withdraws them from the old one and leaves it, then shows the new invite.
 
 ### 16.7 Privacy and risks
 
