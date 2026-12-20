@@ -79,6 +79,8 @@ As implemented: sharing and receiving live in `node.rs` (with the path watching)
   circles/<id>/  one dir per circle joined (§16), the id is the circle's public key
     circle.json  name, key, the members' and my settings
     catalogs/    the signed catalog of each member, one file each
+    seen.json    when this device first saw each book of the circle, for the
+                 books new since the circles were last looked at
     nodes.json   the devices each member has used, so a book a member got is
                  served to that member's other devices
 ```
@@ -502,6 +504,7 @@ A circle is an **invite-only** group, such as a reading club, a lab, or friends.
 - Online status: when results show, try connecting to the first holders concurrently (at most 20, 3-second timeout) and show who is online. No resident presence broadcast.
 - The index can be rebuilt from iroh-docs any time, e.g. on a format version change.
 - **As implemented (C2)**: online status is probed per circle, not per result: when the dialog opens and on *Sync now*, every member reachable is synced with (at most 20, 3 seconds each), which also tells it this device is a member.
+- **As implemented**: new books. When a sync brings catalogs, the books not seen before in the circle are noted with the time (`circles/<id>/seen.json`; those gone forgotten, so a book withdrawn and offered again is new again). Closing the *Circles* dialog marks the circles looked at (`circle_viewed`, `viewedAt` in `circle.json`); a book of others seen since is new: marked in the results, counted beside the circle's name, and a *New books only* filter (`newOnly`) shows them alone. Nothing is new before the circle was first looked at, so the books there on joining are not; nor are the books of circles kept by an older version.
 - **As implemented**: filters by format and language (`circle_search`'s `filters`), shown beside the search box when the books offer a choice; the values come from `circle_facets` (the formats and languages of the books, sorted). A language is matched by its first subtag, any case, so `en` takes `en-US` too.
 - **As implemented (C1)**: no tantivy index. The catalogs are kept verified in memory and on disk (`circles/<id>/catalogs/`), and searched by matching every word, case-insensitively, as a substring of title, authors and file name; this also works for CJK text without word breaking. That is fast enough for tens of thousands of entries. A tantivy index can come later if circles get big.
 
@@ -557,7 +560,7 @@ A circle is an **invite-only** group, such as a reading club, a lab, or friends.
 | `circle_download` | `circleId, blake3` → download id; progress through `p2p://progress` |
 | `circle_block` | `circleId, authorId` (creator only) |
 
-As implemented: `circle_publish` takes library items (path, title, authors); `circle_download` takes a download id made by the frontend, the circle and the hash, and `relayOk`; there is no `circle_probe`, but `circle_online(id)` (node id → path kind), and also `circle_sync`, `circle_members`, `circle_block(id, author, blocked)`, `circle_rebuild`, `circle_cover`, and `circle_facets(circle)` (the formats and languages to filter `circle_search` by).
+As implemented: `circle_publish` takes library items (path, title, authors); `circle_download` takes a download id made by the frontend, the circle and the hash, and `relayOk`; there is no `circle_probe`, but `circle_online(id)` (node id → path kind), and also `circle_sync`, `circle_members`, `circle_block(id, author, blocked)`, `circle_rebuild`, `circle_cover`, `circle_facets(circle)` (the formats and languages to filter `circle_search` by), and `circle_viewed(ids)` (the circles looked at: their books no longer new).
 
 ### 16.10 Tests
 

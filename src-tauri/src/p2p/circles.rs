@@ -432,6 +432,16 @@ pub async fn circle_search(
   Ok(store.search(&query, circle.as_deref(), &filters.unwrap_or_default()))
 }
 
+/// The circles looked at by the user: the books seen in them so far no
+/// longer new.
+#[tauri::command]
+pub async fn circle_viewed(p2p: State<'_, P2p>, ids: Vec<String>) -> Result<()> {
+  let store = p2p.0.lock().await.circles.clone();
+  tauri::async_runtime::spawn_blocking(move || store.viewed(&ids))
+    .await
+    .map_err(|e| e.to_string())
+}
+
 /// The formats and languages of the books of the circles (or one), to
 /// filter the search by.
 #[tauri::command]

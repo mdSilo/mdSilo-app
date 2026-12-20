@@ -30,6 +30,7 @@ const club: CircleInfo = {
   books: 2,
   mine: 1,
   author: "a".repeat(64),
+  newBooks: 0,
 };
 
 const bookOf = (
@@ -47,6 +48,7 @@ const bookOf = (
   publishedAt: "",
   holders: [{ author: "b".repeat(64), name: "Bo", nodeIds: ["d".repeat(64)] }],
   mine: false,
+  new: false,
   ...extra,
 });
 
@@ -331,11 +333,19 @@ describe("CirclesDialog", () => {
     await userEvent.selectOptions(format, "pdf");
     await userEvent.selectOptions(screen.getByLabelText("Language"), "zh");
     await waitFor(() =>
-      expect(asked.at(-1)).toEqual({ format: "pdf", lang: "zh" }),
+      expect(asked.at(-1)).toEqual({
+        format: "pdf",
+        lang: "zh",
+        newOnly: false,
+      }),
     );
     await userEvent.selectOptions(format, "");
     await waitFor(() =>
-      expect(asked.at(-1)).toEqual({ format: null, lang: "zh" }),
+      expect(asked.at(-1)).toEqual({
+        format: null,
+        lang: "zh",
+        newOnly: false,
+      }),
     );
   });
 
@@ -353,5 +363,39 @@ describe("CirclesDialog", () => {
     expect(
       await screen.findByText(/more than 500 members/),
     ).toBeInTheDocument();
+  });
+
+  it("marks the books new, filters them, and looks at the circles on closing", async () => {
+    const asked: unknown[] = [];
+    const viewed: unknown[] = [];
+    mockInvoke(invoke, {
+      circle_list: [{ ...club, newBooks: 1 }],
+      circle_facets: { formats: ["epub"], langs: ["en"] },
+      circle_search: (args: Record<string, unknown>) => {
+        const { newOnly } = args.filters as { newOnly: boolean };
+        asked.push(newOnly);
+        const fresh = bookOf("Billy Budd", { new: true });
+        return newOnly ? [fresh] : [bookOf("Moby Dick"), fresh];
+      },
+      circle_viewed: (args: Record<string, unknown>) => {
+        viewed.push(args.ids);
+      },
+    });
+    const { unmount } = render(
+      <CirclesDialog ws="/ws" onClose={() => {}} onAdded={() => {}} />,
+    );
+    expect(await screen.findByText("Moby Dick")).toBeInTheDocument();
+    expect(screen.getAllByText("Newly added")).toHaveLength(1);
+    expect(
+      screen.getByRole("option", { name: "Club (1 new)" }),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByLabelText("New books only (1)"));
+    await waitFor(() => expect(screen.queryByText("Moby Dick")).toBeNull());
+    expect(screen.getByText("Billy Budd")).toBeInTheDocument();
+    expect(asked.at(-1)).toBe(true);
+    // looked at while open: still new until closed
+    expect(viewed).toEqual([]);
+    unmount();
+    expect(viewed).toEqual([[club.id]]);
   });
 });

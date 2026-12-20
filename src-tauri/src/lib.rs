@@ -193,6 +193,7 @@ pub fn run() {
       p2p::circles::circle_publish,
       p2p::circles::circle_unpublish,
       p2p::circles::circle_search,
+      p2p::circles::circle_viewed,
       p2p::circles::circle_facets,
       p2p::circles::circle_sync,
       p2p::circles::circle_download,

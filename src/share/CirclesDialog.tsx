@@ -43,6 +43,7 @@ import {
   reachOf,
   rebuildCircle,
   searchCircles,
+  viewedCircles,
   syncCircles,
   unpublishInCircle,
   type CircleBook,
@@ -97,6 +98,8 @@ export default function CirclesDialog({
   // the search filtered: by format, by language; "" any
   const [format, setFormat] = useState("");
   const [lang, setLang] = useState("");
+  // the books new since the circles were last looked at, only
+  const [newOnly, setNewOnly] = useState(false);
   const [facets, setFacets] = useState<CircleFacets>({
     formats: [],
     langs: [],
@@ -135,10 +138,12 @@ export default function CirclesDialog({
   const search = useCallback(async () => {
     const asked = ++searches.current;
     const [found, all] = await Promise.all([
-      searchCircles(query, circle, { format, lang }).catch((e: unknown) => {
-        setError(String(e));
-        return [] as CircleBook[];
-      }),
+      searchCircles(query, circle, { format, lang, newOnly }).catch(
+        (e: unknown) => {
+          setError(String(e));
+          return [] as CircleBook[];
+        },
+      ),
       circleFacets(circle).catch(() => undefined),
     ]);
     if (asked !== searches.current) return;
@@ -154,7 +159,7 @@ export default function CirclesDialog({
       if (file && (await exists(joinPath(ws, file)))) here.add(keyOf(b));
     }
     if (asked === searches.current) setInLibrary(here);
-  }, [query, circle, format, lang, ws, library]);
+  }, [query, circle, format, lang, newOnly, ws, library]);
   // the search as it is now, for the events subscribed once
   const searchNow = useRef(search);
   searchNow.current = search;
@@ -174,6 +179,21 @@ export default function CirclesDialog({
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // the circles looked at once the dialog closes: what was new then, no
+  // longer new next time; new while it is open, still new
+  const shown = useRef<string[]>([]);
+  shown.current = (circles ?? []).map((c) => c.id);
+  useEffect(
+    () => () => {
+      if (shown.current.length)
+        void viewedCircles(shown.current).catch(() => undefined);
+    },
+    [],
+  );
+  const newBooks = (circles ?? [])
+    .filter((c) => !circle || c.id === circle)
+    .reduce((n, c) => n + c.newBooks, 0);
 
   useEffect(() => {
     void probe();
@@ -294,7 +314,12 @@ export default function CirclesDialog({
             <option value="">{t("All circles")}</option>
             {(circles ?? []).map((c) => (
               <option key={c.id} value={c.id}>
-                {c.name}
+                {c.newBooks
+                  ? t("{name} ({count} new)", {
+                      name: c.name,
+                      count: c.newBooks,
+                    })
+                  : c.name}
               </option>
             ))}
           </select>
@@ -440,8 +465,10 @@ export default function CirclesDialog({
             {facets.formats.length > 1 ||
             facets.langs.length > 1 ||
             format ||
-            lang ? (
-              <div className="flex flex-wrap gap-2 -mt-1">
+            lang ||
+            newBooks > 0 ||
+            newOnly ? (
+              <div className="flex flex-wrap items-center gap-2 -mt-1">
                 <select
                   className="select select-xs"
                   aria-label={t("Format")}
@@ -468,6 +495,17 @@ export default function CirclesDialog({
                     </option>
                   ))}
                 </select>
+                {newBooks > 0 || newOnly ? (
+                  <label className="flex items-center gap-1 text-xs cursor-pointer">
+                    <input
+                      type="checkbox"
+                      className="checkbox checkbox-xs"
+                      checked={newOnly}
+                      onChange={(e) => setNewOnly(e.target.checked)}
+                    />
+                    {t("New books only ({count})", { count: newBooks })}
+                  </label>
+                ) : null}
               </div>
             ) : null}
             <p className="-mt-2 text-xs text-base-content/60">
@@ -631,7 +669,14 @@ function BookRow({
     <li className="flex items-start gap-2 p-2 rounded-md bg-base-200">
       <Cover book={book} online={online} />
       <div className="flex-1 min-w-0">
-        <p className="font-medium truncate">{book.title}</p>
+        <p className="font-medium truncate">
+          {book.new ? (
+            <span className="me-1 badge badge-sm badge-primary">
+              {t("Newly added")}
+            </span>
+          ) : null}
+          {book.title}
+        </p>
         <p className="text-xs truncate text-base-content/60">
           {[
             book.authors.join(", "),

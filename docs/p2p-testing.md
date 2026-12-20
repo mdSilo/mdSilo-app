@@ -83,6 +83,7 @@ What the automated tests cannot cover: real networks, two machines, the UI. See 
 48. On A (creator), *Members*: B and C listed, with their books; *Remove* C: after a sync, B no longer shows C's books, and C's *Get* from A fails; *Let back*: works again. Non-creators see no *Remove*.
 49. On A, *Rebuild the circle*: warned, then a new "Club" with A's books and its invite; the old one is gone on A; after a sync B and C no longer find A's books in the old circle. B joins the new one with the new invite.
 50. In a circle whose books are EPUB and PDF, in English and Chinese: the *Format* and *Language* filters appear beside the search box (languages by name); choosing PDF shows only PDFs; *Any format* shows all again. A circle with one format and one language shows no filters. A circle of more than 500 members shows the notice in its panel.
+51. On B, open and close *Circles*; A offers a new book, *Sync now* on B (or wait): the book is marked *Newly added*, the circle shows "(1 new)", *New books only* shows it alone. Close *Circles* and open it again: no longer new. Books there when B joined are not new.
 
 ## Results
 

@@ -19,6 +19,8 @@ export type CircleInfo = {
   /** the books this device publishes in it */
   mine: number;
   author: string;
+  /** the books new since the user last looked at the circle */
+  newBooks: number;
 };
 
 export type Holder = {
@@ -45,6 +47,8 @@ export type CircleBook = {
   holders: Holder[];
   /** this device publishes it */
   mine: boolean;
+  /** seen since the user last looked at the circle */
+  new: boolean;
 };
 
 export type MemberInfo = {
@@ -84,6 +88,8 @@ export type CircleFilters = {
   format?: string;
   /** its first subtag, e.g. `en` */
   lang?: string;
+  /** the books new since the user last looked only */
+  newOnly?: boolean;
 };
 
 /** the formats and languages of the books of the circles, to filter by */
@@ -101,8 +107,13 @@ export const searchCircles = (
     filters: {
       format: filters.format || null,
       lang: filters.lang || null,
+      newOnly: !!filters.newOnly,
     },
   });
+
+/** the circles looked at by the user: their books no longer new */
+export const viewedCircles = (ids: string[]) =>
+  invoke<void>("circle_viewed", { ids });
 
 export const circleFacets = (circle?: string) =>
   invoke<CircleFacets | null>("circle_facets", { circle: circle || null }).then(

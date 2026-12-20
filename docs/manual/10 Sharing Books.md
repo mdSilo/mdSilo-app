@@ -86,6 +86,8 @@ Select books in the Library, then **Offer in a circle**, and choose the circle. 
 
 Type in **Search the books of your circles**: it searches titles, authors and file names. It is searched on this device: your words go to nobody. Narrow it down by format or language.
 
+Books added since you last closed **Circles** are marked **Newly added**, and the circle list shows how many there are. Tick **New books only** to see just those. When you close **Circles**, they stop counting as new.
+
 Each result shows how many members hold the book and whether they are online. **Get** downloads it from those online; with several online, from all of them at once. After you get a book, **Also offer it** lists your copy too, so later downloads have more sources.
 
 While you are in a circle, mdSilo keeps it in sync with the members it can reach (when it starts, every 5 minutes, or with **Sync now**) and serves your books whenever it is open. Only members can get your books.

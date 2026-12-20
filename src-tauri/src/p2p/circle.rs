@@ -343,6 +343,10 @@ pub struct CircleState {
   /// whom to sync with first: the inviter
   #[serde(default)]
   pub peers: Vec<EndpointAddr>,
+  /// when the user last looked at the circle (ms): the books seen since
+  /// are new; none yet, none new
+  #[serde(default)]
+  pub viewed_at: Option<i64>,
 }
 
 impl CircleState {
@@ -429,6 +433,8 @@ pub struct CircleInfo {
   /// the books this device publishes
   pub mine: usize,
   pub author: String,
+  /// the books new since the user last looked
+  pub new_books: usize,
 }
 
 /// A holder of a book in a circle
@@ -447,6 +453,9 @@ pub struct Filters {
   pub format: Option<String>,
   /// its first subtag, e.g. `en` for `en-US` too
   pub lang: Option<String>,
+  /// the books new since the user last looked only
+  #[serde(default)]
+  pub new_only: bool,
 }
 
 impl Filters {
@@ -493,6 +502,8 @@ pub struct CircleBook {
   pub holders: Vec<Holder>,
   /// this device publishes it
   pub mine: bool,
+  /// seen since the user last looked at the circle
+  pub new: bool,
 }
 
 pub struct CircleData {
@@ -503,9 +514,40 @@ pub struct CircleData {
   /// a member removed is not served by an old node of its own, even once
   /// its catalog tells none
   pub nodes: HashMap<String, HashSet<String>>,
+  /// by book hash: when this device first saw it in the circle (ms), kept
+  /// in `seen.json`; 0 if there before this was kept
+  pub seen: HashMap<String, i64>,
 }
 
 impl CircleData {
+  /// The books of the members' catalogs not seen before, noted as seen
+  /// at `now`, and those gone forgotten: whether that changed anything.
+  fn note_seen(&mut self, now: i64) -> bool {
+    let all: HashSet<String> = self
+      .members()
+      .flat_map(|b| b.books.iter().map(|e| e.hash.clone()))
+      .collect();
+    let before = self.seen.len();
+    self.seen.retain(|h, _| all.contains(h));
+    let mut changed = self.seen.len() != before;
+    for hash in all {
+      if let std::collections::hash_map::Entry::Vacant(e) = self.seen.entry(hash) {
+        e.insert(now);
+        changed = true;
+      }
+    }
+    changed
+  }
+
+  /// A book of others seen since the user last looked at the circle
+  fn is_new(&self, hash: &str, mine: bool) -> bool {
+    !mine
+      && self
+        .state
+        .viewed_at
+        .is_some_and(|v| self.seen.get(hash).is_some_and(|s| *s > v))
+  }
+
   /// The node ids of a catalog noted as the author's: any new.
   fn note_nodes(&mut self, body: &CatalogBody) -> bool {
     let known = self.nodes.entry(body.author.clone()).or_default();
@@ -574,6 +616,15 @@ impl CircleData {
       members += 1;
       hashes.extend(body.books.iter().map(|b| b.hash.as_str()));
     }
+    let mine: HashSet<&str> = self
+      .catalogs
+      .get(&author)
+      .map(|(_, b)| b.books.iter().map(|e| e.hash.as_str()).collect())
+      .unwrap_or_default();
+    let new_books = hashes
+      .iter()
+      .filter(|h| self.is_new(h, mine.contains(*h)))
+      .count();
     CircleInfo {
       id: self.state.id.clone(),
       name: meta
@@ -592,6 +643,7 @@ impl CircleData {
         .map(|(_, b)| b.books.len())
         .unwrap_or(0),
       author,
+      new_books,
     }
   }
 }
@@ -772,6 +824,16 @@ impl CircleStore {
     }
   }
 
+  fn save_seen(&self, circle: &str, seen: &HashMap<String, i64>) {
+    let path = self.circle_dir(circle).join("seen.json");
+    let res = serde_json::to_vec(seen)
+      .map_err(err)
+      .and_then(|b| crate::atomic::write_atomic(&path, &b).map_err(err));
+    if let Err(e) = res {
+      crate::storage::log_error(format!("Error on [circle save]: {e}"));
+    }
+  }
+
   fn save_nodes(&self, circle: &str, nodes: &HashMap<String, HashSet<String>>) {
     let path = self.circle_dir(circle).join("nodes.json");
     let res = serde_json::to_vec(nodes)
@@ -804,6 +866,7 @@ impl CircleStore {
       circle_secret: Some(hex(&circle.to_bytes())),
       joined_at: chrono::Utc::now().timestamp(),
       peers: vec![],
+      viewed_at: None,
     };
     self.save_state(&state)?;
     let id = state.id.clone();
@@ -818,6 +881,7 @@ impl CircleStore {
         state,
         catalogs: HashMap::new(),
         nodes: HashMap::new(),
+        seen: HashMap::new(),
       },
     );
     self.write_mine(&id, |body| {
@@ -852,21 +916,25 @@ impl CircleStore {
       circle_secret: invite.secret.clone(),
       joined_at: chrono::Utc::now().timestamp(),
       peers: invite.peers.clone(),
+      viewed_at: None,
     };
-    self.save_state(&state)?;
     let id = state.id.clone();
     {
       let mut circles = self.lock();
-      let (catalogs, nodes) = circles
+      // joined again: what was seen, and looked at, kept
+      let (catalogs, nodes, seen, viewed_at) = circles
         .remove(&id)
-        .map(|c| (c.catalogs, c.nodes))
+        .map(|c| (c.catalogs, c.nodes, c.seen, c.state.viewed_at))
         .unwrap_or_default();
+      let state = CircleState { viewed_at, ..state };
+      self.save_state(&state)?;
       circles.insert(
         id.clone(),
         CircleData {
           state,
           catalogs,
           nodes,
+          seen,
         },
       );
     }
@@ -1126,7 +1194,33 @@ impl CircleStore {
         changed += 1;
       }
     }
+    if changed > 0 {
+      let mut circles = self.lock();
+      if let Some(data) = circles.get_mut(id)
+        && data.note_seen(chrono::Utc::now().timestamp_millis())
+      {
+        self.save_seen(id, &data.seen);
+      }
+    }
     changed
+  }
+
+  /// The circles looked at by the user now: their books no longer new.
+  pub fn viewed(&self, ids: &[String]) {
+    let now = chrono::Utc::now().timestamp_millis();
+    for id in ids {
+      let state = {
+        let mut circles = self.lock();
+        let Some(data) = circles.get_mut(id) else {
+          continue;
+        };
+        data.state.viewed_at = Some(now);
+        data.state.clone()
+      };
+      if let Err(e) = self.save_state(&state) {
+        crate::storage::log_error(format!("Error on [circle viewed]: {e}"));
+      }
+    }
   }
 
   /// The nodes to sync with: the members' and the inviter's, not this one.
@@ -1234,10 +1328,20 @@ impl CircleStore {
       let mut by_hash: HashMap<&str, Vec<(&CatalogBody, &BookEntry)>> =
         HashMap::new();
       let mut matched: HashSet<&str> = HashSet::new();
+      let mine: HashSet<&str> = data
+        .catalogs
+        .get(&info.author)
+        .map(|(_, b)| b.books.iter().map(|e| e.hash.as_str()).collect())
+        .unwrap_or_default();
       for body in data.members() {
         for entry in &body.books {
           by_hash.entry(&entry.hash).or_default().push((body, entry));
           if matched.contains(entry.hash.as_str()) || !filters.allows(entry) {
+            continue;
+          }
+          if filters.new_only
+            && !data.is_new(&entry.hash, mine.contains(entry.hash.as_str()))
+          {
             continue;
           }
           if words.iter().all(|w| entry.text.contains(w.as_str())) {
@@ -1264,7 +1368,8 @@ impl CircleStore {
           circle_name: info.name.clone(),
           entry: entry.clone(),
           holders,
-          mine: all.iter().any(|(body, _)| body.author == info.author),
+          mine: mine.contains(hash),
+          new: data.is_new(hash, mine.contains(hash)),
         });
       }
     }
@@ -1422,15 +1527,24 @@ fn load_circle(dir: &Path) -> Option<CircleData> {
     .ok()
     .and_then(|b| serde_json::from_slice(&b).ok())
     .unwrap_or_default();
+  // none kept yet (an older version): the books there not new
+  let seen: Option<HashMap<String, i64>> = std::fs::read(dir.join("seen.json"))
+    .ok()
+    .and_then(|b| serde_json::from_slice(&b).ok());
+  let fresh = seen.is_none();
   let mut data = CircleData {
     state,
     catalogs,
     nodes,
+    seen: seen.unwrap_or_default(),
   };
   let bodies: Vec<CatalogBody> =
     data.catalogs.values().map(|(_, b)| b.clone()).collect();
   for body in &bodies {
     data.note_nodes(body);
+  }
+  if fresh {
+    data.note_seen(0);
   }
   Some(data)
 }
@@ -1833,6 +1947,7 @@ pub mod tests {
     let by = |format: &str, lang: &str| Filters {
       format: Some(format.into()),
       lang: Some(lang.into()),
+      new_only: false,
     };
     assert!(Filters::default().allows(&book));
     assert!(by("epub", "en").allows(&book));
@@ -2111,6 +2226,84 @@ pub mod tests {
   }
 
   #[test]
+  fn tells_the_books_new_since_looked() {
+    let (da, db) = (temp_dir("na"), temp_dir("nb"));
+    let (a, b) = (CircleStore::open(&da), CircleStore::open(&db));
+    let info = a.create("Club", "", profile("Ann")).unwrap();
+    let id = info.id.clone();
+    let member = Invite::decode(&a.invite(&id, false, vec![]).unwrap()).unwrap();
+    b.join(&member, profile("Bo")).unwrap();
+    let sync = || {
+      let have = b.summary(&id).unwrap();
+      b.accept(&id, a.newer_than(&id, &have));
+    };
+    let tick = || std::thread::sleep(std::time::Duration::from_millis(5));
+    let new_only = Filters {
+      new_only: true,
+      ..Default::default()
+    };
+    let new_of = |s: &CircleStore| -> Vec<String> {
+      s.search("", None, &Filters::default())
+        .into_iter()
+        .filter(|b| b.new)
+        .map(|b| b.entry.title)
+        .collect()
+    };
+
+    // never looked at: nothing new, all there when first looked
+    a.publish(&id, vec![entry(&"a".repeat(64), "Old")]).unwrap();
+    sync();
+    assert!(new_of(&b).is_empty());
+    assert_eq!(b.info(&id).unwrap().new_books, 0);
+    b.viewed(std::slice::from_ref(&id));
+    tick();
+
+    // published since: new, and alone under the filter
+    a.publish(&id, vec![entry(&"b".repeat(64), "Fresh")])
+      .unwrap();
+    sync();
+    assert_eq!(new_of(&b), ["Fresh"]);
+    assert_eq!(b.info(&id).unwrap().new_books, 1);
+    let found: Vec<String> = b
+      .search("", None, &new_only)
+      .into_iter()
+      .map(|b| b.entry.title)
+      .collect();
+    assert_eq!(found, ["Fresh"]);
+    // a book of one's own: not new, even published by others since
+    b.publish(&id, vec![entry(&"b".repeat(64), "Fresh")])
+      .unwrap();
+    assert!(new_of(&b).is_empty());
+    b.unpublish(&id, &["b".repeat(64)]).unwrap();
+    // kept on disk
+    assert_eq!(new_of(&CircleStore::open(&db)), ["Fresh"]);
+
+    // looked at again: no longer new, after a restart too
+    b.viewed(std::slice::from_ref(&id));
+    assert!(new_of(&b).is_empty());
+    assert!(new_of(&CircleStore::open(&db)).is_empty());
+    // withdrawn, then published again later: new again
+    tick();
+    a.unpublish(&id, &["b".repeat(64)]).unwrap();
+    sync();
+    a.publish(&id, vec![entry(&"b".repeat(64), "Fresh")])
+      .unwrap();
+    sync();
+    assert_eq!(new_of(&b), ["Fresh"]);
+    // joined again by an invite: what was seen and looked at kept
+    b.join(&member, profile("Bo")).unwrap();
+    assert_eq!(new_of(&b), ["Fresh"]);
+
+    // a circle of an older version, with nothing kept of what was seen:
+    // the books there not new
+    std::fs::remove_file(db.join(&id).join("seen.json")).unwrap();
+    assert!(new_of(&CircleStore::open(&db)).is_empty());
+    for d in [da, db] {
+      std::fs::remove_dir_all(d).unwrap();
+    }
+  }
+
+  #[test]
   fn joins_publishes_and_searches() {
     let (da, db, dc) = (temp_dir("a"), temp_dir("b"), temp_dir("c"));
     let (a, b, c) = (
@@ -2168,6 +2361,7 @@ pub mod tests {
     let by = |format: Option<&str>, lang: Option<&str>| Filters {
       format: format.map(Into::into),
       lang: lang.map(Into::into),
+      new_only: false,
     };
     assert_eq!(c.search("", None, &by(Some("EPUB"), Some("en"))).len(), 2);
     assert!(c.search("", None, &by(Some("pdf"), None)).is_empty());
