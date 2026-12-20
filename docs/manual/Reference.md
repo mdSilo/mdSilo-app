@@ -65,6 +65,7 @@ The gear at the bottom of the side menu opens the global settings:
 - **AI (Alpha, opt-in)**: configure local models (Ollama, LM Studio…) or cloud providers with your own key, web search services, custom prompts, semantic search, and excluded folders. Keys stay on this device only (desktop: `<app data>/secrets/ai-config.json`).
 - **CORS Proxy** / **Storage** (web): set your own CORS proxy for feeds and AI (mdSilo provides none), inspect browser storage usage, persist data, or back up / clear data.
 - **Plugins**: *Manage Plugins*, see *Plugins* below.
+- **Sharing (Alpha, desktop)**: sharing books with other devices, see [[10 Sharing Books|Sharing Books]].
 
 Settings of one area are kept where you use them: the editor's in the gear of a note (font, size, line height, weight, spell check, attachment folder), the reader's in *Font and layout* of the top bar, the feed digest in *Manage Channels and Settings*.
 

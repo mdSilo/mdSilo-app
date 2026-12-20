@@ -4,6 +4,10 @@
 
 mdSilo can send books straight from one device to another, yours or a friend's. There is no server in between, no account, and nothing is published. It works on the **desktop app** (Windows, macOS, Linux), not in the web version yet, nor on phones.
 
+:::info
+**Alpha.** Sharing is new and may still change; it is marked α in Settings. Tell us what goes wrong.
+:::
+
 There are three ways:
 
 | Way | For | How |

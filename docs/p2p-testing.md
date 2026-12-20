@@ -82,3 +82,66 @@ What the automated tests cannot cover: real networks, two machines, the UI. See 
 48. On A (creator), *Members*: B and C listed, with their books; *Remove* C: after a sync, B no longer shows C's books, and C's *Get* from A fails; *Let back*: works again. Non-creators see no *Remove*.
 49. On A, *Rebuild the circle*: warned, then a new "Club" with A's books and its invite; the old one is gone on A; after a sync B and C no longer find A's books in the old circle. B joins the new one with the new invite.
 50. In a circle whose books are EPUB and PDF, in English and Chinese: the *Format* and *Language* filters appear beside the search box (languages by name); choosing PDF shows only PDFs; *Any format* shows all again. A circle with one format and one language shows no filters. A circle of more than 500 members shows the notice in its panel.
+
+## Results
+
+Before each run, the automated tests: `cargo test --lib p2p -- --include-ignored` in `src-tauri` (two of them go over real networks), and `pnpm vitest run src/share`.
+
+- 2026-12-19, before the first manual run: Rust `p2p` 38 passed (with the ignored `over_the_internet` and `finds_nodes_nearby`), frontend `src/share` passed.
+
+Run: date, version, A (OS, network), B (OS, network), C if any.
+
+| # | Result | Notes |
+|---|---|---|
+| 1 | | |
+| 2 | | |
+| 3 | | |
+| 4 | | |
+| 5 | | |
+| 5a | | |
+| 6 | | |
+| 7 | | |
+| 7a | | |
+| 8 | | |
+| 9 | | |
+| 10 | | |
+| 11 | | |
+| 12 | | |
+| 13 | | |
+| 14 | | |
+| 15 | | |
+| 16 | | |
+| 17 | | |
+| 18 | | |
+| 19 | | |
+| 20 | | |
+| 21 | | |
+| 22 | | |
+| 23 | | |
+| 24 | | |
+| 25 | | |
+| 26 | | |
+| 27 | | |
+| 28 | | |
+| 29 | | |
+| 30 | | |
+| 31 | | |
+| 32 | | |
+| 33 | | |
+| 34 | | |
+| 35 | | |
+| 36 | | |
+| 37 | | |
+| 38 | | |
+| 39 | | |
+| 40 | | |
+| 41 | | |
+| 42 | | |
+| 43 | | |
+| 44 | | |
+| 45 | | |
+| 46 | | |
+| 47 | | |
+| 48 | | |
+| 49 | | |
+| 50 | | |

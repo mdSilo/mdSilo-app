@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { TbChevronRight } from "react-icons/tb";
 import { useStore } from "@/state/store";
-import { AlphaBadge } from "@/ai/AiSettingsModal";
+import { AlphaBadge } from "@/ui/AlphaBadge";
 import {
   STARTUP_VIEWS,
   type OpenOnStartup,
@@ -212,7 +212,12 @@ export default function SettingsModal({ isOpen, handleClose }: Props) {
           ) : null}
           {isTauri && !isWeb ? (
             <SettingsLink
-              label={t("Sharing")}
+              label={
+                <span className="flex items-center gap-1">
+                  {t("Sharing")}
+                  <AlphaBadge testId="sharing-alpha" />
+                </span>
+              }
               action={t("Share books with other devices")}
               onClick={() => {
                 handleClose();

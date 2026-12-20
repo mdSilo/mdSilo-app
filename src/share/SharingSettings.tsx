@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useStore } from "@/state/store";
+import { AlphaBadge } from "@/ui/AlphaBadge";
 import { BaseModal } from "@/ui/BaseModal";
 import { ConfirmModal } from "@/ui/Dialogs";
 import { Spinner } from "@/ui/ui";
@@ -481,7 +482,12 @@ export default function SharingSettingsModal() {
   const setIsOpen = useStore((state) => state.setIsSharingSettingsOpen);
   return (
     <BaseModal
-      title={t("Sharing")}
+      title={
+        <span className="flex items-center justify-center gap-1">
+          {t("Sharing")}
+          <AlphaBadge testId="sharing-alpha" />
+        </span>
+      }
       isOpen={isOpen}
       handleClose={() => setIsOpen(false)}
       panelClassName="max-w-lg"

@@ -1,6 +1,7 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { invoke } from "@tauri-apps/api/core";
+import { store } from "@/state/store";
 import { mockInvoke } from "@/testUtils";
 import {
   DEFAULT_CONFIG,
@@ -10,7 +11,7 @@ import {
   type ShareConfig,
 } from "./config";
 import { asksRelay } from "./receive";
-import { SharingSettings } from "./SharingSettings";
+import SharingSettingsModal, { SharingSettings } from "./SharingSettings";
 
 const infoOf = (config: Partial<ShareConfig> = {}): ConfigInfo => ({
   config: { ...DEFAULT_CONFIG, ...config },
@@ -93,6 +94,14 @@ describe("SharingSettings", () => {
     await screen.findByText("Saved");
     expect(saved[0].devices).toEqual([{ id: "a".repeat(64), name: "Phone" }]);
     expect(saved[0].listen).toBe(true);
+  });
+
+  it("is marked alpha beside its name", async () => {
+    mockInvoke(invoke, { p2p_config: infoOf() });
+    render(<SharingSettingsModal />);
+    await act(async () => store.getState().setIsSharingSettingsOpen(true));
+    expect(await screen.findByTestId("sharing-alpha")).toHaveTextContent("α");
+    expect(await screen.findByText("This device")).toBeInTheDocument();
   });
 
   it("hides the relays and lookup in the local network only", async () => {
