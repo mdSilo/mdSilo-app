@@ -239,10 +239,18 @@ impl Book {
 /// src/reader/library/covers.ts.
 const COVER_HEIGHT: f64 = 320.0;
 /// Cap decoded cover dimensions to prevent OOM on malformed images.
-const MAX_COVER_PIXELS: u64 = 100_000_000;
+pub(crate) const MAX_COVER_PIXELS: u64 = 100_000_000;
 
 /// A smaller JPEG of a cover, as the webview makes them: transparent pixels
 /// black, as on a canvas. None if not an image read here (e.g. SVG).
+/// A MOBI/AZW/AZW3 file encrypted (DRM); not if it cannot be read
+pub fn mobi_encrypted(path: &Path) -> bool {
+  File::open(path)
+    .ok()
+    .and_then(|f| mobi::Mobi::open_file(f).ok())
+    .is_some_and(|m| m.encrypted())
+}
+
 pub fn thumbnail(bytes: &[u8]) -> Option<Vec<u8>> {
   let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
     .with_guessed_format()

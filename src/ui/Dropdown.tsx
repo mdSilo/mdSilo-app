@@ -88,6 +88,7 @@ type DropdownItemProps =
       children: ReactNode;
       onClick: MouseEventHandler<HTMLButtonElement>;
       as?: "button";
+      disabled?: boolean;
       target?: string;
       className?: string;
     }
@@ -118,7 +119,9 @@ export function DropdownItem(props: DropdownItemProps) {
   );
 
   return (
-    <MenuItem>
+    <MenuItem
+      disabled={props.as !== "a" && props.as !== "link" && props.disabled}
+    >
       {({ focus }) =>
         props.as === "a" || props.as === "link" ? (
           <a
@@ -130,7 +133,11 @@ export function DropdownItem(props: DropdownItemProps) {
             {children}
           </a>
         ) : (
-          <button className={itemClassName(focus)} onClick={props.onClick}>
+          <button
+            className={`${itemClassName(focus)} disabled:opacity-50`}
+            onClick={props.onClick}
+            disabled={props.disabled}
+          >
             {children}
           </button>
         )

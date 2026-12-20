@@ -31,6 +31,7 @@ const RESERVED_KEYS: &[&str] = &[
   "mdsilo.db-wal",
   "mdsilo.db-shm",
   "secrets",
+  "p2p",
 ];
 
 /// Validate a storage key: plain single filename inside `data_dir()`, no path

@@ -17,6 +17,7 @@ mdSilo keeps everything you read, think and write in one local workspace of plai
 | 7 | [[7 Issues\|Issues]] | Issues, labels, milestones, projects, tasks inside notes |
 | 8 | [[8 Insight\|Insight]] | Graph, Chronicle, activity heat map |
 | 9 | [[9 Sync and Publish\|Sync and Publish]] | Sync the workspace with git, publish notes as a website |
+| 10 | [[10 Sharing Books\|Sharing Books]] | Share books peer to peer: share codes, your own devices, circles |
 | | [[Reference]] | Shortcuts, search, settings, the web version, backup |
 
 ## A five minute tour

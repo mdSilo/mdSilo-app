@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { TbChevronRight } from "react-icons/tb";
 import { useStore } from "@/state/store";
-import { AlphaBadge } from "@/ai/AiSettingsModal";
+import { AlphaBadge } from "@/ui/AlphaBadge";
 import {
   STARTUP_VIEWS,
   type OpenOnStartup,
@@ -56,6 +56,9 @@ export default function SettingsModal({ isOpen, handleClose }: Props) {
   );
   const setIsAiSettingsOpen = useStore((state) => state.setIsAiSettingsOpen);
   const setIsCorsProxyOpen = useStore((state) => state.setIsCorsProxyOpen);
+  const setIsSharingSettingsOpen = useStore(
+    (state) => state.setIsSharingSettingsOpen,
+  );
   const sideMenuOrientation = useStore((state) => state.sideMenuOrientation);
   const setSideMenuOrientation = useStore(
     (state) => state.setSideMenuOrientation,
@@ -204,6 +207,21 @@ export default function SettingsModal({ isOpen, handleClose }: Props) {
               onClick={() => {
                 handleClose();
                 setIsPluginsOpen(true);
+              }}
+            />
+          ) : null}
+          {isTauri && !isWeb ? (
+            <SettingsLink
+              label={
+                <span className="flex items-center gap-1">
+                  {t("Sharing")}
+                  <AlphaBadge testId="sharing-alpha" />
+                </span>
+              }
+              action={t("Share books with other devices")}
+              onClick={() => {
+                handleClose();
+                setIsSharingSettingsOpen(true);
               }}
             />
           ) : null}

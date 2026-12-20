@@ -24,6 +24,10 @@ Books are recognised by their content (a partial MD5 hash), so a renamed or move
 **Sync, book by book.** Books can be large, so they are *not* synced with git by default. Each book and each group has a sync switch; the annotations and the reading progress are always synced. See [[9 Sync and Publish|Sync and Publish]].
 :::
 
+### Sharing books with another device
+
+On the desktop, books can go straight from one device to another, yours or a friend's, with no server in between: by a share code, sent to a device nearby or of your own, or in a circle, such as a reading club. See [[10 Sharing Books|Sharing Books]].
+
 ## Reading
 
 Open a book and the page fills the window. The bars appear when you move the mouse to the top or bottom edge, or click the middle of the page.

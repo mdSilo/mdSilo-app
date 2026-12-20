@@ -4,6 +4,7 @@ import { BaseModal } from "@/ui/BaseModal";
 import { Select } from "@/ui/ui";
 import { isWeb } from "@/workspace/util";
 import { useT } from "@/i18n";
+import { AlphaBadge } from "@/ui/AlphaBadge";
 import { dataRoot } from "@/workspace/layout";
 import { usePlayer } from "@/player/playerStore";
 import { useProfileModal } from "./ProfileModal";
@@ -417,19 +418,6 @@ function Row({
 }
 
 /** AI is new, its parts may change: said beside its name. */
-export function AlphaBadge() {
-  const t = useT();
-  return (
-    <span
-      className="badge badge-xs badge-warning"
-      title={t("Alpha: new, and may change")}
-      data-testid="ai-alpha"
-    >
-      α
-    </span>
-  );
-}
-
 /** The AI providers and which one does what, a dialog from the settings. */
 export default function AiSettingsModal() {
   const t = useT();
@@ -464,7 +452,7 @@ export default function AiSettingsModal() {
       title={
         <span className="flex items-center justify-center gap-1">
           {t("AI")}
-          <AlphaBadge />
+          <AlphaBadge testId="ai-alpha" />
         </span>
       }
       scrollBody

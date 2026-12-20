@@ -23,15 +23,20 @@ import {
   TbChevronRight,
   TbCloud,
   TbCloudOff,
+  TbDownload,
   TbFolderPlus,
   TbFolderShare,
   TbPencil,
   TbSearch,
+  TbShare,
+  TbShare2,
+  TbUsersGroup,
   TbTrash,
   TbVocabulary,
   TbX,
 } from "react-icons/tb";
 import AppMenu from "@/shell/ViewMenu";
+import Dropdown, { DropdownItem } from "@/ui/Dropdown";
 import ErrorBoundary from "@/ui/ErrorBoundary";
 import OverlayScroll from "@/ui/OverlayScroll";
 import { IconButton, Spinner } from "@/ui/ui";
@@ -44,6 +49,14 @@ import { onAnnounce } from "@/state/windowSync";
 import { READING_DIR } from "@/workspace/layout";
 import { onRenamed } from "@/workspace/renames";
 import { tk, tn, useT } from "@/i18n";
+import { canShare as onDesktop } from "@/share/api";
+import { useShareConfig } from "@/share/config";
+import { BOOKS_RECEIVED } from "@/share/OfferPrompt";
+import ShareDialog from "@/share/ShareDialog";
+import CirclesDialog from "@/share/CirclesDialog";
+import PublishDialog from "@/share/PublishDialog";
+import ReceiveDialog from "@/share/ReceiveDialog";
+import SharesDialog from "@/share/SharesDialog";
 import { BOOK_EXTS, CONVERTIBLE_EXTS } from "../document";
 import {
   breadcrumbs,
@@ -109,6 +122,9 @@ let lastOpened = { groupBy: "group" as GroupBy, key: "" };
  */
 export default function Library() {
   const t = useT();
+  // off in Settings > Sharing: no entry point
+  const shareConfig = useShareConfig();
+  const canShare = onDesktop && shareConfig.enabled;
   const { dispatch } = useCurrentViewContext();
   const initDir = useStore((state) => state.initDir);
   const layout = useStore((state) => state.layout);
@@ -132,6 +148,12 @@ export default function Library() {
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [bulk, setBulk] = useState<"move" | "delete" | undefined>();
+  // books shared peer to peer, or the dialog to receive some
+  const [sharing, setSharing] = useState<ShelfBook[] | undefined>();
+  const [receiving, setReceiving] = useState(false);
+  const [sharesOpen, setSharesOpen] = useState(false);
+  const [circlesOpen, setCirclesOpen] = useState(false);
+  const [publishing, setPublishing] = useState<ShelfBook[] | undefined>();
   const pageRef = useRef<HTMLDivElement>(null);
   // the page, scrolled: the shelf drawn in part in it, if long
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
@@ -203,6 +225,13 @@ export default function Library() {
   useEffect(() => {
     lastOpened = { groupBy, key: opened };
   }, [groupBy, opened]);
+
+  // books sent by another device, added
+  useEffect(() => {
+    const onReceived = () => void changed();
+    window.addEventListener(BOOKS_RECEIVED, onReceived);
+    return () => window.removeEventListener(BOOKS_RECEIVED, onReceived);
+  }, [changed]);
 
   const books = useMemo(() => filterBooks(rows ?? [], query), [rows, query]);
 
@@ -533,6 +562,33 @@ export default function Library() {
             >
               <TbVocabulary size={18} />
             </button>
+            {canShare ? (
+              <Dropdown
+                buttonClassName="btn btn-sm btn-ghost"
+                buttonChildren={
+                  <TbShare2 size={18} aria-label={t("Sharing")} />
+                }
+                tooltipContent={t("Sharing")}
+                placement="bottom-end"
+                itemsClassName="py-1"
+              >
+                <DropdownItem
+                  onClick={() => setReceiving(true)}
+                  disabled={busy}
+                >
+                  <TbDownload size={16} className="me-2" />
+                  {t("Receive books")}
+                </DropdownItem>
+                <DropdownItem onClick={() => setSharesOpen(true)}>
+                  <TbShare size={16} className="me-2" />
+                  {t("Shared books")}
+                </DropdownItem>
+                <DropdownItem onClick={() => setCirclesOpen(true)}>
+                  <TbUsersGroup size={16} className="me-2" />
+                  {t("Circles")}
+                </DropdownItem>
+              </Dropdown>
+            ) : null}
             <button
               className="btn btn-sm btn-ghost"
               onClick={() => setFolderDialog(true)}
@@ -671,6 +727,28 @@ export default function Library() {
                 >
                   <TbFolderShare size={14} /> {t("Move to group")}
                 </button>
+                {canShare ? (
+                  <button
+                    className="btn btn-xs btn-ghost"
+                    disabled={!chosen.some((b) => b.here)}
+                    title={t("Share the books selected with another device")}
+                    onClick={() => setSharing(chosen.filter((b) => b.here))}
+                  >
+                    <TbShare size={14} /> {t("Share")}
+                  </button>
+                ) : null}
+                {canShare ? (
+                  <button
+                    className="btn btn-xs btn-ghost"
+                    disabled={!chosen.some((b) => b.here)}
+                    title={t(
+                      "List the books selected in a circle, for its members to get",
+                    )}
+                    onClick={() => setPublishing(chosen.filter((b) => b.here))}
+                  >
+                    <TbUsersGroup size={14} /> {t("Offer in a circle")}
+                  </button>
+                ) : null}
                 <button
                   className="btn btn-xs btn-ghost text-error"
                   disabled={chosen.length === 0}
@@ -738,6 +816,43 @@ export default function Library() {
           cover={covers[detailsBook.hash]}
           onClose={() => setDetails(undefined)}
           onChanged={() => void changed()}
+        />
+      ) : null}
+      {sharing ? (
+        <ShareDialog
+          books={sharing.map((b) => ({
+            path: b.path,
+            title: b.title,
+            authors: b.author ? [b.author] : [],
+          }))}
+          onClose={() => setSharing(undefined)}
+        />
+      ) : null}
+      {sharesOpen ? (
+        <SharesDialog onClose={() => setSharesOpen(false)} />
+      ) : null}
+      {publishing ? (
+        <PublishDialog
+          books={publishing.map((b) => ({
+            path: b.path,
+            title: b.title,
+            authors: b.author ? [b.author] : [],
+          }))}
+          onClose={() => setPublishing(undefined)}
+        />
+      ) : null}
+      {circlesOpen && initDir ? (
+        <CirclesDialog
+          ws={initDir}
+          onClose={() => setCirclesOpen(false)}
+          onAdded={(paths) => void addBooks(paths)}
+        />
+      ) : null}
+      {receiving && initDir ? (
+        <ReceiveDialog
+          ws={initDir}
+          onClose={() => setReceiving(false)}
+          onAdded={(paths) => void addBooks(paths)}
         />
       ) : null}
       {folderDialog ? (

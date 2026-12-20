@@ -410,6 +410,11 @@ impl Mobi {
     })
   }
 
+  /// encrypted, i.e. under DRM
+  pub fn encrypted(&self) -> bool {
+    self.headers.encryption != 0
+  }
+
   fn of(data: Source) -> Result<Self, String> {
     let count = uint(&data.read(76, 78)?, 0, 2) as usize;
     let table = data.read(78, 78 + count * 8)?;

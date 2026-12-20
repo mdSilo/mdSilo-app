@@ -16,6 +16,7 @@ mod index;
 #[cfg(target_os = "linux")]
 mod input_method;
 mod models;
+mod p2p;
 mod paths;
 mod plugin_scheme;
 mod publish;
@@ -66,6 +67,7 @@ pub fn run() {
   builder
     .plugin(tauri_plugin_dialog::init())
     .manage(updater::PendingUpdate::default())
+    .manage(p2p::P2p::default())
     .register_uri_scheme_protocol(plugin_scheme::SCHEME, |_ctx, request| {
       plugin_scheme::handle(&request)
     })
@@ -167,12 +169,46 @@ pub fn run() {
       ai::ai_upload,
       ai::ai_stream,
       ai::ai_cancel,
+      p2p::p2p_status,
+      p2p::share_create,
+      p2p::share_list,
+      p2p::share_revoke,
+      p2p::receive_preview,
+      p2p::receive_start,
+      p2p::receive_cancel,
+      p2p::receive_clear,
+      p2p::p2p_qr,
+      p2p::p2p_config,
+      p2p::p2p_set_config,
+      p2p::p2p_reset_identity,
+      p2p::p2p_nearby,
+      p2p::send_books,
+      p2p::send_cancel,
+      p2p::offer_answer,
+      p2p::circles::circle_list,
+      p2p::circles::circle_create,
+      p2p::circles::circle_invite,
+      p2p::circles::circle_join,
+      p2p::circles::circle_leave,
+      p2p::circles::circle_publish,
+      p2p::circles::circle_unpublish,
+      p2p::circles::circle_search,
+      p2p::circles::circle_viewed,
+      p2p::circles::circle_facets,
+      p2p::circles::circle_sync,
+      p2p::circles::circle_download,
+      p2p::circles::circle_online,
+      p2p::circles::circle_members,
+      p2p::circles::circle_block,
+      p2p::circles::circle_rebuild,
+      p2p::circles::circle_cover,
     ])
     // the main window gone, the app quits, other windows too
     .on_window_event(|window, event| {
       if window.label() == tray::MAIN_WIN
         && matches!(event, tauri::WindowEvent::Destroyed)
       {
+        window.state::<p2p::P2p>().shutdown_blocking();
         window.app_handle().exit(0);
       }
     })
@@ -183,6 +219,9 @@ pub fn run() {
       }
       // frontend: src/workspace/directory.ts/DirectoryAPI/unlisten
       app.listen_any("unlisten_dir", |_| files::unlisten_dir());
+      // books received and not imported, then the shares still going on
+      p2p::clear_inbox();
+      app.state::<p2p::P2p>().resume(app.handle().clone());
       Ok(())
     })
     .run(tauri::generate_context!())

@@ -136,6 +136,7 @@ The [user manual](docs/manual/0%20Start%20Here.md) covers every part in detail (
 7. [Issues](docs/manual/7%20Issues.md)
 8. [Insight](docs/manual/8%20Insight.md)
 9. [Sync and Publish](docs/manual/9%20Sync%20and%20Publish.md)
+10. [Sharing Books](docs/manual/10%20Sharing%20Books.md)
 
 Appendix: [Reference](docs/manual/Reference.md)
 
