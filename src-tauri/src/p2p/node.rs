@@ -56,6 +56,8 @@ const ADDRS_TIMEOUT: Duration = Duration::from_secs(3);
 const DIRECT_WAIT: Duration = Duration::from_secs(5);
 /// the error of a transfer stopped as it went through a relay
 pub const RELAY_STOP: &str = "p2p:relay";
+/// the error of a book bigger than all its holders tell: the same from any
+pub const TOO_BIG: &str = "The book is bigger than its entry tells";
 const SHARE_TAG: &str = "share/";
 /// the books published in a circle: `circle/<circle id>/<hash>`
 const CIRCLE_TAG: &str = "circle/";
@@ -504,7 +506,8 @@ impl Node {
   }
 
   /// Get a book from several holders at once, split between them; then
-  /// into `inbox` as `fetch_book`.
+  /// into `inbox` as `fetch_book`. Through a relay, if not `relay_ok`,
+  /// stopped with `RELAY_STOP`, to be got from one holder after another.
   #[allow(clippy::too_many_arguments)]
   pub async fn fetch_book_from_many(
     &self,
@@ -513,6 +516,7 @@ impl Node {
     name: &str,
     size: u64,
     inbox: &Path,
+    relay_ok: bool,
     mut progress: impl FnMut(u64, PathKind),
   ) -> Result<Received> {
     let _tag = self
@@ -526,32 +530,66 @@ impl Node {
     let mut stream = downloader
       .download_with_opts(DownloadOptions::new(
         HashAndFormat::raw(hash),
-        peers,
+        peers.clone(),
         SplitStrategy::Split,
       ))
       .stream()
       .await
       .map_err(err)?;
-    let mut failed = false;
-    while let Some(item) = stream.next().await {
-      match item {
-        DownloadProgressItem::Progress(done) => {
-          if done > most {
-            return Err("The book is bigger than its entry tells".into());
+    let mut ticker = tokio::time::interval(Duration::from_secs(1));
+    // two checks in a row, not a path changing
+    let mut relayed = 0;
+    loop {
+      tokio::select! {
+        item = stream.next() => match item {
+          Some(DownloadProgressItem::Progress(done)) => {
+            if done > most {
+              return Err(TOO_BIG.into());
+            }
+            progress(done, PathKind::Unknown);
           }
-          progress(done, PathKind::Unknown);
+          // a holder gone: the others go on, what came kept
+          Some(DownloadProgressItem::DownloadError) => {}
+          Some(DownloadProgressItem::Error(e)) => {
+            return Err(format!("The transfer failed: {e}"));
+          }
+          Some(_) => {}
+          None => break,
+        },
+        _ = ticker.tick(), if !relay_ok => {
+          relayed = if self.any_relayed(&peers).await { relayed + 1 } else { 0 };
+          if relayed >= 2 {
+            return Err(RELAY_STOP.into());
+          }
         }
-        DownloadProgressItem::DownloadError => failed = true,
-        DownloadProgressItem::Error(e) => {
-          return Err(format!("The transfer failed: {e}"));
-        }
-        _ => {}
       }
     }
-    if failed {
-      return Err("No holder could send the book".into());
+    // whole, however many holders failed on the way; else not got
+    match self.store.blobs().status(hash).await.map_err(err)? {
+      BlobStatus::Complete { .. } => self.export_book(hash, name, inbox).await,
+      _ => Err("No holder could send the book".into()),
     }
-    self.export_book(hash, name, inbox).await
+  }
+
+  /// One of these nodes reached through a relay only, as used now.
+  async fn any_relayed(&self, peers: &[EndpointId]) -> bool {
+    use iroh::endpoint::TransportAddrUsage;
+    for peer in peers {
+      let Some(info) = self.endpoint().remote_info(*peer).await else {
+        continue;
+      };
+      let active: Vec<&TransportAddr> = info
+        .addrs()
+        .filter(|a| matches!(a.usage(), TransportAddrUsage::Active))
+        .map(|a| a.addr())
+        .collect();
+      if !active.is_empty()
+        && active.iter().all(|a| matches!(a, TransportAddr::Relay(_)))
+      {
+        return true;
+      }
+    }
+    false
   }
 
   /// A book got, from the store into `inbox`: whole, a book, not too big.
@@ -685,7 +723,7 @@ impl Node {
         item = stream.next() => match item {
           Some(GetProgressItem::Progress(done)) => {
             if done > most {
-              return Err("The book is bigger than its entry tells".into());
+              return Err(TOO_BIG.into());
             }
             progress(done, path_kind(&conn));
           }
@@ -1898,6 +1936,7 @@ mod tests {
         "Moby Dick.epub",
         size,
         &dir.join("inbox4"),
+        true,
         |_, _| {},
       )
       .await

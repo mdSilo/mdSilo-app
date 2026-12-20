@@ -52,6 +52,13 @@ const SESSION_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
 const MAX_SESSIONS: usize = 32;
 /// members removed, as the creator tells, at most
 const MAX_BLOCKED: usize = 10_000;
+/// catalogs sent in frames of about so many bytes, a bigger one alone: a
+/// large circle synced however many its members (one catalog, at most
+/// `MAX_ENTRIES` entries, fits in `MAX_FRAME`)
+/// (tiny in the tests: their syncs go in several frames)
+const BATCH_BYTES: usize = if cfg!(test) { 1500 } else { 4 << 20 };
+/// the inviters of an invite kept, at most
+const MAX_INVITE_PEERS: usize = 8;
 const MAX_NAME_CHARS: usize = 80;
 const MAX_DESCRIPTION_CHARS: usize = 1000;
 /// a cover thumbnail, at most
@@ -374,7 +381,11 @@ impl Invite {
     let json = base64::engine::general_purpose::URL_SAFE_NO_PAD
       .decode(body)
       .map_err(|_| bad())?;
-    let invite: Invite = serde_json::from_slice(&json).map_err(|_| bad())?;
+    let mut invite: Invite = serde_json::from_slice(&json).map_err(|_| bad())?;
+    if invite.v == 0 || invite.v > FORMAT_VERSION {
+      return Err("This invite was made by a newer version of mdSilo".into());
+    }
+    invite.peers.truncate(MAX_INVITE_PEERS);
     let circle = PublicKey::from_str(&invite.circle).map_err(|_| bad())?;
     PublicKey::from_str(&invite.creator).map_err(|_| bad())?;
     if let Some(secret) = &invite.secret {
@@ -516,6 +527,30 @@ impl CircleData {
       .filter(move |b| !b.left && !blocked.contains(b.author.as_str()))
   }
 
+  /// The entry shown of a book several members hold, the same whatever the
+  /// order they are read in: this device's, else the creator's, else the
+  /// one most of them tell, else the first author's. Not the one a single
+  /// member made up, unless it is the creator.
+  fn pick<'a>(
+    &self,
+    found: &[(&'a CatalogBody, &'a BookEntry)],
+  ) -> Option<&'a BookEntry> {
+    let me = self.state.author_id();
+    let rank = |(body, entry): &(&CatalogBody, &BookEntry)| {
+      let told = found.iter().filter(|(_, e)| same_book(e, entry)).count();
+      (
+        body.author == me,
+        body.author == self.state.creator,
+        told,
+        std::cmp::Reverse(body.author.clone()),
+      )
+    };
+    found
+      .iter()
+      .max_by(|a, b| rank(a).cmp(&rank(b)))
+      .map(|(_, e)| *e)
+  }
+
   fn info(&self) -> CircleInfo {
     let meta = self.meta();
     let author = self.state.author_id();
@@ -545,6 +580,17 @@ impl CircleData {
       author,
     }
   }
+}
+
+/// Two entries telling the same of a book, but when published
+fn same_book(a: &BookEntry, b: &BookEntry) -> bool {
+  a.title == b.title
+    && a.authors == b.authors
+    && a.lang == b.lang
+    && a.format == b.format
+    && a.size == b.size
+    && a.name == b.name
+    && a.cover == b.cover
 }
 
 /// The circles of this device, on disk and in memory
@@ -682,6 +728,8 @@ impl CircleStore {
       // a member invite given to one who could only read: now a member
       let upgrade = invite.secret.is_some() && info.read_only;
       if !upgrade {
+        // joined already: the inviters of this invite to sync with too
+        self.add_peers(&invite.circle, &invite.peers)?;
         return Ok(info);
       }
     }
@@ -721,6 +769,30 @@ impl CircleStore {
       self.write_mine(&id, |body| body.profile = profile)?;
     }
     self.info(&id).ok_or_else(|| "No such circle".into())
+  }
+
+  /// Nodes to sync with added to a circle's, the new ones first; kept.
+  fn add_peers(&self, id: &str, peers: &[EndpointAddr]) -> Result<()> {
+    let state = {
+      let mut circles = self.lock();
+      let Some(data) = circles.get_mut(id) else {
+        return Ok(());
+      };
+      let mut seen = HashSet::new();
+      let merged: Vec<EndpointAddr> = peers
+        .iter()
+        .chain(data.state.peers.iter())
+        .filter(|p| seen.insert(p.id))
+        .take(MAX_INVITE_PEERS)
+        .cloned()
+        .collect();
+      if merged == data.state.peers {
+        return Ok(());
+      }
+      data.state.peers = merged;
+      data.state.clone()
+    };
+    self.save_state(&state)
   }
 
   /// An invite to give: a member one (to publish) or a read-only one.
@@ -988,15 +1060,26 @@ impl CircleStore {
   ) -> Option<(BookEntry, Vec<String>)> {
     let circles = self.lock();
     let data = circles.get(id)?;
-    let mut entry = None;
-    let mut nodes = Vec::new();
-    for body in data.members() {
-      if let Some(e) = body.books.iter().find(|b| b.hash == hash) {
-        entry.get_or_insert_with(|| e.clone());
-        nodes.extend(body.profile.node_ids.iter().filter(|n| *n != me).cloned());
-      }
-    }
-    Some((entry?, nodes))
+    let found: Vec<(&CatalogBody, &BookEntry)> = data
+      .members()
+      .filter_map(|body| Some((body, body.books.iter().find(|b| b.hash == hash)?)))
+      .collect();
+    let mut entry = data.pick(&found)?.clone();
+    // its size is the hash's, unknown before it comes: the largest any
+    // holder tells, not one too small to get it from the others
+    entry.size = found
+      .iter()
+      .map(|(_, e)| e.size)
+      .max()
+      .unwrap_or(entry.size)
+      .min(manifest::MAX_BOOK_BYTES);
+    let nodes = found
+      .iter()
+      .flat_map(|(body, _)| body.profile.node_ids.iter())
+      .filter(|n| *n != me)
+      .cloned()
+      .collect();
+    Some((entry, nodes))
   }
 
   /// The formats and languages of the books of the circles (or one).
@@ -1042,40 +1125,45 @@ impl CircleStore {
         continue;
       }
       let info = data.info();
-      let mut by_hash: HashMap<&str, usize> = HashMap::new();
+      // a book by its hash: all its holders, found if any's entry matches
+      let mut by_hash: HashMap<&str, Vec<(&CatalogBody, &BookEntry)>> =
+        HashMap::new();
+      let mut matched: HashSet<&str> = HashSet::new();
       for body in data.members() {
-        let holder = Holder {
-          author: body.author.clone(),
-          name: body.profile.name.clone(),
-          node_ids: body.profile.node_ids.clone(),
-        };
         for entry in &body.books {
+          by_hash.entry(&entry.hash).or_default().push((body, entry));
+          if matched.contains(entry.hash.as_str()) || !filters.allows(entry) {
+            continue;
+          }
           let text =
             format!("{} {} {}", entry.title, entry.authors.join(" "), entry.name)
               .to_lowercase();
-          if !words.iter().all(|w| text.contains(w.as_str()))
-            || !filters.allows(entry)
-          {
-            continue;
-          }
-          let mine = body.author == info.author;
-          match by_hash.get(entry.hash.as_str()) {
-            Some(&i) => {
-              found[i].holders.push(holder.clone());
-              found[i].mine |= mine;
-            }
-            None => {
-              by_hash.insert(&entry.hash, found.len());
-              found.push(CircleBook {
-                circle: data.state.id.clone(),
-                circle_name: info.name.clone(),
-                entry: entry.clone(),
-                holders: vec![holder.clone()],
-                mine,
-              });
-            }
+          if words.iter().all(|w| text.contains(w.as_str())) {
+            matched.insert(&entry.hash);
           }
         }
+      }
+      for hash in matched {
+        let all = &by_hash[hash];
+        let Some(entry) = data.pick(all) else {
+          continue;
+        };
+        let mut holders: Vec<Holder> = all
+          .iter()
+          .map(|(body, _)| Holder {
+            author: body.author.clone(),
+            name: body.profile.name.clone(),
+            node_ids: body.profile.node_ids.clone(),
+          })
+          .collect();
+        holders.sort_by(|a, b| a.author.cmp(&b.author));
+        found.push(CircleBook {
+          circle: data.state.id.clone(),
+          circle_name: info.name.clone(),
+          entry: entry.clone(),
+          holders,
+          mine: all.iter().any(|(body, _)| body.author == info.author),
+        });
       }
     }
     found.sort_by(|a, b| {
@@ -1084,6 +1172,7 @@ impl CircleStore {
         .to_lowercase()
         .cmp(&b.entry.title.to_lowercase())
         .then(a.circle.cmp(&b.circle))
+        .then(a.entry.hash.cmp(&b.entry.hash))
     });
     found.truncate(MAX_RESULTS);
     found
@@ -1271,16 +1360,52 @@ enum SyncMessage {
   Hello {
     circle: String,
     have: HashMap<String, u64>,
+    /// takes the catalogs in batches (`more`); not told by the first
+    /// version, which takes one frame
+    #[serde(default)]
+    batches: bool,
   },
   /// not a circle of this node's
   Unknown,
   /// the catalogs newer than the asker has, and what this node has
   Reply {
     catalogs: Vec<SignedCatalog>,
+    /// in the first frame only
+    #[serde(default)]
     have: HashMap<String, u64>,
+    /// another frame of them follows
+    #[serde(default)]
+    more: bool,
+    /// takes the push in batches too
+    #[serde(default)]
+    batches: bool,
   },
   /// the catalogs newer than the answerer has
-  Push { catalogs: Vec<SignedCatalog> },
+  Push {
+    catalogs: Vec<SignedCatalog>,
+    #[serde(default)]
+    more: bool,
+  },
+}
+
+/// Catalogs in batches of about `most` bytes, a bigger one alone; one
+/// batch, empty, if none.
+fn batches(catalogs: Vec<SignedCatalog>, most: usize) -> Vec<Vec<SignedCatalog>> {
+  let mut out: Vec<Vec<SignedCatalog>> = vec![vec![]];
+  let mut size = 0;
+  for c in catalogs {
+    // its JSON: the payload, escaped, and the signatures
+    let bytes = c.payload.len() + c.payload.len() / 8 + 300;
+    if size + bytes > most && out.last().is_some_and(|b| !b.is_empty()) {
+      out.push(vec![]);
+      size = 0;
+    }
+    size += bytes;
+    if let Some(last) = out.last_mut() {
+      last.push(c);
+    }
+  }
+  out
 }
 
 async fn write_frame(send: &mut SendStream, msg: &SyncMessage) -> Result<()> {
@@ -1336,14 +1461,47 @@ pub async fn sync(
     &SyncMessage::Hello {
       circle: id.to_string(),
       have,
+      batches: true,
     },
   )
   .await?;
   let got = match read_frame(&mut recv, MAX_FRAME).await? {
-    SyncMessage::Reply { catalogs, have } => {
-      let got = store.accept(id, catalogs);
+    SyncMessage::Reply {
+      catalogs,
+      have,
+      more,
+      batches: takes_batches,
+    } => {
+      let mut got = store.accept(id, catalogs);
+      let mut more = more;
+      while more {
+        let SyncMessage::Reply {
+          catalogs,
+          more: next,
+          ..
+        } = read_frame(&mut recv, MAX_FRAME).await?
+        else {
+          return Err("Unexpected answer".into());
+        };
+        got += store.accept(id, catalogs);
+        more = next;
+      }
       let push = store.newer_than(id, &have);
-      write_frame(&mut send, &SyncMessage::Push { catalogs: push }).await?;
+      if takes_batches {
+        let push = batches(push, BATCH_BYTES);
+        let last = push.len() - 1;
+        for (i, catalogs) in push.into_iter().enumerate() {
+          let more = i < last;
+          write_frame(&mut send, &SyncMessage::Push { catalogs, more }).await?;
+        }
+      } else {
+        // the first version: all in one frame
+        let msg = SyncMessage::Push {
+          catalogs: push,
+          more: false,
+        };
+        write_frame(&mut send, &msg).await?;
+      }
       got
     }
     // the peer is not in the circle (any more): closed now, not waited for
@@ -1435,7 +1593,12 @@ impl CircleProtocol {
     let (mut send, mut recv, msg) = tokio::time::timeout(HELLO_WAIT, hello)
       .await
       .map_err(late)??;
-    let SyncMessage::Hello { circle, have } = msg else {
+    let SyncMessage::Hello {
+      circle,
+      have,
+      batches: takes_batches,
+    } = msg
+    else {
       conn.close(1u32.into(), b"bad request");
       return Ok(());
     };
@@ -1452,19 +1615,36 @@ impl CircleProtocol {
       m.entry(circle.clone()).or_default().insert(peer);
     }
     let catalogs = self.store.newer_than(&circle, &have);
-    write_frame(
-      &mut send,
-      &SyncMessage::Reply {
+    // in batches to who takes them; the first version, all in one frame
+    let replies = if takes_batches {
+      batches(catalogs, BATCH_BYTES)
+    } else {
+      vec![catalogs]
+    };
+    let last = replies.len() - 1;
+    let mut have = Some(mine);
+    for (i, catalogs) in replies.into_iter().enumerate() {
+      let msg = SyncMessage::Reply {
         catalogs,
-        have: mine,
-      },
-    )
-    .await
-    .map_err(io)?;
-    if let SyncMessage::Push { catalogs } =
-      read_frame(&mut recv, MAX_FRAME).await.map_err(io)?
-      && self.store.accept(&circle, catalogs) > 0
-    {
+        have: have.take().unwrap_or_default(),
+        more: i < last,
+        batches: true,
+      };
+      write_frame(&mut send, &msg).await.map_err(io)?;
+    }
+    let mut changed = 0;
+    loop {
+      let SyncMessage::Push { catalogs, more } =
+        read_frame(&mut recv, MAX_FRAME).await.map_err(io)?
+      else {
+        break;
+      };
+      changed += self.store.accept(&circle, catalogs);
+      if !more {
+        break;
+      }
+    }
+    if changed > 0 {
       let _ = self.changed.send(circle);
     }
     send.finish()?;
@@ -1577,6 +1757,16 @@ pub mod tests {
     };
     assert!(Invite::decode(&forged.encode()).is_err());
     assert!(Invite::decode("mdsilo-circle:nonsense").is_err());
+    // of a newer version: refused, saying so
+    let newer = Invite {
+      v: FORMAT_VERSION + 1,
+      ..Invite::decode(&text).unwrap()
+    };
+    assert!(
+      Invite::decode(&newer.encode())
+        .unwrap_err()
+        .contains("newer")
+    );
   }
 
   #[test]
@@ -1616,6 +1806,104 @@ pub mod tests {
   }
 
   #[test]
+  fn sends_catalogs_in_batches() {
+    let catalog = |n: usize| SignedCatalog {
+      payload: "x".repeat(n),
+      membership: String::new(),
+      sig: String::new(),
+    };
+    assert_eq!(batches(vec![], 1000), vec![Vec::<SignedCatalog>::new()]);
+    let sizes = |b: Vec<Vec<SignedCatalog>>| -> Vec<usize> {
+      b.iter().map(|b| b.len()).collect()
+    };
+    // about 400 bytes each: two a batch of 1000
+    let five = (0..5).map(|_| catalog(80)).collect();
+    assert_eq!(sizes(batches(five, 1000)), [2, 2, 1]);
+    // a bigger one alone, never left out
+    let big = vec![catalog(80), catalog(5000), catalog(80)];
+    assert_eq!(sizes(batches(big, 1000)), [1, 1, 1]);
+    // the first version's messages still read
+    let old: SyncMessage =
+      serde_json::from_str(r#"{"type":"reply","catalogs":[],"have":{}}"#).unwrap();
+    assert!(matches!(
+      old,
+      SyncMessage::Reply {
+        more: false,
+        batches: false,
+        ..
+      }
+    ));
+  }
+
+  #[test]
+  fn picks_the_entry_of_a_book_held_by_several() {
+    let dirs: Vec<PathBuf> = ["pa", "pb", "pd", "pe", "pr"]
+      .iter()
+      .map(|n| temp_dir(n))
+      .collect();
+    let stores: Vec<CircleStore> =
+      dirs.iter().map(|d| CircleStore::open(d)).collect();
+    let [a, b, d, e, reader] = &stores[..] else {
+      unreachable!()
+    };
+    let info = a.create("Club", "", profile("Ann")).unwrap();
+    let member =
+      Invite::decode(&a.invite(&info.id, false, vec![]).unwrap()).unwrap();
+    let readers =
+      Invite::decode(&a.invite(&info.id, true, vec![]).unwrap()).unwrap();
+    let hash = "a".repeat(64);
+    let moby = BookEntry {
+      size: 1000,
+      ..entry(&hash, "Moby Dick")
+    };
+    // two tell the same; one, not the creator, makes up its title and size
+    for (store, title, size) in [
+      (b, "Moby Dick", 1000),
+      (d, "Moby Dick", 1000),
+      (e, "Fake", 1),
+    ] {
+      store.join(&member, profile("M")).unwrap();
+      let told = BookEntry {
+        title: title.into(),
+        name: moby.name.clone(),
+        size,
+        ..moby.clone()
+      };
+      store.publish(&info.id, vec![told]).unwrap();
+    }
+    reader.join(&readers, profile("R")).unwrap();
+    for from in [b, d, e] {
+      let have = reader.summary(&info.id).unwrap();
+      reader.accept(&info.id, from.newer_than(&info.id, &have));
+    }
+    // the one most tell, found by any's words, with all its holders
+    let found = reader.search("fake", None, &Filters::default());
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].entry.title, "Moby Dick");
+    assert_eq!(found[0].holders.len(), 3);
+    // got with the largest size told, not the one too small
+    let (got, nodes) = reader.holders(&info.id, &hash, "").unwrap();
+    assert_eq!(got.size, 1000);
+    assert_eq!(nodes.len(), 3);
+    // the creator's entry before any other
+    a.publish(
+      &info.id,
+      vec![BookEntry {
+        title: "Moby-Dick; or, The Whale".into(),
+        ..moby
+      }],
+    )
+    .unwrap();
+    let have = reader.summary(&info.id).unwrap();
+    reader.accept(&info.id, a.newer_than(&info.id, &have));
+    let found = reader.search("", None, &Filters::default());
+    assert_eq!(found[0].entry.title, "Moby-Dick; or, The Whale");
+    for dir in dirs {
+      std::fs::remove_dir_all(dir).unwrap();
+    }
+  }
+
+  #[test]
   fn leaves_by_a_circle_id_only() {
     // all in a dir of the test: a path taken for an id reaches `keep` only
     let root = temp_dir("leave");
@@ -1644,6 +1932,14 @@ pub mod tests {
     let reader = Invite::decode(&a.invite(&info.id, true, vec![]).unwrap()).unwrap();
     assert!(reader.secret.is_none());
     b.join(&member, profile("Bo")).unwrap();
+    // joined again by an invite of another member: its node to sync with too
+    let addr = EndpointAddr::new(SecretKey::generate().public());
+    let again = Invite {
+      peers: vec![addr.clone()],
+      ..member.clone()
+    };
+    b.join(&again, profile("Bo")).unwrap();
+    assert_eq!(b.lock().get(&info.id).unwrap().state.peers, vec![addr]);
     let joined = c.join(&reader, profile("Cy")).unwrap();
     assert!(joined.read_only);
     assert!(

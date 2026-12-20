@@ -79,13 +79,53 @@ impl Default for Config {
 }
 
 impl Config {
-  /// The config saved, or the default one.
+  /// The config saved, or the default one if none can be read.
   pub fn load(path: &Path) -> Self {
     std::fs::read(path)
       .ok()
-      .and_then(|b| serde_json::from_slice::<Config>(&b).ok())
-      .and_then(|c| c.checked().ok())
+      .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+      .map(Self::from_saved)
       .unwrap_or_default()
+  }
+
+  /// What was saved, field by field: a field that cannot be read takes its
+  /// default, a device or relay not fit is left out. Never all reset for
+  /// one of them: `lan_only` or sharing off are kept, as chosen.
+  fn from_saved(saved: serde_json::Value) -> Self {
+    use serde_json::Value;
+    let Value::Object(saved) = saved else {
+      return Self::default();
+    };
+    let Ok(Value::Object(mut fields)) = serde_json::to_value(Self::default()) else {
+      return Self::default();
+    };
+    for (key, value) in saved {
+      let before = fields.insert(key.clone(), value);
+      if serde_json::from_value::<Config>(Value::Object(fields.clone())).is_err() {
+        match before {
+          Some(v) => fields.insert(key, v),
+          None => fields.remove(&key),
+        };
+      }
+    }
+    let mut c: Config =
+      serde_json::from_value(Value::Object(fields)).unwrap_or_default();
+    c.devices
+      .retain(|d| iroh::EndpointId::from_str(d.id.trim()).is_ok());
+    c.devices.truncate(MAX_DEVICES);
+    c.relay_urls
+      .retain(|u| !u.trim().is_empty() && relay_url(u.trim()).is_ok());
+    c.relay_urls.truncate(MAX_RELAYS);
+    match c.clone().checked() {
+      Ok(c) => c,
+      // the relays of one's own, none fit: no relay, not n0's in their place
+      Err(_) => Config {
+        relay: Relay::None,
+        ..c
+      }
+      .checked()
+      .unwrap_or_default(),
+    }
   }
 
   pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -337,9 +377,21 @@ mod tests {
     assert!(c.dht && c.n0_dns && c.enabled);
     std::fs::write(&path, b"nonsense").unwrap();
     assert_eq!(Config::load(&path), Config::default());
-    // a device not a node id: the whole file refused
-    std::fs::write(&path, br#"{"devices":[{"id":"x","name":"a"}]}"#).unwrap();
-    assert_eq!(Config::load(&path), Config::default());
+    // a device not a node id, a field not read: left out, the rest kept
+    let id = iroh::SecretKey::generate().public().to_string();
+    let saved = format!(
+      r#"{{"lanOnly":true,"enabled":false,"relayLimitMb":"x",
+      "devices":[{{"id":"x","name":"a"}},{{"id":"{id}","name":"b"}}]}}"#
+    );
+    std::fs::write(&path, saved).unwrap();
+    let c = Config::load(&path);
+    assert!(c.lan_only && !c.enabled);
+    assert_eq!(c.relay_limit_mb, DEFAULT_RELAY_LIMIT_MB);
+    assert_eq!(c.devices.len(), 1);
+    assert_eq!(c.devices[0].id, id);
+    // one's own relays, none fit: no relay rather than n0's
+    std::fs::write(&path, br#"{"relay":"custom","relayUrls":["nope"]}"#).unwrap();
+    assert_eq!(Config::load(&path).relay, Relay::None);
     std::fs::remove_dir_all(&dir).unwrap();
   }
 }

@@ -430,11 +430,14 @@ pub async fn circle_download(
           &entry.name,
           entry.size,
           &inbox,
+          relay_ok,
           |done, _| tell(done, kind),
         )
         .await
       {
         Ok(received) => return Ok(vec![received]),
+        // bigger than any holder tells: the same from each of them
+        Err(e) if e == node::TOO_BIG => return Err(e),
         Err(e) => last_err = e,
       }
     }
@@ -452,8 +455,9 @@ pub async fn circle_download(
         .await;
       match res {
         Ok(received) => return Ok(vec![received]),
-        // asked before going through a relay: not another holder
-        Err(e) if e == node::RELAY_STOP => return Err(e),
+        // asked before going through a relay: not another holder; too
+        // big: the same from any
+        Err(e) if e == node::RELAY_STOP || e == node::TOO_BIG => return Err(e),
         Err(e) => last_err = e,
       }
     }
