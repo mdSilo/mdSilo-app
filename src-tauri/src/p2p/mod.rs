@@ -1163,15 +1163,44 @@ impl P2p {
 /// A QR code of the text, e.g. a share code: SVG.
 #[tauri::command]
 pub fn p2p_qr(text: String) -> Result<String> {
-  let code =
-    qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::L)
-      .map_err(|e| e.to_string())?;
-  Ok(
-    code
-      .render::<qrcode::render::svg::Color>()
-      .min_dimensions(240, 240)
-      .quiet_zone(true)
-      .build(),
+  use qrcode::{EcLevel, QrCode};
+  // the logo in the middle hides some modules: only with a level that
+  // recovers them; a code too long for that is plain, on the lowest level
+  let (code, logo) =
+    match QrCode::with_error_correction_level(text.as_bytes(), EcLevel::H)
+      .or_else(|_| QrCode::with_error_correction_level(text.as_bytes(), EcLevel::Q))
+    {
+      Ok(code) => (code, true),
+      Err(_) => (
+        QrCode::with_error_correction_level(text.as_bytes(), EcLevel::L)
+          .map_err(|e| e.to_string())?,
+        false,
+      ),
+    };
+  let svg = code
+    .render::<qrcode::render::svg::Color>()
+    .min_dimensions(240, 240)
+    .quiet_zone(true)
+    .build();
+  Ok(if logo { with_logo(&svg) } else { svg })
+}
+
+/// The logo of mdSilo on a white tile, in the middle of a QR code in SVG.
+fn with_logo(svg: &str) -> String {
+  const LOGO: &str = include_str!("../../../src/asset/logo.svg");
+  // the logo's own content, in a nested svg placed by percent of the QR code
+  let inner = LOGO
+    .find('>')
+    .and_then(|start| LOGO.rfind("</svg>").map(|end| &LOGO[start + 1..end]));
+  let (Some(inner), Some(end)) = (inner, svg.rfind("</svg>")) else {
+    return svg.to_string();
+  };
+  // under a fifth of the side, so under 5% of the modules hidden
+  format!(
+    "{}<rect x=\"39%\" y=\"39%\" width=\"22%\" height=\"22%\" rx=\"3%\" fill=\"#fff\"/>\
+     <svg x=\"40%\" y=\"40%\" width=\"20%\" height=\"20%\" viewBox=\"0 0 512 512\">{inner}</svg>{}",
+    &svg[..end],
+    &svg[end..]
   )
 }
 
@@ -1244,6 +1273,12 @@ mod tests {
     assert!(svg.contains("<svg"));
     // light by itself, on any theme: scanned
     assert!(svg.contains("fill=\"#fff\""));
+    // the logo in the middle
+    assert!(svg.contains("#34A853"));
+    assert!(svg.trim_end().ends_with("</svg>"));
+    // too long for a level that recovers what the logo hides: plain
+    let long = p2p_qr("x".repeat(2000)).unwrap();
+    assert!(!long.contains("#34A853"));
   }
 
   #[test]
