@@ -22,7 +22,6 @@ export const siteRenderers: Renderers = {
         mermaid.initialize({
           startOnLoad: false,
           securityLevel: "strict",
-          htmlLabels: false,
           suppressErrorRendering: true,
           fontFamily: "system-ui, sans-serif",
           theme: "default",

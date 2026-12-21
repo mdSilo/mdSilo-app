@@ -1,9 +1,14 @@
 # Changelog 
 
-## app-v0.8.4
+## app-v0.8.5
 
 Unreleased
 
+## app-v0.8.4
+
+2026-12-20
+
+- Feat: P2P sharing
 - Change(web): no CORS proxy of its own any more (the built-in one of the dev server, the build-time default, the public fallback and the Cloudflare Worker are gone); set one yourself in Settings > CORS Proxy if needed
 
 ## app-v0.8.3

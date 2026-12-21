@@ -1,13 +1,13 @@
 [package]
 name = "mdsilo"
-version = "0.8.4"
+version = "0.8.5"
 description = "mdSilo: From reading to knowledge."
 authors = ["dloh"]
 license = "AGPL-3.0-or-later"
 repository = ""
 default-run = "mdsilo"
 edition = "2024"
-rust-version = "1.90.0"
+rust-version = "1.92.0"
 
 [lib]
 name = "mdsilo_lib"
@@ -16,24 +16,24 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [build-dependencies]
-tauri-build = { version = "2.8.0", features = [] }
+tauri-build = { version = "2.8.1", features = [] }
 
 [dependencies]
 serde_json = "1.0.157"
-serde = { version = "1.0.229", features = ["derive"] }
-tauri = { version = "2.13.0", features = ["tray-icon", "protocol-asset"] }
+serde = { version = "1.0.230", features = ["derive"] }
+tauri = { version = "2.13.1", features = ["tray-icon", "protocol-asset"] }
 tauri-plugin-dialog = "2.9.0"
 dirs = "7.0.0"
-trash = "5.4.0"
-notify = "8.2.2"
+trash = "5.4.2"
+notify = "9.0.1"
 open = "5.4.5"
 bincode = { version = "2.0.1", features = ["serde"] }
-chrono = "0.4.45"
+chrono = "0.4.46"
 whatlang = "0.18.0"
 # book ids, see books.rs
 md5 = { package = "md-5", version = "0.11.0" }
 # the index of a workspace, see index/
-fancy-regex = "0.21.0"
+fancy-regex = "0.22.0"
 regex = "1.13.2"
 percent-encoding = "2.3.2"
 tantivy = "0.27.0"
@@ -42,13 +42,13 @@ tantivy-jieba = "0.21.0"
 # the fontconfig settings itself on Linux
 fontdb = "0.24.0"
 # plugins installed from a .zip, see custom_plugins.rs
-zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs"] }
+zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 # the books read for their metadata, cover and text, see ebook/; all pure
 # Rust, quick-xml, html5ever (by dom_query), url and encoding_rs are in the
 # tree already
-quick-xml = { version = "0.42.0", features = ["escape-html"] }
-dom_query = { version = "0.30.0", default-features = false }
+quick-xml = { version = "0.43.0", features = ["escape-html"] }
+dom_query = { version = "0.30.1", default-features = false }
 url = "2.5.9"
 encoding_rs = "0.8.44"
 base64 = "0.23.1"
@@ -57,9 +57,9 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 ignore = "0.4.35"
 # the free voices of Microsoft Edge, over a WebSocket, see tts/edge.rs; TLS by
 # rustls and the verifier of the system, as reqwest
-tungstenite = { version = "0.28.0", default-features = false, features = ["handshake"] }
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
-rustls-platform-verifier = "0.7.0"
+rustls-platform-verifier = "0.7.1"
 ## P2P sharing of books, see p2p/ and docs/p2p-sharing.md
 iroh = "1.7.0"
 iroh-blobs = "0.105.0"
@@ -68,7 +68,7 @@ iroh-tickets = "1.0.0"
 iroh-mdns-address-lookup = "0.6.1"
 iroh-mainline-address-lookup = "0.6.1"
 n0-future = "0.3.2"
-tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros"] }
+tokio = { version = "1.55.0", features = ["rt", "sync", "time", "macros"] }
 # the share codes as QR codes, SVG
 qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 ## rss reader
@@ -81,7 +81,7 @@ diesel_migrations = { version = "2.4.0", features = ["sqlite"] }
 libsqlite3-sys = { version = "0.40.0", features = ["bundled"] }
 # git sync, see sync/: libgit2 built in, no OpenSSL or SSH; HTTPS goes through
 # reqwest (sync/http.rs), which builds for mobile as it is
-git2 = { version = "0.21.0", default-features = false, features = ["vendored-libgit2"] }
+git2 = { version = "0.22.0", default-features = false, features = ["vendored-libgit2"] }
 
 # the self updater, desktop only, see updater.rs: the versions are on the
 # GitHub releases (latest.json, made by tauri-action in release.yml)
@@ -91,7 +91,7 @@ tauri-plugin-updater = "2.14.1"
 # read aloud, in process: WinRT speech on Windows, AVSpeechSynthesizer on
 # macOS, see tts/winrt.rs, tts/avspeech.rs
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62.2", features = ["Media_SpeechSynthesis", "Media_Core", "Storage_Streams", "Foundation", "Foundation_Collections", "Win32_System_Com"] }
+windows = { version = "0.101.0", features = ["Media_SpeechSynthesis", "Media_Core", "Storage_Streams", "Foundation", "Foundation_Collections", "Win32_System_Com"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"

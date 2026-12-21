@@ -47,7 +47,6 @@ fn isolate_git_config() {
       .join(format!("mdsilo-sync-noconfig-{}", std::process::id()));
     fs::create_dir_all(&empty).unwrap();
     for level in [
-      git2::ConfigLevel::ProgramData,
       git2::ConfigLevel::System,
       git2::ConfigLevel::XDG,
       git2::ConfigLevel::Global,
@@ -293,7 +292,7 @@ fn a_new_repo_takes_the_branch_of_the_remote() {
   // a repo on master, made by other tools
   git2::Repository::init_opts(
     &s.a,
-    git2::RepositoryInitOptions::new().initial_head("master"),
+    git2::RepositoryInitOptions::new().initial_head("master").unwrap(),
   )
   .unwrap();
   write(&s.a, "writing/A.md", "a\n");
@@ -331,7 +330,7 @@ fn a_branch_with_commits_stays() {
   let s = setup("stay");
   git2::Repository::init_opts(
     &s.a,
-    git2::RepositoryInitOptions::new().initial_head("master"),
+    git2::RepositoryInitOptions::new().initial_head("master").unwrap(),
   )
   .unwrap();
   write(&s.a, "writing/A.md", "a\n");

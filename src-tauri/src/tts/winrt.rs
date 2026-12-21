@@ -33,9 +33,9 @@ fn all_voices() -> Result<Vec<VoiceInformation>> {
 
 fn voice_of(info: &VoiceInformation) -> Result<Voice> {
   Ok(Voice {
-    id: info.Id().map_err(error)?.to_string(),
-    name: info.DisplayName().map_err(error)?.to_string(),
-    lang: info.Language().map_err(error)?.to_string(),
+    id: info.Id().map_err(error)?.to_string_lossy(),
+    name: info.DisplayName().map_err(error)?.to_string_lossy(),
+    lang: info.Language().map_err(error)?.to_string_lossy(),
   })
 }
 
@@ -56,7 +56,7 @@ fn chosen(options: &SpeakOptions) -> Result<Option<VoiceInformation>> {
   let base = lang.split('-').next().unwrap_or(&lang).to_string();
   let mut of_base = None;
   for v in voices {
-    let l = v.Language().map_err(error)?.to_string().to_lowercase();
+    let l = v.Language().map_err(error)?.to_string_lossy().to_lowercase();
     if l == lang || l.starts_with(&format!("{lang}-")) {
       return Ok(Some(v));
     }

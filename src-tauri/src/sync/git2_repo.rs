@@ -78,7 +78,7 @@ impl Git2Repo {
       return Ok(this);
     }
     let mut opts = git2::RepositoryInitOptions::new();
-    opts.initial_head(DEFAULT_BRANCH);
+    opts.initial_head(DEFAULT_BRANCH).map_err(err)?;
     let repo = Repository::init_opts(root, &opts).map_err(err)?;
     let this = Self {
       repo,

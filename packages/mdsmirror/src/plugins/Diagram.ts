@@ -210,7 +210,6 @@ const mermaidWidget =
         startOnLoad: false,
         // the default, explicit: HTML in labels encoded, no click handlers
         securityLevel: "strict",
-        htmlLabels: false,
         // no error diagram left in the page: the error is shown below
         suppressErrorRendering: true,
         fontFamily: "inherit",
