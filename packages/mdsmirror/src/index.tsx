@@ -1,4 +1,3 @@
-/* global window File Promise */
 import * as React from "react";
 import { EditorState, Selection, Plugin } from "prosemirror-state";
 import { dropCursor } from "prosemirror-dropcursor";
@@ -115,6 +114,8 @@ export {
   serializer,
   renderToHtml,
   domToMarkdown,
+  markCode,
+  markMath,
   mathRules,
 } from "./server";
 export { default as Extension } from "./core/Extension";
@@ -171,7 +172,6 @@ export type Props = {
   dir?: "rtl" | "ltr";
   /** template options  */
   template?: boolean;
-  headingsOffset?: number;
   /** content length limitation */
   maxLength?: number;
   /** Heading id to scroll */
@@ -266,8 +266,6 @@ export type Props = {
   codeRenderers?: Record<string, CodeRenderer>;
   /** Callback on copy heading hash or hashtag hash */
   onCopyHash?: (text: string) => void;
-  /** Callback when user presses any key with document focused */
-  onKeyDown?: (event: React.KeyboardEvent<HTMLDivElement>) => void;
   /** Callback on toast message triggered (eg "importing...") */
   onShowToast?: (message: string, code: ToastType) => void;
 };
@@ -331,6 +329,10 @@ class MsEditor extends React.PureComponent<Props, State> {
   view: EditorView;
   schema: Schema;
   serializer: MarkdownSerializer;
+  /** The nodes drawn by React, in roots of their own: see `componentDidUpdate` */
+  componentViews = new Set<ComponentView>();
+  // the theme they are drawn with
+  private shownTheme?: typeof theme;
   parser: MarkdownParser;
   pasteParser: MarkdownParser;
   plugins: Plugin[];
@@ -344,6 +346,7 @@ class MsEditor extends React.PureComponent<Props, State> {
 
   componentDidMount() {
     this.init();
+    this.shownTheme = this.theme();
 
     if (this.props.scrollTo) {
       this.scrollToAnchor(this.props.scrollTo);
@@ -393,6 +396,17 @@ class MsEditor extends React.PureComponent<Props, State> {
         ...this.view.props,
         editable: () => !this.props.readOnly,
       });
+    }
+
+    // the nodes drawn by React get no context from here, nor are they updated
+    // by ProseMirror: they are the same nodes
+    const shownTheme = this.shownTheme;
+    this.shownTheme = this.theme();
+    if (
+      shownTheme !== this.shownTheme ||
+      prevProps.readOnly !== this.props.readOnly
+    ) {
+      this.componentViews.forEach((view) => view.renderElement());
     }
 
     if (this.props.scrollTo && this.props.scrollTo !== prevProps.scrollTo) {
@@ -507,14 +521,7 @@ class MsEditor extends React.PureComponent<Props, State> {
       }),
       new Itemcard(),
       new Embed({ embeds: this.props.embeds }),
-      new Image({
-        dictionary,
-        attachFile: this.props.attachFile,
-        uploadFile: this.props.uploadFile,
-        onFileUploadStart: this.props.onFileUploadStart,
-        onFileUploadStop: this.props.onFileUploadStop,
-        onShowToast: this.props.onShowToast,
-      }),
+      new Image({ dictionary }),
       new TableCell(),
       new TableHeadCell(),
       new TableRow(),
@@ -1033,14 +1040,8 @@ class MsEditor extends React.PureComponent<Props, State> {
   };
 
   render() {
-    const {
-      dir,
-      readOnly,
-      readOnlyWriteCheckboxes,
-      style,
-      className,
-      onKeyDown,
-    } = this.props;
+    const { dir, readOnly, readOnlyWriteCheckboxes, style, className } =
+      this.props;
     const { isRTL } = this.state;
     const dictionary = this.dictionary(this.props.dictionary);
 

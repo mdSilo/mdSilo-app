@@ -1,4 +1,3 @@
-import { capitalize } from "lodash";
 import { findDomRefAtPos, findParentNode } from "prosemirror-utils";
 import { EditorView } from "prosemirror-view";
 import * as React from "react";
@@ -14,6 +13,9 @@ import { ToastType } from "../types";
 import { baseDictionary } from "../dictionary";
 import Input from "./Input";
 import VisuallyHidden from "./VisuallyHidden";
+
+const capitalize = (name = "") =>
+  name.charAt(0).toUpperCase() + name.slice(1).toLowerCase();
 
 const defaultPosition = {
   left: -1000,
@@ -334,6 +336,7 @@ class CommandMenu<T extends MenuItem = MenuItem> extends React.Component<
     if (parent) {
       insertFiles(view, event, parent.pos, files, {
         uploadFile,
+        handleSrc: this.props.handleSrc,
         onFileUploadStart,
         onFileUploadStop,
         onShowToast,
@@ -470,8 +473,8 @@ class CommandMenu<T extends MenuItem = MenuItem> extends React.Component<
     }
 
     if (embedItems.length) {
-      items.push({ name: "separator" });
-      items = items.concat(embedItems);
+      // a new array: `items` is of the props, read again on each key
+      items = [...items, { name: "separator" }, ...embedItems];
     }
 
     const filtered = items.filter((item) => {

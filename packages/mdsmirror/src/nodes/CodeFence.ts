@@ -8,13 +8,7 @@ import {
   Schema,
   Node as ProsemirrorNode,
 } from "prosemirror-model";
-import {
-  Command,
-  EditorState,
-  Selection,
-  TextSelection,
-  Transaction,
-} from "prosemirror-state";
+import { EditorState, Selection } from "prosemirror-state";
 import { refractor } from "refractor/core";
 import bash from "refractor/bash";
 import cpp from "refractor/cpp";
@@ -48,6 +42,7 @@ import Diagram from "../plugins/Diagram";
 import Prism, { LANGUAGES } from "../plugins/Prism";
 import isInCode from "../core/queries/isInCode";
 import { Dispatch } from "../types";
+import { languageOf } from "../lib/codeLanguage";
 import Node from "./Node";
 
 const DEFAULT_LANGUAGE = "javascript";
@@ -123,15 +118,21 @@ export default class CodeFence extends Node {
       defining: true,
       draggable: false,
       parseDOM: [
-        { tag: "code" },
-        { tag: "pre", preserveWhitespace: "full" },
+        {
+          tag: "pre",
+          preserveWhitespace: "full",
+          // not told: none, rather than the default of a new block
+          getAttrs: (dom) => ({ language: languageOf(dom) ?? "" }),
+        },
         {
           tag: ".code-block",
           preserveWhitespace: "full",
           contentElement: "code",
           getAttrs: (dom: HTMLDivElement) => {
+            // a page may have the same class for its own
+            const pre = dom.querySelector("pre");
             return {
-              language: dom.dataset.language,
+              language: dom.dataset.language ?? (pre && languageOf(pre)) ?? "",
             };
           },
         },

@@ -1,29 +1,28 @@
-import { ResizeObserver } from "@juggle/resize-observer";
-import { useState, useEffect } from "react";
+import * as React from "react";
 
-export default function useComponentSize(ref): {
-  width: number;
-  height: number;
-} {
-  const [size, setSize] = useState({
-    width: 0,
-    height: 0,
-  });
+type Size = { width: number; height: number };
 
-  useEffect(() => {
-    const sizeObserver = new ResizeObserver((entries) => {
-      entries.forEach(({ target }) => {
-        if (
-          size.width !== target.clientWidth ||
-          size.height !== target.clientHeight
-        ) {
-          setSize({ width: target.clientWidth, height: target.clientHeight });
-        }
-      });
+/** The size of the element, kept up to date */
+export default function useComponentSize(
+  ref: React.RefObject<HTMLElement | null>
+): Size {
+  const [size, setSize] = React.useState<Size>({ width: 0, height: 0 });
+
+  React.useEffect(() => {
+    const element = ref.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+
+    const observer = new ResizeObserver(() => {
+      const { clientWidth: width, clientHeight: height } = element;
+      setSize((prev) =>
+        prev.width === width && prev.height === height
+          ? prev
+          : { width, height }
+      );
     });
-    sizeObserver.observe(ref.current);
+    observer.observe(element);
 
-    return () => sizeObserver.disconnect();
+    return () => observer.disconnect();
   }, [ref]);
 
   return size;

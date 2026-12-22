@@ -1,6 +1,5 @@
 import {
   TbTrash,
-  TbDownload,
   TbReplace,
   TbLayoutAlignLeft,
   TbLayoutAlignRight,
@@ -65,13 +64,6 @@ export default function imageMenuItems(
     {
       name: "separator",
       visible: true,
-    },
-    {
-      name: "downloadImage",
-      tooltip: dictionary.downloadImage,
-      icon: TbDownload,
-      visible: !!fetch,
-      active: () => false,
     },
     {
       name: "replaceImage",

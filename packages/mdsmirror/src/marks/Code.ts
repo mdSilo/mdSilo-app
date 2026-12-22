@@ -55,7 +55,14 @@ export default class Code extends Mark {
         "wikilink",
         "escape",
       ].join(" "),
-      parseDOM: [{ tag: "code.inline", preserveWhitespace: true }],
+      parseDOM: [
+        {
+          tag: "code",
+          preserveWhitespace: true,
+          // in a `pre` it is the text of a block
+          getAttrs: (dom) => (dom.closest("pre") ? false : null),
+        },
+      ],
       toDOM: () => ["code", { class: "inline", spellCheck: "false" }],
     };
   }

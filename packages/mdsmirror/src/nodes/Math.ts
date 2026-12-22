@@ -13,6 +13,9 @@ import {
 } from "prosemirror-commands";
 import {
   mathPlugin,
+  mathCopyPlugin,
+  mathSelectPlugin,
+  inlineMathRules,
   mathBackspaceCmd,
   insertMathCmd,
   makeInlineMathInputRule,
@@ -33,7 +36,7 @@ export default class Math extends Node {
       content: "text*",
       inline: true,
       atom: true,
-      parseDOM: [{ tag: "math-inline" }],
+      parseDOM: [{ tag: "math-inline" }, ...inlineMathRules],
       toDOM: () => ["math-inline", { class: "math-node" }, 0],
     };
   }
@@ -71,7 +74,7 @@ export default class Math extends Node {
   }
 
   get plugins() {
-    return [mathPlugin];
+    return [mathPlugin, mathCopyPlugin, mathSelectPlugin];
   }
 
   toMarkdown(state: MarkdownSerializerState, node: ProsemirrorNode) {

@@ -544,28 +544,9 @@ export const StyledEditor = styled("div")<{
     text-decoration: underline;
   }
 
-  ul li[draggable=true]::before,
-  ol li[draggable=true]::before {
-    cursor: grabbing;
-  }
-
-  ul > li.counter-2::before,
-  ol li.counter-2::before {
-    ${(props) => (props.$rtl ? "right" : "left")}: -50px;
-  }
-
-  ul > li.hovering::before,
-  ol li.hovering::before {
-    opacity: 0.5;
-  }
-
   ul li.ProseMirror-selectednode::after,
   ol li.ProseMirror-selectednode::after {
     display: none;
-  }
-
-  ul.checkbox_list > li::before {
-    ${(props) => (props.$rtl ? "right" : "left")}: 0;
   }
 
   ul.checkbox_list li input {
@@ -1003,11 +984,19 @@ export const StyledEditor = styled("div")<{
         height: 16px;
         z-index: 20;
         background-color: ${(props) => props.theme.accent};
-        background-size: 16px 16px;
-        background-position: 50% 50%;
-        background-image: url("data:image/svg+xml;base64,${btoa(
-          '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" clip-rule="evenodd" d="M12 5C11.4477 5 11 5.44772 11 6V11H6C5.44772 11 5 11.4477 5 12C5 12.5523 5.44772 13 6 13H11V18C11 18.5523 11.4477 19 12 19C12.5523 19 13 18.5523 13 18V13H18C18.5523 13 19 12.5523 19 12C19 11.4477 18.5523 11 18 11H13V6C13 5.44772 12.5523 5 12 5Z" fill="white"/></svg>'
-        )}")
+        /* a plus: drawn, an image can not have a color of the theme */
+        background-image:
+          linear-gradient(
+            ${(props) => props.theme.accentText} 0 0
+          ),
+          linear-gradient(
+            ${(props) => props.theme.accentText} 0 0
+          );
+        background-size:
+          10px 2px,
+          2px 10px;
+        background-position: center;
+        background-repeat: no-repeat;
       }
 
       // extra clickable area
@@ -2578,7 +2567,7 @@ export const StyledEditor = styled("div")<{
   /* -- Selection Plugin ---------------------------------- */
 
   p::selection, p > *::selection { background-color: ${(props) => props.theme.textHighlight}; }
-  .katex-html *::selection { background-color: none !important; }
+  .katex-html *::selection { background-color: transparent !important; }
 
   .math-node.math-select .math-render {
     background-color: ${(props) => props.theme.textHighlight};

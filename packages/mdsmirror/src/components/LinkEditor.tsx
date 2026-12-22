@@ -4,7 +4,6 @@ import { setTextSelection } from "prosemirror-utils";
 import { EditorView } from "prosemirror-view";
 import * as React from "react";
 import styled from "styled-components";
-import isUrl from "../core/queries/isUrl";
 import Flex from "./Flex";
 import { baseDictionary } from "../dictionary";
 import Input from "./Input";
@@ -244,10 +243,6 @@ class LinkEditor extends React.Component<Props, State> {
     }
   };
 
-  // handlePaste = (): void => {
-  //   setTimeout(() => this.save(this.state.value, this.state.value), 0);
-  // };
-
   handleOpenLink = (event: React.MouseEvent<HTMLButtonElement>): void => {
     event.preventDefault();
     const { onOpenLink } = this.props;
@@ -344,7 +339,6 @@ class LinkEditor extends React.Component<Props, State> {
                 : dictionary.searchOrPasteLink
           }
           onKeyDown={this.handleKeyDown}
-          // onPaste={this.handlePaste}
           onChange={this.handleChangeToSearch}
           autoFocus={this.href === ""}
         />

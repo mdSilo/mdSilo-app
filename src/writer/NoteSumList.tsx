@@ -59,7 +59,7 @@ export function summaryOf(content: string): string {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     .filter((node: any) => node.type.name === "paragraph")
     .slice(0, 2);
-  return serializer.serialize(value);
+  return serializer.serialize(doc.type.create(null, value));
 }
 
 /** The summary of a note, its content read on use (see Note.parsed). */

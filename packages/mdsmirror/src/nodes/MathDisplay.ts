@@ -1,4 +1,5 @@
 import {
+  blockMathRules,
   makeBlockMathInputRule,
   REGEX_BLOCK_MATH_DOLLARS, // new RegExp("\$\$\s+$", "i");
   insertMathCmd,
@@ -23,13 +24,14 @@ export default class MathDisplay extends Node {
         {
           tag: "math-display",
         },
+        ...blockMathRules,
       ],
       toDOM: () => ["math-display", { class: "math-node" }, 0],
     };
   }
 
   get rulePlugins() {
-    return [mathTexRule(undefined)];
+    return [mathTexRule];
   }
 
   commands({ type }: { type: NodeType }) {

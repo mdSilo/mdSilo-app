@@ -27,12 +27,12 @@ export default function splitHeading(type: NodeType) {
 
     // Find the next visible block after this one. It takes into account nested
     // collapsed headings and reaching the end of the document
-    const allBlocks = findBlockNodes(state.doc);
-    const collapsedBlocks = findCollapsedNodes(state.doc);
-    const visibleBlocks = allBlocks.filter(
-      (a) => !collapsedBlocks.find((b) => b.pos === a.pos)
+    const collapsed = new Set(
+      findCollapsedNodes(state.doc).map((block) => block.pos)
     );
-    const nextVisibleBlock = visibleBlocks.find((a) => a.pos > from);
+    const nextVisibleBlock = findBlockNodes(state.doc).find(
+      (block) => block.pos > from && !collapsed.has(block.pos)
+    );
     const pos = nextVisibleBlock
       ? nextVisibleBlock.pos
       : state.doc.content.size;

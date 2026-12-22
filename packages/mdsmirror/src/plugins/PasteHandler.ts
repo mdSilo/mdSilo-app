@@ -1,10 +1,12 @@
 import { toggleMark } from "prosemirror-commands";
+import { Node, Slice } from "prosemirror-model";
 import { Plugin } from "prosemirror-state";
 import { isInTable } from "prosemirror-tables";
 import Extension from "../core/Extension";
 import isMarkdown from "../core/queries/isMarkdown";
 import isUrl from "../core/queries/isUrl";
 import selectionIsInCode from "../core/queries/isInCode";
+import { hasMath } from "../math/math-from-html";
 import { LANGUAGES } from "./Prism";
 
 function isDropboxPaper(html: string): boolean {
@@ -31,6 +33,34 @@ function normalizePastedMarkdown(text: string): string {
   return text;
 }
 
+/**
+ * What is pasted is open at its ends, to join the text around. Not into math
+ * nor an image, which would leave only the text in it: they are kept whole.
+ */
+export function closeWholeNodes(slice: Slice): Slice {
+  const depth = (
+    open: number,
+    first: Node | null,
+    next: (node: Node) => Node | null
+  ) => {
+    let depth = 0;
+    for (
+      let node = first;
+      node && depth < open && !node.isInline && !node.type.spec.atom;
+      node = next(node)
+    ) {
+      depth++;
+    }
+    return depth;
+  };
+  const { content, openStart, openEnd } = slice;
+  const start = depth(openStart, content.firstChild, (node) => node.firstChild);
+  const end = depth(openEnd, content.lastChild, (node) => node.lastChild);
+  return start === openStart && end === openEnd
+    ? slice
+    : new Slice(content, start, end);
+}
+
 export default class PasteHandler extends Extension {
   get name() {
     return "markdown-paste";
@@ -47,6 +77,7 @@ export default class PasteHandler extends Extension {
             }
             return html;
           },
+          transformPasted: closeWholeNodes,
           handlePaste: (view, event: ClipboardEvent) => {
             if (view.props.editable && !view.props.editable(view.state)) {
               return false;
@@ -144,6 +175,12 @@ export default class PasteHandler extends Extension {
             // compatability is to just use the HTML parser, regardless of
             // whether it "looks" like Markdown, see: outline/outline#2416
             if (html?.includes("data-pm-slice")) {
+              return false;
+            }
+
+            // The text of math shown on a web page is only its symbols, often
+            // one a line, which may look like Markdown: the HTML has it all
+            if (pasteCodeLanguage !== "markdown" && hasMath(html)) {
               return false;
             }
 

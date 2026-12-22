@@ -1,80 +1,46 @@
 /*---------------------------------------------------------
+ *  After the plugin of prosemirror-math
  *  Author: Benjamin R. Bray
  *  License: MIT (see LICENSE in project root for details)
  *--------------------------------------------------------*/
 
-// prosemirror imports
-import {
-  EditorState,
-  Transaction,
-  Selection as ProseSelection,
-  Plugin as ProsePlugin,
-} from "prosemirror-state";
-import { DecorationSet, Decoration } from "prosemirror-view";
-import { Fragment, Node as ProseNode } from "prosemirror-model";
+import { Node } from "prosemirror-model";
+import { NodeSelection, Plugin, Selection } from "prosemirror-state";
+import { Decoration, DecorationSet } from "prosemirror-view";
 
-////////////////////////////////////////////////////////////
-
-/**
- * Uses the selection to determine which math_select decorations
- * should be applied to the given document.
- * @param arg Should be either a Transaction or an EditorState,
- *     although any object with `selection` and `doc` will work.
- */
-const checkSelection = (arg: { selection: ProseSelection; doc: ProseNode }) => {
-  const { from, to } = arg.selection;
-  const content: Fragment = arg.selection.content().content;
-
-  const result: { start: number; end: number }[] = [];
-
-  content.descendants((node: ProseNode, pos: number) => {
-    if (node.type.name === "text") {
-      return false;
-    }
-    if (node.type.name.startsWith("math_")) {
-      result.push({
-        start: Math.max(from + pos - 1, 0),
-        end: from + pos + node.nodeSize - 1,
-      });
-      return false;
-    }
-    return true;
-  });
-
-  return DecorationSet.create(
-    arg.doc,
-    result.map(({ start, end }) =>
-      Decoration.node(start, end, { class: "math-select" })
-    )
-  );
-};
-
-/**
- * Due to the internals of KaTeX, by default, selecting rendered
- * math will put a box around each individual character of a
- * math expression.  This plugin attempts to make math selections
- * slightly prettier by instead setting a background color on the node.
- *
- * (remember to use the included math.css!)
- *
- * @todo (benrbray @ 6/13/20) math selection rectangles are not quite even with text
- */
-export const mathSelectPlugin: ProsePlugin = new ProsePlugin<DecorationSet>({
-  state: {
-    init(config, partialState: EditorState) {
-      return checkSelection(partialState);
-    },
-    apply(tr: Transaction, oldState: DecorationSet) {
-      if (!tr.selection || !tr.selectionSet) {
-        return oldState;
+function selectedMath(doc: Node, selection: Selection): DecorationSet {
+  // a node selected is being edited, if it is math
+  if (selection.empty || selection instanceof NodeSelection) {
+    return DecorationSet.empty;
+  }
+  const decorations: Decoration[] = [];
+  // several ranges: the cells of a table
+  for (const { $from, $to } of selection.ranges) {
+    doc.nodesBetween($from.pos, $to.pos, (node, pos) => {
+      if (!node.type.name.startsWith("math_")) return true;
+      const end = pos + node.nodeSize;
+      if (pos >= $from.pos && end <= $to.pos) {
+        decorations.push(Decoration.node(pos, end, { class: "math-select" }));
       }
-      const sel = checkSelection(tr);
-      return sel;
-    },
+      return false;
+    });
+  }
+  return DecorationSet.create(doc, decorations);
+}
+
+/**
+ * Shows the math in the selection as selected: by itself, KaTeX has a box
+ * around each character instead.
+ */
+export const mathSelectPlugin: Plugin<DecorationSet> = new Plugin({
+  state: {
+    init: () => DecorationSet.empty,
+    apply: (tr, decorations) =>
+      tr.selectionSet || tr.docChanged
+        ? selectedMath(tr.doc, tr.selection)
+        : decorations,
   },
   props: {
-    decorations: (state: EditorState) => {
-      return mathSelectPlugin.getState(state);
-    },
+    decorations: (state) => mathSelectPlugin.getState(state),
   },
 });

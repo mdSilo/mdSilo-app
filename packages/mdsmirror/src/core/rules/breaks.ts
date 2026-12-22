@@ -20,6 +20,10 @@ export default function markdownBreakToParagraphs(md: MarkdownIt) {
         tokens[i - 1]?.type !== "paragraph_open" ||
         tokens[i + 1]?.type !== "paragraph_close"
       ) {
+        // elsewhere, as in a heading over several lines: a line break
+        tokens[i].children?.forEach((child) => {
+          if (child.type === "hardbreak") child.type = "br";
+        });
         continue;
       }
       const tokenChildren = tokens[i].children || [];

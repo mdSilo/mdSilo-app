@@ -1,10 +1,12 @@
 import { DOMParser, Schema } from "prosemirror-model";
-import type { MarkdownParser } from "prosemirror-markdown";
 import type { PluginSimple } from "./types";
 import ExtensionManager from "./core/ExtensionManager";
 import render from "./components/renderToHtml";
 import mathRule from "./core/rules/math";
 import mathTexRule from "./core/rules/math_katex";
+
+export { markCode } from "./lib/codeLanguage";
+export { markMath } from "./math/math-from-html";
 
 // nodes
 import Doc from "./nodes/Doc";
@@ -19,14 +21,14 @@ import HardBreak from "./nodes/HardBreak";
 import Heading from "./nodes/Heading";
 import HorizontalRule from "./nodes/HorizontalRule";
 import ListItem from "./nodes/ListItem";
+import MathInline from "./nodes/Math";
+import MathDisplay from "./nodes/MathDisplay";
 import OrderedList from "./nodes/OrderedList";
 import Paragraph from "./nodes/Paragraph";
 import Table from "./nodes/Table";
 import TableCell from "./nodes/TableCell";
 import TableHeadCell from "./nodes/TableHeadCell";
 import TableRow from "./nodes/TableRow";
-import Math from "./nodes/Math";
-import MathDisplay from "./nodes/MathDisplay";
 
 // marks
 import Bold from "./marks/Bold";
@@ -51,7 +53,7 @@ import Image from "./components/reactnodes/Image";
 import Notice from "./components/reactnodes/Notice";
 import Itemcard from "./components/reactnodes/Itemcard";
 
-const extensions = new ExtensionManager([
+const all = [
   new Doc(),
   new Text(),
   new HardBreak(),
@@ -70,8 +72,6 @@ const extensions = new ExtensionManager([
   new TableCell(),
   new TableHeadCell(),
   new TableRow(),
-  //new Math(),
-  //new MathDisplay(),
   new Bold(),
   new Code(),
   new CommentInline(),
@@ -92,7 +92,8 @@ const extensions = new ExtensionManager([
   new Notice(),
   new Image(),
   new Itemcard(),
-]);
+];
+const extensions = new ExtensionManager(all);
 
 export const schema = new Schema({
   nodes: extensions.nodes,
@@ -106,9 +107,20 @@ export const parser = extensions.parser({
 
 export const serializer = extensions.serializer();
 
+// with math, which the parser above leaves as text
+const pages = new ExtensionManager([
+  ...all,
+  new MathInline(),
+  new MathDisplay(),
+]);
+const pageParser = DOMParser.fromSchema(
+  new Schema({ nodes: pages.nodes, marks: pages.marks })
+);
+const pageSerializer = pages.serializer();
+
 /** Markdown of a DOM node (e.g. a parsed HTML body), as the editor writes it. */
 export function domToMarkdown(node: Node): string {
-  return serializer.serialize(DOMParser.fromSchema(schema).parse(node));
+  return pageSerializer.serialize(pageParser.parse(node));
 }
 
 /** HTML of markdown, as the editor reads it; `plugins` run after its rules. */
@@ -122,4 +134,4 @@ export const renderToHtml = (
  * `\begin{env}`; tokens `math_inline`, `math_display` and `math`, their
  * renderers to set.
  */
-export const mathRules: PluginSimple[] = [mathRule, mathTexRule(undefined)];
+export const mathRules: PluginSimple[] = [mathRule, mathTexRule];

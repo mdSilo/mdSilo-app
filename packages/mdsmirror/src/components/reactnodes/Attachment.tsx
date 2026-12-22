@@ -69,7 +69,7 @@ export default class Attachment extends Node {
     };
   }
 
-  component({ isSelected, theme, node }: ComponentProps) {
+  component({ isSelected, node }: ComponentProps) {
     return (
       <Widget
         icon={<TbPaperclip />}
@@ -77,7 +77,6 @@ export default class Attachment extends Node {
         title={node.attrs.title}
         context={node.attrs.href ? bytesToHumanReadable(node.attrs.size) : null}
         isSelected={isSelected}
-        //theme={theme}
         className="attachment-link"
         onClickAnchor={this.editor.props.onClickAttachment}
       >

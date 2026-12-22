@@ -62,7 +62,7 @@ export default class Heading extends Node {
         );
 
         return [
-          `h${node.attrs.level + (this.options.offset || 0)}`,
+          `h${node.attrs.level}`,
           [
             "span",
             {
@@ -99,7 +99,7 @@ export default class Heading extends Node {
   }
 
   toMarkdown(state: MarkdownSerializerState, node: PmNode) {
-    state.write(state.repeat("#", node.attrs.level) + " ");
+    state.write("#".repeat(node.attrs.level) + " ");
     state.renderInline(node);
     state.closeBlock(node);
   }

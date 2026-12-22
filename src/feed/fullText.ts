@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { markCode } from "mdsmirror";
 import { decodeText } from "@/reader/convert/text";
 import type { ArticleType } from "@/types/model";
 import { isTauri } from "@/workspace/util";
@@ -115,6 +116,8 @@ export async function articleOfPage(
     doc.querySelector("base") ??
     doc.head.appendChild(doc.createElement("base"));
   baseEl.setAttribute("href", base);
+  // Readability removes the classes, which tell it
+  markCode(doc);
   const { Readability } = await import("@mozilla/readability");
   const parsed = new Readability(doc, { charThreshold: 200 }).parse();
   if (!parsed?.content) return undefined;

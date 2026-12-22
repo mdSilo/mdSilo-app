@@ -4,15 +4,14 @@
 /*
 Like markdown-it-simplemath, this is a stripped down, simplified version of:
 https://github.com/runarberg/markdown-it-math
-It differs in that it takes (a subset of) LaTeX as input and relies on KaTeX
-for rendering output.
+It only parses: the editor renders with KaTeX (math/math-nodeview.ts), others
+set the renderers of the tokens.
 */
 
 /*jslint node: true */
 "use strict";
 
-import type { MarkdownIt, StateBlock, StateInline, Token } from "markdown-it";
-import katex, { KatexOptions } from "katex";
+import type { MarkdownIt, StateBlock, StateInline } from "markdown-it";
 
 // Test if potential opening or closing delimieter
 // Assumes that there is a "$" at state.src[pos]
@@ -43,7 +42,7 @@ function isValidDelim(state, pos) {
 }
 
 function math_inline(state: StateInline, silent: boolean) {
-  let match, token, res, pos, esc_count;
+  let match, token, res, pos;
 
   if (state.src[state.pos] !== "$") {
     return false;
@@ -185,49 +184,9 @@ function math_display(
   return true;
 }
 
-export default function math_plugin(options: KatexOptions | undefined) {
-  // Default options
-  options = options || {};
-
-  // set KaTeX as the renderer for markdown-it-simplemath
-  const katexInline = function (latex: string) {
-    if (options) options.displayMode = false;
-    try {
-      return katex.renderToString(latex, options);
-    } catch (error) {
-      if (options?.throwOnError) {
-        console.error(error);
-      }
-      return latex;
-    }
-  };
-
-  const inlineRenderer = function (tokens: Token[], idx: number) {
-    return katexInline(tokens[idx].content);
-  };
-
-  const katexBlock = function (latex: string) {
-    if (options) options.displayMode = true;
-    try {
-      return "<p>" + katex.renderToString(latex, options) + "</p>";
-    } catch (error) {
-      if (options?.throwOnError) {
-        console.error(error);
-      }
-      return latex;
-    }
-  };
-
-  const blockRenderer = function (tokens: Token[], idx: number) {
-    return katexBlock(tokens[idx].content) + "\n";
-  };
-
-  return function (md: MarkdownIt): void {
-    md.inline.ruler.after("escape", "math_inline", math_inline);
-    md.block.ruler.after("blockquote", "math_display", math_display, {
-      alt: ["paragraph", "reference", "blockquote", "list"],
-    });
-    // md.renderer.rules.math_inline = inlineRenderer;
-    // md.renderer.rules.math_display = blockRenderer;
-  };
+export default function mathTexRule(md: MarkdownIt): void {
+  md.inline.ruler.after("escape", "math_inline", math_inline);
+  md.block.ruler.after("blockquote", "math_display", math_display, {
+    alt: ["paragraph", "reference", "blockquote", "list"],
+  });
 }

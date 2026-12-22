@@ -8,10 +8,10 @@ import {
 } from "react-icons/tb";
 import { useStore } from "@/state/store";
 import { getFavicon, fmtDatetime } from "@/lib/helper";
-import { sanitizeHtml } from "@/lib/sanitize";
 import { ArticleType } from "@/types/model";
 import { Tooltip } from "@/ui/ui";
 import { useT } from "@/i18n";
+import { articleHtml } from "./articleHtml";
 import { clipArticle } from "./clip";
 
 type ViewProps = {
@@ -26,8 +26,15 @@ type ViewProps = {
 function selectionHtmlIn(el: HTMLElement | null): string | undefined {
   const sel = window.getSelection();
   if (!el || !sel || sel.isCollapsed || sel.rangeCount === 0) return;
-  const range = sel.getRangeAt(0);
+  const range = sel.getRangeAt(0).cloneRange();
   if (!el.contains(range.commonAncestorContainer)) return;
+  // formulas whole: a part of one is not math
+  const mathAt = (node: Node) =>
+    (node instanceof Element ? node : node.parentElement)?.closest(".katex");
+  const first = mathAt(range.startContainer);
+  const last = mathAt(range.endContainer);
+  if (first) range.setStartBefore(first);
+  if (last) range.setEndAfter(last);
   const div = document.createElement("div");
   div.append(range.cloneContents());
   return div.innerHTML;
@@ -53,7 +60,7 @@ export function ArticleView(props: ViewProps) {
     if (article) {
       // from the feed: sanitize, links open outside the app
       setPageContent(
-        sanitizeHtml(article.content || article.description || ""),
+        articleHtml(article.content || article.description || ""),
       );
       setIsStar(article.star_status === 1);
     }

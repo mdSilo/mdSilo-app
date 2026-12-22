@@ -280,6 +280,7 @@ export default class Image extends Node {
             const files = getDataTransferFiles(event);
             insertFiles(view, event, state.selection.from, files, {
               uploadFile,
+              handleSrc: this.editor.handleSrc,
               onFileUploadStart,
               onFileUploadStop,
               onShowToast,
@@ -387,7 +388,21 @@ export default class Image extends Node {
   }
 
   get plugins() {
-    return [uploadPlaceholderPlugin, uploadPlugin(this.options)];
+    return [
+      uploadPlaceholderPlugin,
+      uploadPlugin(() => {
+        const { uploadFile, onFileUploadStart, onFileUploadStop, onShowToast } =
+          this.editor.props;
+        return {
+          uploadFile,
+          onFileUploadStart,
+          onFileUploadStop,
+          onShowToast,
+          handleSrc: this.editor.handleSrc,
+          dictionary: this.options.dictionary,
+        };
+      }),
+    ];
   }
 }
 
@@ -400,11 +415,10 @@ const ImageComponent = (
     children: React.ReactNode;
   }
 ) => {
-  const { theme, isSelected, node, onSrc } = props;
+  const { isSelected, node, onSrc } = props;
   const { alt, src, layoutClass } = node.attrs;
   const newSrc = onSrc(src);
   const className = layoutClass ? `image image-${layoutClass}` : "image";
-  //const [width, setWidth] = React.useState(0);
 
   return (
     <div contentEditable={false} className={className}>

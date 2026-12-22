@@ -56,7 +56,8 @@ export default class ComponentView {
     this.dom.classList.add(`component-${node.type.name}`);
 
     this.renderElement();
-    window.addEventListener("theme-changed", this.renderElement);
+    // drawn again by the editor when what it is drawn with changes
+    editor.componentViews.add(this);
   }
 
   renderElement = () => {
@@ -116,7 +117,7 @@ export default class ComponentView {
     if (root) {
       setTimeout(() => root.unmount(), 0);
     }
-    window.removeEventListener("theme-changed", this.renderElement);
+    this.editor.componentViews.delete(this);
     this.dom = null;
   }
 
