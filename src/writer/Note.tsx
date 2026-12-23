@@ -611,6 +611,14 @@ function Note(props: Props) {
                 id={noteContentId(beside)}
                 ref={contentRef}
                 spellCheck={isCheckSpellOn}
+                // the empty space below the text; not the end of a selection
+                // made by the mouse, nor a menu of the editor
+                onClick={(e) => {
+                  if (rawMode !== "wysiwyg" || pluginMode) return;
+                  if (!e.currentTarget.contains(e.target as Node)) return;
+                  if (window.getSelection()?.isCollapsed === false) return;
+                  editorInstance.current?.focusFromBelow(e.clientY);
+                }}
                 // a quote dragged from a book: put where dropped
                 onDragOverCapture={(e) => {
                   if (!e.dataTransfer.types.includes(QUOTE_MIME)) return;

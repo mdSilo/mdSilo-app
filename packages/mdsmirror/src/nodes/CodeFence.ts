@@ -42,7 +42,7 @@ import Diagram from "../plugins/Diagram";
 import Prism, { LANGUAGES } from "../plugins/Prism";
 import isInCode from "../core/queries/isInCode";
 import { Dispatch } from "../types";
-import { languageOf } from "../lib/codeLanguage";
+import { languageName, languageOf } from "../lib/codeLanguage";
 import Node from "./Node";
 
 const DEFAULT_LANGUAGE = "javascript";
@@ -146,13 +146,22 @@ export default class CodeFence extends Node {
           copy.addEventListener("click", this.handleCopyToClipboard);
 
           const select = document.createElement("select");
-          this.languageOptions.forEach(([key, label]) => {
+          const options = this.languageOptions.map(([key, label]) => [
+            key === "none" ? "" : key,
+            label,
+          ]);
+          // as written, or by its other name: `js`; one not in the list too
+          const written: string = node.attrs.language ?? "";
+          const names = [written, languageName(written)];
+          const shown = names.find((name) =>
+            options.some(([value]) => value === name)
+          );
+          if (shown === undefined) options.push([written, written]);
+          options.forEach(([value, label]) => {
             const option = document.createElement("option");
-            const value = key === "none" ? "" : key;
             option.value = value;
             option.innerText = label;
-            const selected = node.attrs.language === value;
-            option.selected = selected;
+            option.selected = value === (shown ?? written);
             select.appendChild(option);
           });
           select.addEventListener("change", this.handleLanguageChange);

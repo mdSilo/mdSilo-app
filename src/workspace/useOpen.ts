@@ -13,6 +13,7 @@ import {
 import {
   normalizeSlash,
   getDirPath,
+  getParentDir,
   getBaseName,
   joinPaths,
   isWeb,
@@ -36,6 +37,11 @@ const openFiles = async (multi = true) => {
     cleanStore();
     store.getState().setCurrentDir(parentDir);
     store.getState().upsertRecentDir(parentDir);
+    // these files alone are shown: their dirs are not listed, and files are
+    // only added to a listed one (addToListedDir)
+    for (const path of openPaths) {
+      store.getState().upsertTree(await getParentDir(path), []);
+    }
     await openFilePaths(openPaths);
   }
 };

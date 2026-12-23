@@ -80,6 +80,11 @@ describe("useOpen (tauri)", () => {
     expect(s.notes.keys().sort()).toEqual(["/picked/a.md", "/picked/b.md"]);
     expect(s.currentDir).toBe("/picked");
     expect(s.recentDir).toEqual(["/picked"]);
+    // shown in the sidebar
+    expect(s.noteTree["/picked"].map((item) => item.id)).toEqual([
+      "/picked/a.md",
+      "/picked/b.md",
+    ]);
     expect(s.currentNoteId).toBe("");
     expect(s.isLoaded).toBe(false);
   });

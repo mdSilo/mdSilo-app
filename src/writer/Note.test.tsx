@@ -35,6 +35,7 @@ type EditorProps = Record<string, (...args: never[]) => unknown> & {
 };
 const editor = vi.hoisted(() => ({
   props: undefined as unknown as EditorProps,
+  focusFromBelow: vi.fn(),
 }));
 
 vi.mock("mdsmirror", async (importOriginal) => {
@@ -46,6 +47,7 @@ vi.mock("mdsmirror", async (importOriginal) => {
     editor.props = props as EditorProps;
     useImperativeHandle(ref, () => ({
       getHeadings: () => [{ title: "Heading", level: 1, id: "heading" }],
+      focusFromBelow: editor.focusFromBelow,
     }));
     return <div data-testid="ms-editor">{props.value as string}</div>;
   });
@@ -164,6 +166,19 @@ describe("Note", () => {
       "href",
       "#heading",
     );
+  });
+
+  test("a click below the text goes to the editor, not the end of a selection", () => {
+    setup();
+    const content = screen.getByTestId("ms-editor").parentElement as Element;
+    const selection = vi.spyOn(window, "getSelection");
+    selection.mockReturnValue({ isCollapsed: false } as Selection);
+    fireEvent.click(content, { clientY: 300 });
+    expect(editor.focusFromBelow).not.toHaveBeenCalled();
+    selection.mockReturnValue({ isCollapsed: true } as Selection);
+    fireEvent.click(content, { clientY: 300 });
+    expect(editor.focusFromBelow).toHaveBeenCalledExactlyOnceWith(300);
+    selection.mockRestore();
   });
 
   test("emits PageLoaded for the note", () => {

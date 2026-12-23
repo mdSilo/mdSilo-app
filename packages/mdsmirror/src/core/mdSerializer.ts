@@ -381,6 +381,20 @@ export class MarkdownSerializerState {
   renderInline(parent: Node) {
     const active: Mark[] = [];
     let trailing = "";
+    const closeTo = (keep: number, index: number) => {
+      while (keep < active.length) {
+        const close = this.markString(
+          active.pop() as Mark,
+          false,
+          parent,
+          index
+        );
+        // nothing to write: keep the state, e.g. at the start of a line
+        if (close) {
+          this.text(close, false);
+        }
+      }
+    };
     const progress = (node: Node | null, _: unknown, index: number) => {
       let marks: readonly Mark[] = node ? node.marks : [];
 
@@ -420,10 +434,16 @@ export class MarkdownSerializerState {
         leading += lead;
         trailing = trail;
         if (lead || trail) {
-          node = inner ? node.type.schema.text(inner, node.marks) : null;
-          if (!node) {
-            marks = active;
+          if (!inner) {
+            // only whitespace: written before what follows, once the marks
+            // which end at it are closed: `**a *b* ==c==**`, a `*b *` is not
+            // read as emphasis
+            const ended = active.findIndex((m) => !m.isInSet(marks));
+            if (ended > -1) closeTo(ended, index);
+            trailing = leading;
+            return;
           }
+          node = node.type.schema.text(inner, node.marks);
         }
       }
 
@@ -486,18 +506,7 @@ export class MarkdownSerializerState {
       }
 
       // Close the marks that need to be closed
-      while (keep < active.length) {
-        const close = this.markString(
-          active.pop() as Mark,
-          false,
-          parent,
-          index
-        );
-        // nothing to write: keep the state, e.g. at the start of a line
-        if (close) {
-          this.text(close, false);
-        }
-      }
+      closeTo(keep, index);
 
       // Output any previously expelled trailing whitespace outside the marks
       if (leading) {

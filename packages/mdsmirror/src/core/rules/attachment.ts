@@ -27,10 +27,11 @@ export default soleLinksRule(
 
     // `title size`
     const parts = content.split(" ");
-    const size = parts.length > 1 ? parts.pop() : "0";
+    const size = parts.length > 1 ? parts.pop() : undefined;
     const token = new state.Token("attachment", "a", 0);
     token.attrSet("href", href);
-    token.attrSet("size", isNumeric(size) ? size : "0");
+    // not told: none, it would be written in the text of the link
+    if (isNumeric(size)) token.attrSet("size", size);
     token.attrSet("title", isNumeric(size) ? parts.join(" ") : content);
     return token;
   }

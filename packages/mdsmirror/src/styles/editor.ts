@@ -1033,9 +1033,10 @@ export const StyledEditor = styled("div")<{
       }
     }
 
+    /* the handles: by the start and end of the line, so also right to left */
     .table-add-row {
       bottom: -1px;
-      left: -16px;
+      inset-inline-start: -16px;
       width: 0;
       height: 2px;
 
@@ -1043,7 +1044,7 @@ export const StyledEditor = styled("div")<{
         content: "";
         position: absolute;
         bottom: -1px;
-        left: -10px;
+        inset-inline-start: -10px;
         width: 4px;
         height: 4px;
         display: ${(props) => (props.$readOnly ? "none" : "block")};
@@ -1057,13 +1058,13 @@ export const StyledEditor = styled("div")<{
 
       &:hover::after {
         bottom: -7.5px;
-        left: -16px;
+        inset-inline-start: -16px;
       }
 
       // extra clickable area
       &::before {
         bottom: -12px;
-        left: -18px;
+        inset-inline-start: -18px;
       }
 
       &.first {
@@ -1079,7 +1080,7 @@ export const StyledEditor = styled("div")<{
 
     .table-add-column {
       top: -16px;
-      right: -1px;
+      inset-inline-end: -1px;
       width: 2px;
       height: 0;
 
@@ -1087,7 +1088,7 @@ export const StyledEditor = styled("div")<{
         content: "";
         position: absolute;
         top: -10px;
-        right: -1px;
+        inset-inline-end: -1px;
         width: 4px;
         height: 4px;
         display: ${(props) => (props.$readOnly ? "none" : "block")};
@@ -1101,22 +1102,22 @@ export const StyledEditor = styled("div")<{
 
       &:hover::after {
         top: -16px;
-        right: -7px;
+        inset-inline-end: -7px;
       }
 
       // extra clickable area
       &::before {
         top: -16px;
-        right: -12px;
+        inset-inline-end: -12px;
       }
 
       &.first {
-        right: auto;
-        left: -1px;
+        inset-inline-end: auto;
+        inset-inline-start: -1px;
 
         &::before {
-          right: auto;
-          left: -12px;
+          inset-inline-end: auto;
+          inset-inline-start: -12px;
         }
       }
     }
@@ -1131,7 +1132,7 @@ export const StyledEditor = styled("div")<{
         cursor: var(--pointer);
         position: absolute;
         top: -16px;
-        left: 0;
+        inset-inline-start: 0;
         width: 100%;
         height: 12px;
         background: ${(props) => props.theme.divider};
@@ -1142,12 +1143,12 @@ export const StyledEditor = styled("div")<{
         background: ${(props) => props.theme.text};
       }
       &.first::after {
-        border-top-left-radius: 3px;
-        border-bottom-left-radius: 3px;
+        border-start-start-radius: 3px;
+        border-end-start-radius: 3px;
       }
       &.last::after {
-        border-top-right-radius: 3px;
-        border-bottom-right-radius: 3px;
+        border-start-end-radius: 3px;
+        border-end-end-radius: 3px;
       }
       &.selected::after {
         background: ${(props) => props.theme.tableSelected};
@@ -1159,7 +1160,7 @@ export const StyledEditor = styled("div")<{
         content: "";
         cursor: var(--pointer);
         position: absolute;
-        left: -16px;
+        inset-inline-start: -16px;
         top: 0;
         height: 100%;
         width: 12px;
@@ -1172,12 +1173,12 @@ export const StyledEditor = styled("div")<{
         background: ${(props) => props.theme.text};
       }
       &.first::after {
-        border-top-left-radius: 3px;
-        border-top-right-radius: 3px;
+        border-start-start-radius: 3px;
+        border-start-end-radius: 3px;
       }
       &.last::after {
-        border-bottom-left-radius: 3px;
-        border-bottom-right-radius: 3px;
+        border-end-start-radius: 3px;
+        border-end-end-radius: 3px;
       }
       &.selected::after {
         background: ${(props) => props.theme.tableSelected};
@@ -1195,7 +1196,7 @@ export const StyledEditor = styled("div")<{
         border: 2px solid ${(props) => props.theme.background};
         position: absolute;
         top: -18px;
-        left: -18px;
+        inset-inline-start: -18px;
         display: ${(props) => (props.$readOnly ? "none" : "block")};
         z-index: 10;
       }

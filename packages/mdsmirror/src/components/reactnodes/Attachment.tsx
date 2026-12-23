@@ -29,7 +29,10 @@ export default class Attachment extends Node {
           default: null,
         },
         title: {},
-        size: {},
+        // in bytes, null if not known
+        size: {
+          default: null,
+        },
       },
       group: "block",
       defining: true,
@@ -43,7 +46,7 @@ export default class Attachment extends Node {
               id: dom.id,
               title: dom.innerText,
               href: dom.getAttribute("href"),
-              size: parseInt(dom.dataset.size || "0", 10),
+              size: dom.dataset.size ? parseInt(dom.dataset.size, 10) : null,
             };
           },
         },
@@ -89,12 +92,10 @@ export default class Attachment extends Node {
   }
 
   toMarkdown(state: MarkdownSerializerState, node: ProsemirrorNode) {
+    const { title, size, href } = node.attrs;
+    const text = size === null ? title : `${title} ${size}`;
     state.ensureNewLine();
-    state.write(
-      `[${node.attrs.title} ${node.attrs.size}](${escapeHref(
-        node.attrs.href ?? ""
-      )})\n\n`
-    );
+    state.write(`[${text}](${escapeHref(href ?? "")})\n\n`);
     state.ensureNewLine();
   }
 

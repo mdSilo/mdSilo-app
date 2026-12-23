@@ -932,6 +932,22 @@ class MsEditor extends React.PureComponent<Props, State> {
     this.view.focus();
   };
 
+  /**
+   * A click in the empty space below the text: the cursor goes to its end.
+   * Not if it ends in a folded part, where the cursor would not be seen.
+   */
+  focusFromBelow = (clientY: number): boolean => {
+    const { view } = this;
+    if (!view.editable || clientY <= view.dom.getBoundingClientRect().bottom) {
+      return false;
+    }
+    if (view.dom.lastElementChild?.classList.contains("folded-content")) {
+      return false;
+    }
+    this.focusAtEnd();
+    return true;
+  };
+
   /** The blocks of text (paragraphs, headings, items...): their text */
   textBlocks = () =>
     textBlocksOf(this.view.state.doc).map(({ index, node }) => ({

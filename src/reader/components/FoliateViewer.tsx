@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
+import { ignoreStrayDrops } from "@/lib/strayDrops";
 import { openUrl } from "@/workspace/open";
 import { allFonts, useFonts, useFontsVersion } from "@/custom/fonts";
 import { trustedReaderCss, useTrustedVersion } from "@/plugins/trusted";
@@ -780,6 +781,7 @@ function FoliateViewer({ book, initialCfi, pane = "main" }: Props) {
         }, 0);
       };
       doc.addEventListener("pointerup", reportSelection);
+      ignoreStrayDrops(doc);
       // the text selected dragged to a note: a quote with a link back to it
       doc.addEventListener("dragstart", (ev) => {
         const sel = doc.getSelection();

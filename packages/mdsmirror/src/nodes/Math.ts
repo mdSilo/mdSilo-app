@@ -46,10 +46,8 @@ export default class Math extends Node {
   }
 
   commands({ type }: { type: NodeType }) {
-    return (): Command => (state, dispatch) => {
-      dispatch?.(state.tr.replaceSelectionWith(type.create()).scrollIntoView());
-      return true;
-    };
+    // selected, so open: what is typed next goes in it
+    return (): Command => insertMathCmd(type);
   }
 
   inputRules({ schema }: { schema: Schema }) {

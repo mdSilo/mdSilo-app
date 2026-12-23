@@ -2,6 +2,7 @@ import { wrappingInputRule } from "prosemirror-inputrules";
 import { NodeSpec, NodeType, Node as ProsemirrorNode } from "prosemirror-model";
 import toggleList from "../core/commands/toggleList";
 import { MarkdownSerializerState } from "../core/mdSerializer";
+import { boxOfItem } from "../lib/taskItem";
 import Node from "./Node";
 
 export default class CheckboxList extends Node {
@@ -16,6 +17,18 @@ export default class CheckboxList extends Node {
       parseDOM: [
         {
           tag: `[class="${this.name}"]`,
+          priority: 60,
+        },
+        {
+          // of a web page: all its items are tasks
+          tag: "ul",
+          priority: 55,
+          getAttrs: (dom: HTMLElement) => {
+            const items = Array.from(dom.children).filter(
+              (el) => el.tagName === "LI"
+            );
+            return items.length > 0 && items.every(boxOfItem) ? null : false;
+          },
         },
       ],
       toDOM: () => ["ul", { class: this.name }, 0],

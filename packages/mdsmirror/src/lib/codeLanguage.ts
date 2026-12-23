@@ -27,6 +27,12 @@ const NAMES = new Map(
   })
 );
 
+/** The name the editor has for a language, e.g. `javascript` for `js` */
+export const languageName = (name: string): string => {
+  const lower = name.toLowerCase();
+  return NAMES.get(lower) ?? lower;
+};
+
 // `language-js`, `lang-js`; of MDN `brush: js`; of GitHub
 // `highlight-source-js`, `highlight-text-html-basic`
 const IN_CLASS =
@@ -39,8 +45,7 @@ function languageIn(el: Element): string | undefined {
     IN_CLASS.exec(el.getAttribute("class") ?? "")?.[1];
   // it is written in the line of the fence
   if (!name || !/^[\w+#.-]+$/.test(name)) return undefined;
-  const lower = name.toLowerCase();
-  return NAMES.get(lower) ?? lower;
+  return languageName(name);
 }
 
 /**

@@ -5,6 +5,7 @@ import "./styles/index.css";
 import ErrorBoundary from "@/ui/ErrorBoundary";
 import { bookWindowParams, drawingWindowParams } from "@/state/windowKind";
 import { initI18n } from "@/i18n";
+import { ignoreStrayDrops } from "@/lib/strayDrops";
 
 const App = lazy(() => import("@/App"));
 // a window of one book, see shell/windows
@@ -33,6 +34,8 @@ const render = (root: HTMLElement) =>
       </ErrorBoundary>
     </React.StrictMode>,
   );
+
+ignoreStrayDrops(window);
 
 if (root) {
   void initI18n().finally(() => render(root));

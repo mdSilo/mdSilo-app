@@ -13,6 +13,15 @@ Unreleased
 - Editor: A line break outside of a table is saved as `<br>`, it was shown as `\n` when the note was opened again. Those saved before still show as `\n`, replace them by hand
 - Editor: Fewer backslashes: `-5`, `#tag` or `:smile:` at the start of a line is saved as typed, so an old note may change a little when saved
 - Editor: Paste an image, or drop image files into a note: saved in `assets/`
+- Fix: Open File showed an empty sidebar, without the files opened
+- Fix: Files dropped where they can't be used are no longer opened by the browser in a new tab (web version)
+- Editor: A click in the empty space below the text puts the cursor at its end
+- Fix: Marks were lost on saving when two marked words with a space between them are in another mark, as `**a *b* ==c==**`
+- Fix: What is typed after inserting a formula by `/` goes into the formula
+- Fix: No ` 0` added to the text of a link to a file on its own line
+- Fix: The handles of the rows of a table are at its side in right-to-left notes
+- Fix: Tasks pasted from web pages, as GitHub, keep their boxes
+- Fix: The language of a code block written by its short name, as `js`, is shown, not "None"
 - Fix: A list of both plain items and tasks was not shown, and lost on saving; so were tasks in a numbered list
 - Fix: Enter after a done task makes a new task not done
 - Fix: The type of a callout, `> [!note]`, is no longer saved as `> \[!note\]`

@@ -6,6 +6,7 @@ import { MarkdownSerializerState } from "../core/mdSerializer";
 import splitItem from "../core/commands/splitItem";
 import itemTypes from "../core/queries/itemTypes";
 import checkboxRule from "../core/rules/checkboxes";
+import { boxOfItem } from "../lib/taskItem";
 import Node from "./Node";
 
 export default class CheckboxItem extends Node {
@@ -26,9 +27,19 @@ export default class CheckboxItem extends Node {
       parseDOM: [
         {
           tag: `li[data-type="${this.name}"]`,
+          priority: 60,
           getAttrs: (dom: HTMLLIElement) => ({
             checked: dom.className.includes("checked"),
           }),
+        },
+        {
+          // of a web page, e.g. GitHub
+          tag: "li",
+          priority: 55,
+          getAttrs: (dom: HTMLLIElement) => {
+            const box = boxOfItem(dom);
+            return box ? { checked: box.checked } : false;
+          },
         },
       ],
       toDOM: (node) => {
