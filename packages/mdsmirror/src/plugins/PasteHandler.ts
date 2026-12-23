@@ -15,10 +15,9 @@ function isDropboxPaper(html: string): boolean {
   return html?.includes("usually-unique-id");
 }
 
-// a fenced block of code, or a block of math, with its fences; to the end if it
-// is not closed
+// a fenced block of code, to the end if it is not closed, or a block of math
 const VERBATIM =
-  /^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*(?:(`{3,}|~{3,})[^\n`]*|(\$\$)[ \t]*)$(?:[^]*?\n[ \t>]*\1\2[ \t]*$|[^]*)/gm;
+  /^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*(?:(`{3,}|~{3,})[^\n`]*$(?:[^]*?\n[ \t>]*\1[ \t]*$|[^]*)|\$\$[ \t]*$[^]*?\$\$[ \t]*$)/gm;
 
 /**
  * Add support for additional syntax that users paste even though it isn't

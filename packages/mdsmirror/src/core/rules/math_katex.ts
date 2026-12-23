@@ -15,10 +15,9 @@ import type { MarkdownIt, StateBlock, StateInline } from "markdown-it";
 
 // Test if potential opening or closing delimieter
 // Assumes that there is a "$" at state.src[pos]
-function isValidDelim(state, pos) {
-  const max = state.posMax;
-  const prevChar = pos > 0 ? state.src.charCodeAt(pos - 1) : -1;
-  const nextChar = pos + 1 <= max ? state.src.charCodeAt(pos + 1) : -1;
+function isValidDelim(src: string, pos: number) {
+  const prevChar = pos > 0 ? src.charCodeAt(pos - 1) : -1;
+  const nextChar = pos + 1 < src.length ? src.charCodeAt(pos + 1) : -1;
   let can_open = true,
     can_close = true;
 
@@ -41,44 +40,37 @@ function isValidDelim(state, pos) {
   };
 }
 
+/**
+ * Where the formula opened by the `$` at `pos` is closed; -1 if it is none, the
+ * next char if it is empty.
+ */
+export function inlineMathEnd(src: string, pos: number): number {
+  if (!isValidDelim(src, pos).can_open) return -1;
+  let end = pos;
+  while ((end = src.indexOf("$", end + 1)) !== -1) {
+    // Found potential $, look for escapes: it is one if they are even
+    let first = end;
+    while (src[first - 1] === "\\") {
+      first -= 1;
+    }
+    if ((end - first) % 2 === 0) {
+      return end === pos + 1 || isValidDelim(src, end).can_close ? end : -1;
+    }
+  }
+  return -1;
+}
+
 function math_inline(state: StateInline, silent: boolean) {
-  let match, token, res, pos;
+  let token;
 
   if (state.src[state.pos] !== "$") {
     return false;
   }
 
-  res = isValidDelim(state, state.pos);
-  if (!res.can_open) {
-    if (!silent) {
-      state.pending += "$";
-    }
-    state.pos += 1;
-    return true;
-  }
-
-  // First check for and bypass all properly escaped delimieters
-  // This loop will assume that the first leading backtick can not
-  // be the first character in state.src, which is known since
-  // we have found an opening delimieter already.
   const start = state.pos + 1;
-  match = start;
-  while ((match = state.src.indexOf("$", match)) !== -1) {
-    // Found potential $, look for escapes, pos will point to
-    // first non escape when complete
-    pos = match - 1;
-    while (state.src[pos] === "\\") {
-      pos -= 1;
-    }
+  const match = inlineMathEnd(state.src, state.pos);
 
-    // Even number of escapes, potential closing delimiter found
-    if ((match - pos) % 2 === 1) {
-      break;
-    }
-    match += 1;
-  }
-
-  // No closing delimter found.  Consume $ and continue.
+  // No valid closing delimiter found.  Consume $ and continue.
   if (match === -1) {
     if (!silent) {
       state.pending += "$";
@@ -88,21 +80,11 @@ function math_inline(state: StateInline, silent: boolean) {
   }
 
   // Check if we have empty content, ie: $$.  Do not parse.
-  if (match - start === 0) {
+  if (match === start) {
     if (!silent) {
       state.pending += "$$";
     }
     state.pos = start + 1;
-    return true;
-  }
-
-  // Check for valid closing delimiter
-  res = isValidDelim(state, match);
-  if (!res.can_close) {
-    if (!silent) {
-      state.pending += "$";
-    }
-    state.pos = start;
     return true;
   }
 
@@ -115,6 +97,13 @@ function math_inline(state: StateInline, silent: boolean) {
   state.pos = match + 1;
   return true;
 }
+
+// from which line on, to which one, no `$$` closes a block: known once one is
+// left open, not to look for it again for each `$$` after it
+const unclosed = new WeakMap<
+  StateBlock,
+  { start: number; end: number; indent: number }
+>();
 
 function math_display(
   state: StateBlock,
@@ -140,13 +129,21 @@ function math_display(
   pos += 2;
   firstLine = state.src.slice(pos, max);
 
-  if (silent) {
-    return true;
-  }
   if (firstLine.trim().slice(-2) === "$$") {
     // Single line expression
     firstLine = firstLine.trim().slice(0, -2);
     found = true;
+  }
+
+  const known = unclosed.get(state);
+  if (
+    !found &&
+    known &&
+    known.start <= start &&
+    known.end === end &&
+    known.indent === state.blkIndent
+  ) {
+    return false;
   }
 
   for (next = start; !found;) {
@@ -169,6 +166,18 @@ function math_display(
       lastLine = state.src.slice(pos, lastPos);
       found = true;
     }
+  }
+
+  // Not closed: a text, or all that follows would be taken as math
+  if (!found) {
+    if (next >= end) {
+      unclosed.set(state, { start, end, indent: state.blkIndent });
+    }
+    return false;
+  }
+
+  if (silent) {
+    return true;
   }
 
   state.line = next + 1;

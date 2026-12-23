@@ -30,7 +30,11 @@ export default class Text extends Node {
     state.text(
       node.text || "",
       isUrl ? false : undefined,
-      textAround(parent, index)
+      textAround(parent, index),
+      // the whitespace at its ends may be moved out of its marks
+      parent && index !== undefined
+        ? parent.child(index).text?.indexOf(node.text ?? "")
+        : 0
     );
   }
 }

@@ -2,8 +2,14 @@
 // https://github.com/markdown-it/markdown-it-mark/blob/master/index.js
 
 import type { MarkdownIt, StateInline } from "markdown-it";
+import { tightDelim } from "./tight";
 
-export default function (options: { delim: string; mark: string }) {
+export default function (options: {
+  delim: string;
+  mark: string;
+  /** no whitespace in it, unless escaped */
+  tight?: boolean;
+}) {
   const delimCharCode = options.delim.charCodeAt(0);
   const delimLen = options.delim.length;
 
@@ -27,6 +33,10 @@ export default function (options: { delim: string; mark: string }) {
         return false;
       }
 
+      const can = options.tight
+        ? tightDelim(state.src, start, state.posMax)
+        : { open: true, close: true };
+
       const token = state.push("text", "", 0);
       token.content = options.delim;
 
@@ -36,8 +46,8 @@ export default function (options: { delim: string; mark: string }) {
         jump: 0,
         token: state.tokens.length - 1,
         end: -1,
-        open: scanned.can_open,
-        close: scanned.can_close,
+        open: scanned.can_open && can.open,
+        close: scanned.can_close && can.close,
       });
 
       state.pos += scanned.length;
@@ -137,6 +147,27 @@ export default function (options: { delim: string; mark: string }) {
       }
 
       return false;
+    });
+
+    if (!options.tight) return;
+    // the escaped spaces are spaces
+    md.core.ruler.after("inline", `${options.mark}_space`, (state) => {
+      for (const { children } of state.tokens) {
+        let depth = 0;
+        for (const token of children ?? []) {
+          if (token.type === `${options.mark}_open`) depth++;
+          else if (token.type === `${options.mark}_close`) depth--;
+          else if (
+            depth > 0 &&
+            token.type === "text_special" &&
+            token.content === "\\" &&
+            token.markup === "\\"
+          ) {
+            // the space is in the token after it
+            token.content = "";
+          }
+        }
+      }
     });
   };
 }

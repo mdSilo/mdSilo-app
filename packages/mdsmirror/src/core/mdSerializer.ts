@@ -1,4 +1,5 @@
 import { Mark, Node, NodeType } from "prosemirror-model";
+import { isTight, pairedChars } from "./pairing";
 
 // https://raw.githubusercontent.com/ProseMirror/prosemirror-markdown/master/src/to_markdown.js
 // forked for table support
@@ -163,15 +164,29 @@ function footnoteBrackets(str: string, startOfLine: boolean): Set<number> {
 }
 
 /** Whether inline content is right before or after a text. */
-export type Around = { before?: boolean; after?: boolean };
+export type Around = {
+  before?: boolean;
+  after?: boolean;
+  /** the positions of what would be read as markup, see `pairedChars` */
+  paired?: ReadonlySet<number>;
+  /** no whitespace is allowed unless escaped, in `~a\ b~` */
+  tight?: boolean;
+};
 
 /** Whether the inline siblings of `parent.child(index)` may touch its text. */
 export function textAround(
-  parent: { childCount: number } | undefined,
+  parent: Node | undefined,
   index: number | undefined
 ): Around {
   if (!parent || index === undefined) return {};
-  return { before: index > 0, after: index < parent.childCount - 1 };
+  const tight = parent.child(index).marks.some(isTight);
+  return {
+    // a `~` in a subscript may pair with the ones of it
+    before: index > 0 || tight,
+    after: index < parent.childCount - 1 || tight,
+    paired: pairedChars(parent, index),
+    tight,
+  };
 }
 
 /**
@@ -186,12 +201,12 @@ function tildeMayPair(str: string, i: number, around: Around): boolean {
       if (around.before) return true;
       break;
     }
-    if (/\s/.test(str[j])) break;
+    if (/\s/.test(str[j]) && str[j - 1] !== "\\") break;
     if (str[j] === "~") return true;
   }
   for (let j = i + 1; ; j++) {
     if (j >= str.length) return !!around.after;
-    if (/\s/.test(str[j])) return false;
+    if (/\s/.test(str[j]) && str[j - 1] !== "\\") return false;
     if (str[j] === "~") return true;
   }
 }
@@ -304,26 +319,38 @@ export class MarkdownSerializerState {
   // Add the given text to the document. When escape is not `false`,
   // it will be escaped.
   // `around` tells whether inline content is next to the text, see `esc`.
-  text(text: string, escape?: boolean, around: Around = {}) {
-    const lines = text.split("\n");
+  // `offset` is where it starts in the text that `around` is of.
+  text(text: string, escape?: boolean, around: Around = {}, offset = 0) {
+    const { paired, tight } = around;
+    // of the same length: the positions of `paired` are kept
+    const lines = (tight ? text.replace(/\n/g, " ") : text).split("\n");
+    let start = offset;
     for (let i = 0; i < lines.length; i++) {
       const startOfLine = this.atLineStart();
       this.write();
       const lineAround = {
         before: i === 0 && around.before,
         after: i === lines.length - 1 && around.after,
+        paired,
+        tight,
       };
       let line = lines[i];
       if (escape !== false) {
         if (startOfLine && i === 0) {
-          // indented so far, the block would be read as code
-          line = line.replace(/^(?: {4}| {0,3}\t)[ \t]*/, "");
+          // not read, and indented so far, the block would be read as code
+          line = line.replace(/^[ \t]+/, "");
         }
-        line = this.esc(line, startOfLine, lineAround);
+        line = this.esc(
+          line,
+          startOfLine,
+          lineAround,
+          start + lines[i].length - line.length
+        );
         // under a line of text, it would make a heading of it
         if (i > 0 && /^=+\s*$/.test(line)) line = "\\" + line;
       }
       this.append(line);
+      start += lines[i].length + 1;
       if (i !== lines.length - 1) {
         this.append("\n");
       }
@@ -377,7 +404,7 @@ export class MarkdownSerializerState {
           return info && info.expelEnclosingWhitespace;
         })
       ) {
-        const [, lead, inner, trail] = /^(\s*)(.*?)(\s*)$/m.exec(
+        const [, lead, inner, trail] = /^(\s*)([^]*?)(\s*)$/.exec(
           node.text ?? ""
         ) as RegExpExecArray;
         leading += lead;
@@ -464,7 +491,8 @@ export class MarkdownSerializerState {
 
       // Output any previously expelled trailing whitespace outside the marks
       if (leading) {
-        this.text(leading);
+        const tight = active.some(isTight);
+        this.text(leading, undefined, { tight });
       }
 
       // Open the marks that need to be opened
@@ -606,15 +634,19 @@ export class MarkdownSerializerState {
   // has special meaning only at the start of the line.
   // `around` tells whether other inline content (a link, bold text...) is
   // right before or after the string, so a `~` there may pair with one in it.
-  esc(str = "", startOfLine = false, around: Around = {}) {
+  // `offset` is where `str` starts in the text that `around` is of.
+  esc(str = "", startOfLine = false, around: Around = {}, offset = 0) {
     const keep = footnoteBrackets(str, startOfLine);
     str = str.replace(
       // `\` escapes only an ASCII punctuation, e.g. `\eqref` is as is;
       // escape it at the end too, as what follows is unknown here
       // `&amp;` as text is not an entity, `<br>`, `<!--` or `<a:b>` not a tag,
       // a comment or a link
-      /\\(?=[!-/:-@[-`{-~]|$)|[`*~[\]_]|&(?=#?\w+;)|<(?=!--.*-->|br\s*\/?>|[a-z][\w.+-]*[:@])/gi,
+      /\\(?=[!-/:-@[-`{-~]|\s|$)|[`*~[\]_=!#^{$]|&(?=#?\w+;)|<(?=!--.*-->|br\s*\/?>|[a-z][\w.+-]*[:@])/gi,
       (m, i) =>
+        // read as markup only with another one
+        (/[=!#^{$]/.test(m) && !around.paired?.has(offset + i)) ||
+        (m === "\\" && !around.tight && /^\s+\S/.test(str.slice(i + 1))) ||
         (m === "~" && !tildeMayPair(str, i, around)) ||
         // keep intra-word `_` as is, e.g. snake_case, it is not emphasis
         (m === "_" &&
@@ -626,6 +658,7 @@ export class MarkdownSerializerState {
           ? m
           : "\\" + m
     );
+    if (around.tight) str = str.replace(/\s/g, "\\ ");
     if (startOfLine) {
       // only what starts a block, not `-5`, `#tag`, `:)` or `3.14`
       str = str
