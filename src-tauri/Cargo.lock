@@ -3775,6 +3775,7 @@ dependencies = [
  "objc2-foundation",
  "open",
  "percent-encoding",
+ "postcard",
  "qrcode",
  "quick-xml 0.43.0",
  "regex",

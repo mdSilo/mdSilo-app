@@ -35,6 +35,10 @@ use tokio::sync::mpsc;
 pub const ALPN: &[u8] = b"mdsilo/circle/1";
 pub const INVITE_PREFIX: &str = "mdsilo-circle:";
 pub const FORMAT_VERSION: u32 = 1;
+/// the first byte of an invite; `{`, of the JSON ones made before, is not one
+const INVITE_FORMAT: u8 = 2;
+/// the bytes of the checksum of an invite, its last ones in any format
+const INVITE_CHECKSUM: usize = 4;
 /// an entry, as JSON, at most
 pub const MAX_ENTRY_BYTES: usize = 4096;
 /// entries of a member, at most
@@ -389,14 +393,55 @@ pub struct Invite {
   pub peers: Vec<EndpointAddr>,
 }
 
+/// An invite as written in its text: the keys in bytes, for a short code
+#[derive(Serialize, Deserialize)]
+struct CompactInvite {
+  access: Access,
+  creator: PublicKey,
+  name: String,
+  peers: Vec<EndpointAddr>,
+}
+
+/// The circle: by its key, which tells its id too, or only by its id
+#[derive(Serialize, Deserialize)]
+enum Access {
+  Write([u8; 32]),
+  Read(PublicKey),
+}
+
+/// tells a mistyped or cut code, not a forged one
+fn checksum(bytes: &[u8]) -> [u8; INVITE_CHECKSUM] {
+  let hash = iroh_blobs::Hash::new(bytes);
+  std::array::from_fn(|i| hash.as_bytes()[i])
+}
+
 impl Invite {
-  pub fn encode(&self) -> String {
+  /// `INVITE_FORMAT`, the compact invite, a checksum: in base64url
+  pub fn encode(&self) -> Result<String> {
     use base64::Engine;
-    let json = serde_json::to_vec(self).unwrap_or_default();
-    format!(
+    let circle = PublicKey::from_str(&self.circle).map_err(err)?;
+    let access = match &self.secret {
+      Some(secret) => {
+        let key = key_of(secret)
+          .filter(|key| key.public() == circle)
+          .ok_or("Not the key of this circle")?;
+        Access::Write(key.to_bytes())
+      }
+      None => Access::Read(circle),
+    };
+    let compact = CompactInvite {
+      access,
+      creator: PublicKey::from_str(&self.creator).map_err(err)?,
+      name: self.name.clone(),
+      peers: self.peers.clone(),
+    };
+    let mut bytes = vec![INVITE_FORMAT];
+    bytes.extend(postcard::to_stdvec(&compact).map_err(err)?);
+    bytes.extend(checksum(&bytes));
+    Ok(format!(
       "{INVITE_PREFIX}{}",
-      base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json)
-    )
+      base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    ))
   }
 
   pub fn decode(text: &str) -> Result<Self> {
@@ -404,10 +449,43 @@ impl Invite {
     let bad = || "This is not an invite to a circle".to_string();
     let text: String = text.split_whitespace().collect();
     let body = text.strip_prefix(INVITE_PREFIX).ok_or_else(bad)?;
-    let json = base64::engine::general_purpose::URL_SAFE_NO_PAD
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
       .decode(body)
       .map_err(|_| bad())?;
-    let mut invite: Invite = serde_json::from_slice(&json).map_err(|_| bad())?;
+    // JSON: an invite made by mdSilo up to 0.8.4
+    if bytes.first() == Some(&b'{') {
+      return Self::decode_json(&bytes);
+    }
+    let (content, sum) = bytes
+      .split_last_chunk::<INVITE_CHECKSUM>()
+      .ok_or_else(bad)?;
+    let (format, compact) = content.split_first().ok_or_else(bad)?;
+    if checksum(content) != *sum {
+      return Err(bad());
+    }
+    if *format != INVITE_FORMAT {
+      return Err("This invite was made by a newer version of mdSilo".into());
+    }
+    let mut compact: CompactInvite =
+      postcard::from_bytes(compact).map_err(|_| bad())?;
+    compact.peers.truncate(MAX_INVITE_PEERS);
+    let (circle, secret) = match compact.access {
+      Access::Write(key) => (SecretKey::from_bytes(&key).public(), Some(hex(&key))),
+      Access::Read(circle) => (circle, None),
+    };
+    Ok(Invite {
+      v: FORMAT_VERSION,
+      circle: circle.to_string(),
+      name: compact.name,
+      creator: compact.creator.to_string(),
+      secret,
+      peers: compact.peers,
+    })
+  }
+
+  fn decode_json(json: &[u8]) -> Result<Self> {
+    let bad = || "This is not an invite to a circle".to_string();
+    let mut invite: Invite = serde_json::from_slice(json).map_err(|_| bad())?;
     if invite.v == 0 || invite.v > FORMAT_VERSION {
       return Err("This invite was made by a newer version of mdSilo".into());
     }
@@ -988,21 +1066,19 @@ impl CircleStore {
       return Err("Only members who publish can invite members".into());
     }
     let info = data.info();
-    Ok(
-      Invite {
-        v: FORMAT_VERSION,
-        circle: id.to_string(),
-        name: info.name,
-        creator: data.state.creator.clone(),
-        secret: if read_only {
-          None
-        } else {
-          data.state.circle_secret.clone()
-        },
-        peers,
-      }
-      .encode(),
-    )
+    Invite {
+      v: FORMAT_VERSION,
+      circle: id.to_string(),
+      name: info.name,
+      creator: data.state.creator.clone(),
+      secret: if read_only {
+        None
+      } else {
+        data.state.circle_secret.clone()
+      },
+      peers,
+    }
+    .encode()
   }
 
   /// This device's catalog told as gone: no book, no node, `left`; to sync
@@ -2093,36 +2169,99 @@ pub mod tests {
     assert!(empty.checked().is_none());
   }
 
-  #[test]
-  fn reads_invites() {
-    let circle = SecretKey::generate();
-    let invite = Invite {
+  /// as mdSilo made invites up to 0.8.4
+  fn json_invite(invite: &Invite) -> String {
+    use base64::Engine;
+    let json = serde_json::to_vec(invite).unwrap();
+    format!(
+      "{INVITE_PREFIX}{}",
+      base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json)
+    )
+  }
+
+  fn invite_with_peer(circle: &SecretKey) -> Invite {
+    use iroh::TransportAddr;
+    let addrs = [
+      TransportAddr::Relay("https://use1-1.relay.n0.iroh.link./".parse().unwrap()),
+      TransportAddr::Ip("192.168.1.23:51234".parse().unwrap()),
+      TransportAddr::Ip("[2001:db8::1]:51235".parse().unwrap()),
+    ];
+    Invite {
       v: 1,
       circle: circle.public().to_string(),
-      name: "Club".into(),
+      name: "读书 Club".into(),
       creator: SecretKey::generate().public().to_string(),
       secret: Some(hex(&circle.to_bytes())),
-      peers: vec![],
+      peers: vec![EndpointAddr::from_parts(
+        SecretKey::generate().public(),
+        addrs,
+      )],
+    }
+  }
+
+  #[test]
+  fn reads_invites() {
+    use base64::Engine;
+    let base64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let member = invite_with_peer(&SecretKey::generate());
+    let reader = Invite {
+      secret: None,
+      ..member.clone()
     };
-    let text = invite.encode();
-    assert!(text.starts_with(INVITE_PREFIX));
-    // broken over lines by a chat app
-    let broken = format!("{}\n{}", &text[..30], &text[30..]);
-    assert_eq!(Invite::decode(&broken).unwrap(), invite);
+    for invite in [&member, &reader] {
+      let text = invite.encode().unwrap();
+      assert!(text.starts_with(INVITE_PREFIX));
+      // broken over lines by a chat app
+      let broken = format!("{}\n{}", &text[..30], &text[30..]);
+      assert_eq!(&Invite::decode(&broken).unwrap(), invite);
+      // short: less than half of the JSON one
+      let json = json_invite(invite);
+      println!("invite: {} chars, was {}", text.len(), json.len());
+      assert!(text.len() * 2 < json.len());
+      // cut, or a character wrong: refused, not another circle
+      assert!(Invite::decode(&text[..text.len() - 4]).is_err());
+      let at = INVITE_PREFIX.len() + 10;
+      let other = if &text[at..=at] == "A" { "B" } else { "A" };
+      let wrong = format!("{}{other}{}", &text[..at], &text[at + 1..]);
+      assert!(Invite::decode(&wrong).is_err());
+    }
+    assert!(Invite::decode("mdsilo-circle:").is_err());
+    assert!(Invite::decode("mdsilo-circle:nonsense").is_err());
+    // the key of another circle: no invite made
+    let forged = Invite {
+      secret: Some(hex(&SecretKey::generate().to_bytes())),
+      ..member.clone()
+    };
+    assert!(forged.encode().is_err());
+    // of a newer format: refused, saying so
+    let mut bytes = vec![INVITE_FORMAT + 1, 1, 2, 3];
+    bytes.extend(checksum(&bytes));
+    let newer = format!("{INVITE_PREFIX}{}", base64.encode(bytes));
+    assert!(Invite::decode(&newer).unwrap_err().contains("newer"));
+  }
+
+  #[test]
+  fn reads_json_invites() {
+    let member = invite_with_peer(&SecretKey::generate());
+    let reader = Invite {
+      secret: None,
+      ..member.clone()
+    };
+    for invite in [&member, &reader] {
+      assert_eq!(&Invite::decode(&json_invite(invite)).unwrap(), invite);
+    }
     // the key of another circle: refused
     let forged = Invite {
       secret: Some(hex(&SecretKey::generate().to_bytes())),
-      ..invite
+      ..member.clone()
     };
-    assert!(Invite::decode(&forged.encode()).is_err());
-    assert!(Invite::decode("mdsilo-circle:nonsense").is_err());
-    // of a newer version: refused, saying so
+    assert!(Invite::decode(&json_invite(&forged)).is_err());
     let newer = Invite {
       v: FORMAT_VERSION + 1,
-      ..Invite::decode(&text).unwrap()
+      ..member
     };
     assert!(
-      Invite::decode(&newer.encode())
+      Invite::decode(&json_invite(&newer))
         .unwrap_err()
         .contains("newer")
     );

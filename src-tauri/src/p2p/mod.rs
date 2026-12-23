@@ -1195,9 +1195,10 @@ fn with_logo(svg: &str) -> String {
   let (Some(inner), Some(end)) = (inner, svg.rfind("</svg>")) else {
     return svg.to_string();
   };
-  // under a fifth of the side, so under 5% of the modules hidden
+  // the tile fits the drawing, narrower than the logo's own canvas, with 1%
+  // around it: under 3% of the QR code hidden
   format!(
-    "{}<rect x=\"39%\" y=\"39%\" width=\"22%\" height=\"22%\" rx=\"3%\" fill=\"#fff\"/>\
+    "{}<rect x=\"43.25%\" y=\"40.75%\" width=\"13.5%\" height=\"18.5%\" rx=\"1.5%\" fill=\"#fff\"/>\
      <svg x=\"40%\" y=\"40%\" width=\"20%\" height=\"20%\" viewBox=\"0 0 512 512\">{inner}</svg>{}",
     &svg[..end],
     &svg[end..]
