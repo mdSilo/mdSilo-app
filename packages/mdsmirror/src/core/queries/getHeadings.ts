@@ -8,7 +8,8 @@ export type Heading = {
 };
 
 /**
- * Iterates through the document to find all of the headings and their level.
+ * Iterates through the document to find the headings at the top level, not in
+ * a quote or a list, and their level. The ids are those of the anchors.
  *
  * @param doc Prosemirror document node
  * @returns Array<Heading>
@@ -17,14 +18,19 @@ export function getHeadings(doc: Node) {
   const headings: Heading[] = [];
   const idOf = uniqueIds();
 
-  doc.forEach((node) => {
+  doc.descendants((node, _pos, parent) => {
     if (node.type.name === "heading") {
-      headings.push({
-        title: node.textContent,
-        level: node.attrs.level,
-        id: idOf(node),
-      });
+      // one in a quote, a list... has an anchor too: its id is taken
+      const id = idOf(node);
+      if (parent === doc) {
+        headings.push({
+          title: node.textContent,
+          level: node.attrs.level,
+          id,
+        });
+      }
     }
+    return !node.isTextblock;
   });
   return headings;
 }

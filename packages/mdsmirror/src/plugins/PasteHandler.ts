@@ -15,22 +15,35 @@ function isDropboxPaper(html: string): boolean {
   return html?.includes("usually-unique-id");
 }
 
+// a fenced block of code, or a block of math, with its fences; to the end if it
+// is not closed
+const VERBATIM =
+  /^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*(?:(`{3,}|~{3,})[^\n`]*|(\$\$)[ \t]*)$(?:[^]*?\n[ \t>]*\1\2[ \t]*$|[^]*)/gm;
+
 /**
  * Add support for additional syntax that users paste even though it isn't
  * supported by the markdown parser directly by massaging the text content.
  *
  * @param text The incoming pasted plain text
  */
-function normalizePastedMarkdown(text: string): string {
+export function normalizePastedMarkdown(text: string): string {
   const CHECKBOX_REGEX = /^\s?(\[(X|\s|_|-)\]\s(.*)?)/gim;
 
-  // find checkboxes not contained in a list and wrap them in list items
-  text = text.replace(CHECKBOX_REGEX, (match) => `- ${match.trim()}`);
+  const normalize = (part: string) =>
+    part
+      // find checkboxes not contained in a list and wrap them in list items
+      .replace(CHECKBOX_REGEX, (match) => `- ${match.trim()}`)
+      // find multiple newlines and insert a hard break to ensure they are respected
+      .replace(/\n{2,}/g, "\n\n\\\n");
 
-  // find multiple newlines and insert a hard break to ensure they are respected
-  text = text.replace(/\n{2,}/g, "\n\n\\\n");
-
-  return text;
+  let out = "";
+  let end = 0;
+  // code and math are kept as they are
+  for (const block of text.matchAll(VERBATIM)) {
+    out += normalize(text.slice(end, block.index)) + block[0];
+    end = block.index + block[0].length;
+  }
+  return out + normalize(text.slice(end));
 }
 
 /**
@@ -91,7 +104,16 @@ export default class PasteHandler extends Extension {
             const vscode = event.clipboardData.getData("vscode-editor-data");
             const { state, dispatch } = view;
 
-            // first check if the clipboard contents can be parsed as a single
+            // If the users selection is currently in a code block then paste
+            // as plain text, ignore all formatting and HTML content.
+            if (selectionIsInCode(view.state)) {
+              event.preventDefault();
+
+              view.dispatch(view.state.tr.insertText(text));
+              return true;
+            }
+
+            // then check if the clipboard contents can be parsed as a single
             // url, this is mainly for allowing pasted urls to become embeds
             if (isUrl(text)) {
               // just paste the link mark directly onto the selected text
@@ -128,15 +150,6 @@ export default class PasteHandler extends Extension {
                   state.schema.marks.link.create({ href: text })
                 );
               view.dispatch(transaction);
-              return true;
-            }
-
-            // If the users selection is currently in a code block then paste
-            // as plain text, ignore all formatting and HTML content.
-            if (selectionIsInCode(view.state)) {
-              event.preventDefault();
-
-              view.dispatch(view.state.tr.insertText(text));
               return true;
             }
 

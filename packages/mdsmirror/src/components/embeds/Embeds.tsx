@@ -23,7 +23,7 @@ const AirtableRegex = /^https:\/\/airtable\.com\/(?:embed\/)?(shr[\w-]+)$/;
 const CodepenRegex =
   /^https:\/\/codepen\.io\/([^/?#]+)\/(pen|embed)\/([^/?#]+)$/;
 const FigmaRegex =
-  /^https:\/\/([w.-]+\.)?figma\.com\/(file|proto)\/([0-9a-zA-Z]{22,128})(?:\/[^?#]*)?$/;
+  /^https:\/\/([\w.-]+\.)?figma\.com\/(file|proto)\/([0-9a-zA-Z]{22,128})(?:\/[^?#]*)?$/;
 const SpotifyRegex = /^https?:\/\/open\.spotify\.com\/([^\s]+)$/;
 const TrelloRegex = /^https:\/\/trello\.com\/(c|b)\/([^/?#]+)(?:\/[^?#]*)?$/;
 const YouTubeRegex =

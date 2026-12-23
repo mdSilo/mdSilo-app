@@ -1,5 +1,5 @@
 import copy from "copy-to-clipboard";
-import { NodeSelection, TextSelection } from "prosemirror-state";
+import { NodeSelection, Selection } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import { Slice, type Node as ProsemirrorNode } from "prosemirror-model";
 import { CellSelection } from "prosemirror-tables";
@@ -196,9 +196,7 @@ export default class SelectionToolbar extends React.Component<
 
     const { dispatch } = view;
 
-    dispatch(
-      view.state.tr.setSelection(new TextSelection(view.state.doc.resolve(0)))
-    );
+    dispatch(view.state.tr.setSelection(Selection.atStart(view.state.doc)));
   };
 
   handleOnCreateLink = async (title: string): Promise<void> => {

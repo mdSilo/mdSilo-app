@@ -16,12 +16,11 @@ export function getHashtags(doc: Node) {
   const hashtags: HashTag[] = [];
   const idOf = uniqueIds("t");
 
-  doc.forEach((node) => {
-    node.forEach((child) => {
-      if (child.marks.some((mark) => mark.type.name === "hashtag")) {
-        hashtags.push({ title: child.textContent, id: idOf(child) });
-      }
-    });
+  doc.descendants((node) => {
+    if (node.marks.some((mark) => mark.type.name === "hashtag")) {
+      hashtags.push({ title: node.textContent, id: idOf(node) });
+    }
+    return !node.isInline;
   });
   return hashtags;
 }

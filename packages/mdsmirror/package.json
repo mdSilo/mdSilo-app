@@ -8,10 +8,10 @@
   "scripts": {
     "test": "pnpm --dir ../.. exec vitest run packages/mdsmirror",
     "lint": "tsc --noEmit && eslint . --quiet",
-    "tc": "tsc -p tsconfig.json",
-    "build": "tsc -p tsconfig.json",
+    "tc": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json",
     "preversion": "pnpm build",
-    "watch": "tsc -p tsconfig.json --watch",
+    "watch": "tsc -p tsconfig.build.json --watch",
     "start": "NODE_OPTIONS=--openssl-legacy-provider storybook dev -p 6006",
     "storybook": "storybook dev -p 6006"
   },

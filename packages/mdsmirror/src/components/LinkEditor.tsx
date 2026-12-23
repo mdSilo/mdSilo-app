@@ -120,15 +120,21 @@ class LinkEditor extends React.Component<Props, State> {
     this.props.onSelectLink({ href, title, from, to });
   };
 
+  /** What is found for the text, or else for the one searched before */
+  get results(): SearchResult[] {
+    const { results, value, previousValue } = this.state;
+    return results[value.trim()] || results[previousValue] || [];
+  }
+
   handleKeyDown = (event: React.KeyboardEvent): void => {
+    // composing: the keys are of the input method, Enter ends it
+    if (event.nativeEvent.isComposing) return;
+
     switch (event.key) {
       case "Enter": {
         event.preventDefault();
         const { selectedIndex, value } = this.state;
-        const results =
-          this.state.results[value.trim()] ||
-          this.state.results[this.state.previousValue] ||
-          [];
+        const { results } = this;
         const { onCreateLink } = this.props;
 
         // an item is picked, not typed: the first one found if none chosen
@@ -190,10 +196,8 @@ class LinkEditor extends React.Component<Props, State> {
 
         event.preventDefault();
         event.stopPropagation();
-        const { selectedIndex, value } = this.state;
-        const results = this.state.results[value] || [];
-        const total = results.length;
-        const nextIndex = selectedIndex + 1;
+        const total = this.results.length;
+        const nextIndex = this.state.selectedIndex + 1;
 
         this.setState({
           selectedIndex: Math.min(nextIndex, total),
@@ -305,10 +309,7 @@ class LinkEditor extends React.Component<Props, State> {
   render() {
     const { dictionary } = this.props;
     const { value, selectedIndex } = this.state;
-    const results =
-      this.state.results[value.trim()] ||
-      this.state.results[this.state.previousValue] ||
-      [];
+    const { results } = this;
 
     const looksLikeUrl = value.match(/^https?:\/\//i);
     const suggestedLinkTitle = this.suggestedLinkTitle;

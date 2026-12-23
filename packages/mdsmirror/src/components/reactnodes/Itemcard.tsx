@@ -7,6 +7,7 @@ import { MarkdownSerializerState } from "../../core/mdSerializer";
 import itemcardRule from "../../core/rules/itemcard";
 import { ComponentProps } from "../types";
 import Node from "../../nodes/Node";
+import { isSafeHref } from "../../marks/Link";
 
 export default class Itemcard extends Node {
   get name() {
@@ -54,7 +55,7 @@ export default class Itemcard extends Node {
           {
             class: `itemcard`,
             id: node.attrs.id,
-            href: node.attrs.href,
+            href: isSafeHref(node.attrs.href) ? node.attrs.href : "#",
             "data-cover": node.attrs.cover,
             "data-info": node.attrs.info,
           },
@@ -77,7 +78,7 @@ export default class Itemcard extends Node {
           e.stopPropagation();
           e.preventDefault();
           const handleClick = this.editor.props.onOpenLink;
-          if (!handleClick) return;
+          if (!handleClick || !isSafeHref(node.attrs.href)) return;
           handleClick(node.attrs.href);
         }}
       >

@@ -78,11 +78,11 @@ export default class Math extends Node {
   }
 
   toMarkdown(state: MarkdownSerializerState, node: ProsemirrorNode) {
-    state.write("$");
-    // do not escape backslashes like for \frac
-    // state.renderInline(node);
-    state.text(node.textContent, false);
-    state.write("$");
+    // on one line, no space at its ends: else it is not read as math. Nothing
+    // if empty: `$$` starts a block, of all that follows
+    const tex = node.textContent.replace(/\s+/g, " ").trim();
+    // the backslashes are not escaped, as in `\frac`
+    if (tex) state.write(`$${tex}$`);
   }
 
   parseMarkdown() {

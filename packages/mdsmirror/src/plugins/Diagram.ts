@@ -110,14 +110,13 @@ function getNewState({
 
   blocks.forEach((block, idx) => {
     const diagramDecorationPos = block.pos + block.node.nodeSize;
-    const existingDecorations = pluginState.decorationSet.find(
-      block.pos,
-      diagramDecorationPos
-    );
-
     // Attempt to find the existing diagramId from the decoration, or assign
-    // a new one if none exists yet.
-    let diagramId = existingDecorations[0]?.spec["diagramId"];
+    // a new one if none exists yet. Of this very block: those of the blocks
+    // next to it are found too.
+    let diagramId = pluginState.decorationSet
+      .find(block.pos, diagramDecorationPos)
+      .find(({ from, to }) => from === block.pos && to === diagramDecorationPos)
+      ?.spec["diagramId"];
     if (diagramId === undefined) {
       diagramId = `${pluginKey}-${Date.now()}-${++diagramSeq}-${idx}`;
     }
@@ -477,10 +476,19 @@ export default function Diagram({
         const diagramMeta = transaction.getMeta(pluginKey);
         const diagramToggled = diagramMeta?.toggleDiagram !== undefined;
 
-        let workingState = pluginState;
+        // where the blocks are now, to know them by their decorations
+        let workingState = transaction.docChanged
+          ? {
+              ...pluginState,
+              decorationSet: pluginState.decorationSet.map(
+                transaction.mapping,
+                transaction.doc
+              ),
+            }
+          : pluginState;
         if (diagramToggled) {
           workingState = {
-            ...pluginState,
+            ...workingState,
             diagramVisibility: {
               ...pluginState.diagramVisibility,
               [diagramMeta.toggleDiagram]:

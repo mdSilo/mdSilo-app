@@ -27,6 +27,7 @@ export class Frame extends React.Component<FrameProps> {
       title,
       width = "100%",
       height = "420",
+      allow,
     } = this.props;
 
     const safeSrc = /^https:\/\//i.test(src) ? src : "about:blank";
@@ -37,6 +38,7 @@ export class Frame extends React.Component<FrameProps> {
         height={height}
         src={safeSrc}
         title={title}
+        allow={allow}
         sandbox="allow-scripts allow-same-origin allow-popups allow-presentation"
         referrerPolicy="no-referrer"
         allowFullScreen
@@ -89,7 +91,7 @@ export class Spotify extends React.Component<EmbedProps> {
   }
 
   render() {
-    const normalizedPath = this.pathname.replace(/^\/embed/, "/");
+    const normalizedPath = this.pathname.replace(/^\/embed(?=\/)/, "");
     let height: number;
 
     if (normalizedPath.includes("episode") || normalizedPath.includes("show")) {

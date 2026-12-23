@@ -4,6 +4,7 @@ import { AllSelection, TextSelection } from "prosemirror-state";
 import { CellSelection } from "prosemirror-tables";
 import katex from "katex";
 import MsEditor from "../index";
+import { renderEditor } from "../testUtils";
 
 const setup = async (defaultValue: string) => {
   const ref = React.createRef<MsEditor>();
@@ -196,4 +197,19 @@ describe("math of web pages", () => {
       "![cat](a.png)"
     );
   });
+});
+
+// `$$` would start a block, and take what follows
+test("an empty formula writes nothing", async () => {
+  const { ed, view } = renderEditor({ value: "a $x$\n\nafter" });
+  const formula = view.state.doc.child(0).child(1);
+  expect(formula.type.name).toBe("math_inline");
+  await act(async () => {
+    view.dispatch(view.state.tr.delete(4, 5));
+  });
+  expect(ed.text()).not.toContain("$");
+  await act(async () => {
+    view.dispatch(view.state.tr.insertText(" x\n+1 ", 4));
+  });
+  expect(ed.text()).toBe("a $x +1$\n\nafter");
 });

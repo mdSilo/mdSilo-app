@@ -17,7 +17,7 @@ const embed = {
   component: () => null,
 } as unknown as EmbedDescriptor;
 
-const setup = () => {
+const setup = (matcher: () => boolean = () => true) => {
   const commands = { hr: vi.fn(), code: vi.fn(), embed: vi.fn() };
   const items: MenuItem[] = [
     { name: "hr", title: "Divider" },
@@ -35,7 +35,7 @@ const setup = () => {
     isSlash: true,
     onClose: vi.fn(),
     onClearSearch: vi.fn(),
-    embeds: [embed],
+    embeds: [{ ...embed, matcher }],
     items,
     renderMenuItem: (item: MenuItem, _: number, { selected }) => (
       <button data-selected={selected}>{item.title}</button>
@@ -79,5 +79,27 @@ describe("CommandMenu", () => {
     ).not.toBeNull();
     expect(commands.hr).not.toHaveBeenCalled();
     expect(commands.code).not.toHaveBeenCalled();
+  });
+
+  test("the keys of an input method are not for the menu", () => {
+    const { selected, commands } = setup();
+    const first = selected();
+    fireEvent.keyDown(window, { key: "ArrowDown", isComposing: true });
+    expect(selected()).toBe(first);
+    fireEvent.keyDown(window, { key: "Enter", isComposing: true });
+    expect(commands.hr).not.toHaveBeenCalled();
+  });
+
+  test("a link the embed does not know is not inserted", () => {
+    const { commands } = setup(() => false);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "Enter" });
+    const input = document.querySelector(
+      "#slash-menu-container input[type=text]"
+    ) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "https://other.site" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(commands.embed).not.toHaveBeenCalled();
   });
 });

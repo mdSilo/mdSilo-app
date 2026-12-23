@@ -35,7 +35,7 @@ export default class Escape extends Mark {
         index: number
       ) {
         const text = parent.child(index).text || "";
-        const startOfLine = state.atBlank() || !!state.closed;
+        const startOfLine = state.atLineStart();
         // as the text itself is escaped, see Text
         const around = textAround(parent, index);
         return state.esc(text, startOfLine, around).startsWith("\\")

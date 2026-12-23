@@ -218,3 +218,102 @@ describe("markdown round trip", () => {
     );
   });
 });
+
+describe("what is written is read back the same", () => {
+  test.each([
+    ["a break", "a<br>b"],
+    ["a title of a link", '[a](https://b.c "the title")'],
+    ["a title with quotes", '[a](https://b.c "say \\"hi\\"")'],
+    ["a title of an image", '![a](b.png "say \\"hi\\"")'],
+    ["an address in brackets", "<https://a.b/c_d_e*f*>"],
+    ["what does not start a block", "-5\n\n#tag\n\n:smile:\n\n3.14"],
+    ["a backslash n in a text", "C:\\new and $\\nabla$"],
+  ])("%s", (_, md) => {
+    const doc = parser.parse(md);
+    const out = serializer.serialize(doc);
+    expect(parser.parse(out).eq(doc)).toBe(true);
+    expect(out.trim()).toBe(md);
+  });
+
+  test.each([
+    ["an address with a space", "![a](<b c.png>)"],
+    ["nested notices", "::::info\n:::tip\na\n:::\n::::"],
+    ["a notice in a quote", "> :::info\n> a\n> :::"],
+    ["a line in a quote", "> a\n>\n> ---\n>\n> b"],
+  ])("%s, in our own way of writing", (_, md) => {
+    const out = roundTrip(md);
+    expect(parser.parse(out).eq(parser.parse(md))).toBe(true);
+    expect(roundTrip(out)).toBe(out);
+  });
+
+  // typed as text, each would be read as something else
+  test.each([
+    "> a",
+    "1) a",
+    "- a",
+    "# a",
+    "---",
+    ":::info",
+    "&amp; &#35;",
+    "a <br> b",
+    "a <!-- b --> c",
+    "<https://a.b>",
+    "    four spaces",
+    "\ttab",
+  ])("the text %j is still a paragraph", (text) => {
+    const { doc, paragraph } = schema.nodes;
+    for (const wrap of [
+      (p) => doc.create(null, p),
+      (p) => doc.create(null, schema.nodes.blockquote.create(null, p)),
+      (p) =>
+        doc.create(
+          null,
+          schema.nodes.bullet_list.create(
+            null,
+            schema.nodes.list_item.create(null, p)
+          )
+        ),
+    ]) {
+      const from = wrap(paragraph.create(null, schema.text(text)));
+      const to = parser.parse(serializer.serialize(from));
+      expect(to.textContent).toBe(text.trimStart());
+      const types = (node: typeof from) => {
+        const names: string[] = [];
+        node.descendants((n) => void (n.isText || names.push(n.type.name)));
+        return names;
+      };
+      expect(types(to)).toEqual(types(from));
+    }
+  });
+
+  test("a line of = under a text does not make a heading", () => {
+    const from = schema.nodes.doc.create(
+      null,
+      schema.nodes.paragraph.create(null, schema.text("a\n==="))
+    );
+    const to = parser.parse(serializer.serialize(from));
+    expect(to.child(0).type.name).toBe("paragraph");
+  });
+
+  test("the lines and the blocks of a cell", () => {
+    const table = (cell: string) =>
+      `\n| a | b |\n|----|----|\n| ${cell} | 2 |\n`;
+    const md = table("x \\n y");
+    expect(roundTrip(md)).toBe(md);
+    expect(roundTrip(table("x<br>y"))).toBe(md);
+    expect(parser.parse(md).textContent).not.toContain("\\n");
+    expect(roundTrip(table("C:\\new"))).toBe(table("C:\\new"));
+
+    // two paragraphs, as pasted: they used to be joined
+    const { doc, table: tableType, tr, th, td, paragraph } = schema.nodes;
+    const p = (text: string) => paragraph.create(null, schema.text(text));
+    const twoBlocks = doc.create(
+      null,
+      tableType.create(null, [
+        tr.create(null, th.create(null, p("a"))),
+        tr.create(null, td.create(null, [p("x"), p("y")])),
+      ])
+    );
+    expect(serializer.serialize(twoBlocks)).toContain("| x \\n y |");
+  });
+});

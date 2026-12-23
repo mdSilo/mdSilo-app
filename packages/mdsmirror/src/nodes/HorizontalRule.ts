@@ -65,7 +65,9 @@ export default class HorizontalRule extends Node {
   }
 
   toMarkdown(state: MarkdownSerializerState, node: ProsemirrorNode) {
-    state.write(`\n${node.attrs.markup}`);
+    // a line at a time, each with the prefix of the block it is in
+    state.write("\n");
+    state.write(node.attrs.markup);
     state.closeBlock(node);
   }
 

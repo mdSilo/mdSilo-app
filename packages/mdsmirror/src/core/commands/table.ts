@@ -172,6 +172,15 @@ export function exportTable({
   };
 }
 
+/** The number in a cell: `1,000`, `$5`, `20%`; 0 if empty, NaN if not one */
+const numberOf = (text: string) =>
+  Number(
+    text
+      .replace(/^([-+]?)[$€£¥]/, "$1")
+      .replace(/%$/, "")
+      .replace(/,(?=\d{3}(?:\D|$))/g, "")
+  );
+
 export function sortTable({
   index,
   direction,
@@ -201,12 +210,6 @@ export function sortTable({
         table.push(cells);
       }
 
-      // check if all the cells in the column are a number
-      const compareAsText = table.some((row) => {
-        const cell = row[index]?.textContent;
-        return cell === "" ? false : isNaN(parseFloat(cell));
-      });
-
       const hasHeaderRow = table[0].every(
         (cell) => cell.type === state.schema.nodes.th
       );
@@ -214,31 +217,23 @@ export function sortTable({
       // remove the header row
       const header = hasHeaderRow ? table.shift() : undefined;
 
-      // column data before sort
-      const columnData = table.map((row) => row[index]?.textContent ?? "");
+      const before = [...table];
+      const textOf = (row: Node[]) => row[index]?.textContent.trim() ?? "";
+      const compare = before.every((row) => !isNaN(numberOf(textOf(row))))
+        ? (a: string, b: string) => numberOf(a) - numberOf(b)
+        : (a: string, b: string) =>
+            a.localeCompare(b, undefined, { numeric: true });
 
-      // sort table data based on column at index
-      table.sort((a, b) => {
-        if (compareAsText) {
-          return (a[index]?.textContent ?? "").localeCompare(
-            b[index]?.textContent ?? ""
-          );
-        } else {
-          return (
-            parseFloat(a[index]?.textContent ?? "") -
-            parseFloat(b[index]?.textContent ?? "")
-          );
-        }
+      // sort table data based on column at index, empty cells at the end
+      table.sort((rowA, rowB) => {
+        const a = textOf(rowA);
+        const b = textOf(rowB);
+        if (!a || !b) return Number(!a) - Number(!b);
+        return direction === "desc" ? compare(b, a) : compare(a, b);
       });
 
-      if (direction === "desc") {
-        table.reverse();
-      }
-
-      // check if column data changed, if not then do not replace table
-      if (
-        columnData.join() === table.map((row) => row[index]?.textContent).join()
-      ) {
+      // nothing moved: do not replace the table
+      if (table.every((row, i) => row === before[i])) {
         return true;
       }
 
@@ -287,7 +282,7 @@ export function addRowBefore({ index }: { index?: number }): Command {
 
     const rect = selectedRect(state);
     const isHeaderRowEnabled = isHeaderEnabled(state, "row", rect);
-    const position = index !== undefined ? index : rect.left;
+    const position = index !== undefined ? index : rect.top;
 
     // Special case when adding row to the beginning of the table to ensure the header does not
     // move inwards.
@@ -393,12 +388,8 @@ export function addRowAndMoveSelection({
     // above instead of below.
     if (rect.left === 0 && view?.endOfTextblock("backward", state)) {
       const indexBefore = index !== undefined ? index - 1 : rect.top;
-      // Copy alignment from the current row (which will be pushed down)
-      const copyFromRow = indexBefore;
-      dispatch?.(
-        addRowWithAlignment(state.tr, rect, indexBefore, copyFromRow, state)
-      );
-      return true;
+      // the header stays the first row
+      return addRowBefore({ index: indexBefore })(state, dispatch);
     }
 
     const indexAfter = index !== undefined ? index + 1 : rect.bottom;

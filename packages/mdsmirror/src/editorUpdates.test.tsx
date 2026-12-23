@@ -1,6 +1,7 @@
 import * as React from "react";
 import { render, act } from "@testing-library/react";
 import { TextSelection } from "prosemirror-state";
+import { redo, undo } from "prosemirror-history";
 import MsEditor, { Props } from "./index";
 
 const setup = async (props: Partial<Props> = {}) => {
@@ -145,5 +146,65 @@ describe("editor updates", () => {
     await dispatch((tr) => tr.insertText("**", 1));
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange.mock.calls[0][0]).toBe("\\*\\*text");
+  });
+
+  // the text shown was compared with the one emitted before the change
+  test("a value given back after another one is shown", async () => {
+    const { ed, dispatch, rerender, element } = await setup({ value: "one" });
+    await dispatch((tr) => tr.insertText("!", 4));
+    const edited = ed.text();
+    await act(async () => rerender(element({ value: "two" })));
+    expect(ed.view.state.doc.textContent).toBe("two");
+    await act(async () => rerender(element({ value: edited })));
+    expect(ed.view.state.doc.textContent).toBe("one!");
+  });
+
+  // the line added to type after the code is not an edit
+  test("opening a note ending with code does not change it", async () => {
+    const { ed, onChange, dispatch } = await setup({
+      value: "text\n\n```js\na\n```",
+    });
+    await dispatch((tr) => tr.setSelection(TextSelection.create(tr.doc, 2)));
+    expect(ed.view.state.doc.lastChild?.type.name).toBe("paragraph");
+    expect(onChange).not.toHaveBeenCalled();
+    expect(undo(ed.view.state)).toBe(false);
+  });
+
+  test("the line added at the end keeps what can be redone", async () => {
+    const { ed, dispatch } = await setup({ value: "text\n\n---" });
+    await dispatch((tr) => tr.insertText("more ", 1));
+    await act(async () => {
+      undo(ed.view.state, ed.view.dispatch);
+    });
+    expect(ed.view.state.doc.child(0).textContent).toBe("text");
+    await act(async () => {
+      redo(ed.view.state, ed.view.dispatch);
+    });
+    expect(ed.view.state.doc.child(0).textContent).toBe("more text");
+  });
+
+  test("scrolls to the headings of this editor only", async () => {
+    const scroll = vi.fn();
+    const before = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scroll;
+    try {
+      await setup({ value: "# Other" });
+      const { ed } = await setup({ value: "# Own" });
+      scroll.mockClear();
+      ed.scrollToAnchor("#h-other");
+      expect(scroll).not.toHaveBeenCalled();
+      ed.scrollToAnchor("#h-own");
+      expect(scroll).toHaveBeenCalledTimes(1);
+    } finally {
+      Element.prototype.scrollIntoView = before;
+    }
+  });
+
+  test("the caption of an image is edited only if the note is", async () => {
+    const value = "![cat](https://example.com/cat.png)";
+    const caption = (ed: MsEditor) =>
+      ed.view.dom.querySelector(".caption")?.getAttribute("contenteditable");
+    expect(caption((await setup({ value })).ed)).toBe("true");
+    expect(caption((await setup({ value, readOnly: true })).ed)).toBe("false");
   });
 });

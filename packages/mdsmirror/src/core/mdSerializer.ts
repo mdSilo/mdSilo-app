@@ -34,6 +34,9 @@ type MarkSerializer = {
 type NodeSerializers = Record<string, NodeSerializer>;
 type MarkSerializers = Record<string, () => MarkSerializer>;
 
+/** A line break in a cell of a table, which has to be on one line */
+export const TABLE_BREAK = " \\n ";
+
 /** What a block of a document is written as, after what, and what it leaves */
 type WrittenBlock = {
   afterClosed: NodeType | false;
@@ -207,6 +210,8 @@ export class MarkdownSerializerState {
   out = "";
   // the output is empty or ends with a newline
   blank = true;
+  // only the marker of a block, e.g. `- ` or `> `, is before on the line
+  private afterMarker = false;
 
   constructor(
     private nodes: NodeSerializers,
@@ -244,6 +249,7 @@ export class MarkdownSerializerState {
   ) {
     const old = this.delim;
     this.write(firstDelim || delim);
+    this.afterMarker = true;
     this.delim += delim;
     f();
     this.delim = old;
@@ -256,11 +262,17 @@ export class MarkdownSerializerState {
     if (text) {
       this.out += text;
       this.blank = text.endsWith("\n");
+      this.afterMarker = false;
     }
   }
 
   atBlank() {
     return this.blank;
+  }
+
+  /** Whether what is written next starts a line, of the block it is in */
+  atLineStart() {
+    return this.blank || !!this.closed || this.afterMarker;
   }
 
   // Ensure the current content ends with a newline.
@@ -286,6 +298,7 @@ export class MarkdownSerializerState {
   // Close the block for the given node.
   closeBlock(node: Node) {
     this.closed = node;
+    this.afterMarker = false;
   }
 
   // Add the given text to the document. When escape is not `false`,
@@ -294,17 +307,23 @@ export class MarkdownSerializerState {
   text(text: string, escape?: boolean, around: Around = {}) {
     const lines = text.split("\n");
     for (let i = 0; i < lines.length; i++) {
-      const startOfLine = this.atBlank() || !!this.closed;
+      const startOfLine = this.atLineStart();
       this.write();
       const lineAround = {
         before: i === 0 && around.before,
         after: i === lines.length - 1 && around.after,
       };
-      this.append(
-        escape !== false
-          ? this.esc(lines[i], startOfLine, lineAround)
-          : lines[i]
-      );
+      let line = lines[i];
+      if (escape !== false) {
+        if (startOfLine && i === 0) {
+          // indented so far, the block would be read as code
+          line = line.replace(/^(?: {4}| {0,3}\t)[ \t]*/, "");
+        }
+        line = this.esc(line, startOfLine, lineAround);
+        // under a line of text, it would make a heading of it
+        if (i > 0 && /^=+\s*$/.test(line)) line = "\\" + line;
+      }
+      this.append(line);
       if (i !== lines.length - 1) {
         this.append("\n");
       }
@@ -526,23 +545,7 @@ export class MarkdownSerializerState {
       // cols
       row.forEach((cell, _, j) => {
         this.append(j === 0 ? `${this.delim}| ` : " | ");
-
-        cell.forEach((cellNode) => {
-          // just padding the output so that empty cells take up the same space
-          // as headings.
-          // TODO: Ideally we'd calc the longest cell length and use that
-          // to pad all the others.
-          if (
-            cellNode.textContent === "" &&
-            cellNode.content.size === 0 &&
-            cellNode.type.name === "paragraph"
-          ) {
-            this.append("  ");
-          } else {
-            this.closed = false;
-            this.render(cellNode, row, j);
-          }
-        });
+        this.append(this.cellText(cell));
 
         if (i === 0) {
           if (cell.attrs.alignment === "center") {
@@ -568,6 +571,36 @@ export class MarkdownSerializerState {
     this.inTable = prevTable;
   }
 
+  // The content of a cell, on one line: the row ends with it. The blocks and
+  // the lines in it are apart by the break of `HardBreak`.
+  private cellText(cell: Node): string {
+    const { out, delim } = this;
+    const blocks: string[] = [];
+    this.delim = "";
+    cell.forEach((node, _, i) => {
+      this.out = "";
+      this.blank = false;
+      this.closed = false;
+      this.render(node, cell, i);
+      blocks.push(this.out);
+    });
+    this.out = out;
+    this.blank = false;
+    this.closed = false;
+    this.delim = delim;
+    // padding, so that empty cells take up the same space as headings.
+    // TODO: Ideally we'd calc the longest cell length and use that
+    // to pad all the others.
+    if (blocks.every((text) => !text)) return "  ";
+    return blocks
+      .map((text) =>
+        text.includes("\n")
+          ? text.trim().replace(/\s*\n\s*/g, TABLE_BREAK)
+          : text
+      )
+      .join(TABLE_BREAK);
+  }
+
   // Escape the given string so that it can safely appear in Markdown
   // content. If `startOfLine` is true, also escape characters that
   // has special meaning only at the start of the line.
@@ -578,7 +611,9 @@ export class MarkdownSerializerState {
     str = str.replace(
       // `\` escapes only an ASCII punctuation, e.g. `\eqref` is as is;
       // escape it at the end too, as what follows is unknown here
-      /\\(?=[!-/:-@[-`{-~]|$)|[`*~[\]_]/g,
+      // `&amp;` as text is not an entity, `<br>`, `<!--` or `<a:b>` not a tag,
+      // a comment or a link
+      /\\(?=[!-/:-@[-`{-~]|$)|[`*~[\]_]|&(?=#?\w+;)|<(?=!--.*-->|br\s*\/?>|[a-z][\w.+-]*[:@])/gi,
       (m, i) =>
         (m === "~" && !tildeMayPair(str, i, around)) ||
         // keep intra-word `_` as is, e.g. snake_case, it is not emphasis
@@ -592,7 +627,13 @@ export class MarkdownSerializerState {
           : "\\" + m
     );
     if (startOfLine) {
-      str = str.replace(/^[:#\-*+]/, "\\$&").replace(/^(\d+)\./, "$1\\.");
+      // only what starts a block, not `-5`, `#tag`, `:)` or `3.14`
+      str = str
+        .replace(
+          /^(?:>|[-+](?=\s|$)|-(?=[-:|\s]*$)|#(?=#{0,5}(?:\s|$)|[^#\s](?:[^#]*[^#\s])?#)|:(?=::|[-:|\s]*$))/,
+          "\\$&"
+        )
+        .replace(/^(\d+)([.)])(?=\s|$)/, "$1\\$2");
     }
 
     if (this.inTable) {

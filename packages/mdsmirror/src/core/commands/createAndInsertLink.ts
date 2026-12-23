@@ -37,6 +37,7 @@ const createAndInsertLink = async function (
 
   try {
     const url = await onCreateLink(title);
+    if (view.isDestroyed) return;
     const result = findPlaceholderLink(view.state.doc, href);
 
     if (!result) {
@@ -57,6 +58,7 @@ const createAndInsertLink = async function (
         )
     );
   } catch (err) {
+    if (view.isDestroyed) return;
     const result = findPlaceholderLink(view.state.doc, href);
     if (!result) {
       return;

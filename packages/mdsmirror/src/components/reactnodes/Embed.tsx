@@ -28,21 +28,12 @@ export default class Embed extends Node {
         {
           tag: "iframe.embed",
           getAttrs: (dom: HTMLIFrameElement) => {
-            const { embeds } = this.editor.props;
+            const embeds: EmbedDescriptor[] = this.options.embeds ?? [];
             const href = dom.getAttribute("src") || "";
-
-            if (embeds) {
-              for (const embed of embeds) {
-                const matches = embed.matcher(href);
-                if (matches) {
-                  return {
-                    href,
-                  };
-                }
-              }
-            }
-
-            return {};
+            // of another site: not one of ours
+            return embeds.some((embed) => embed.matcher(href))
+              ? { href }
+              : false;
           },
         },
         {

@@ -10,6 +10,9 @@ export default class SmartText extends Extension {
   }
 
   inputRules() {
-    return [rightArrow, ellipsis, ...smartQuotes];
+    const rules = [rightArrow, ellipsis, ...smartQuotes];
+    // code is as typed
+    rules.forEach((rule) => (rule.inCodeMark = false));
+    return rules;
   }
 }

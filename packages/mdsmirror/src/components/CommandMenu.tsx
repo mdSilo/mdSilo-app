@@ -118,7 +118,8 @@ class CommandMenu<T extends MenuItem = MenuItem> extends React.Component<
   }
 
   handleKeyDown = (event: KeyboardEvent) => {
-    if (!this.props.isActive) {
+    // composing: the keys are of the input method
+    if (!this.props.isActive || event.isComposing) {
       return;
     }
 
@@ -228,8 +229,8 @@ class CommandMenu<T extends MenuItem = MenuItem> extends React.Component<
       const href = event.currentTarget.value;
       const matches = this.state.insertEmbed.matcher(href);
 
-      if (!matches && this.props.onShowToast) {
-        this.props.onShowToast(
+      if (!matches) {
+        this.props.onShowToast?.(
           this.props.dictionary.embedInvalidLink,
           ToastType.Error
         );

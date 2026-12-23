@@ -6,10 +6,10 @@ export default function isMarkdown(text: string): boolean {
   }
 
   // link-ish
-  if (text.match(/\[[^]+\]\(https?:\/\/\S+\)/gm)) {
-    return true;
-  }
-  if (text.match(/\[[^]+\]\(\/\S+\)/gm)) {
+  // the end of a link, with the start of one anywhere before: looking for both
+  // at once takes the square of the time in a text full of `[`, as JSON
+  const open = text.indexOf("[");
+  if (open >= 0 && /\]\((?:https?:\/)?\/\S+\)/.test(text.slice(open + 2))) {
     return true;
   }
 

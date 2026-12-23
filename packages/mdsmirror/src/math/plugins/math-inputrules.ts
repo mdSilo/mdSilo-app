@@ -11,8 +11,10 @@ import { NodeSelection } from "prosemirror-state";
 
 // ---- Inline Input Rules ------------------------------ //
 
-// simple input rule for inline math
-export const REGEX_INLINE_MATH_DOLLARS: RegExp = /\$(.+)\$/; //new RegExp("\$(.+)\$", "i");
+// as it is read in Markdown: no space at its ends. It must end where the cursor
+// is: the text matched is taken as the one right before
+export const REGEX_INLINE_MATH_DOLLARS: RegExp =
+  /(?<![\\$])\$(?![\s$])((?:[^$\\]|\\[^])*?(?:[^\s$\\]|\\\S))\$$/;
 
 // ---- Block Input Rules ------------------------------- //
 
@@ -26,7 +28,12 @@ export function makeInlineMathInputRule(
   nodeType: NodeType,
   getAttrs?: (match: string[]) => any
 ) {
-  return new InputRule(pattern, (state, match, start, end) => {
+  const toMath: ConstructorParameters<typeof InputRule>[1] = (
+    state,
+    match,
+    start,
+    end
+  ) => {
     const $start = state.doc.resolve(start);
     const index = $start.index();
     const $end = state.doc.resolve(end);
@@ -42,7 +49,8 @@ export function makeInlineMathInputRule(
       end,
       nodeType.create(attrs, nodeType.schema.text(match[1]))
     );
-  });
+  };
+  return new InputRule(pattern, toMath, { inCodeMark: false });
 }
 
 export function makeBlockMathInputRule(

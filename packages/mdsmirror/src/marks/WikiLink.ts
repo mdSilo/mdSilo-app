@@ -2,6 +2,7 @@ import { InputRule } from "prosemirror-inputrules";
 import { MarkSpec, MarkType } from "prosemirror-model";
 import itemLinkRule from "../core/rules/itemlink";
 import wikiLinkRule from "../core/rules/wikilink";
+import { isSafeHref } from "./Link";
 import Mark from "./Mark";
 
 const WIKILINK_INPUT_REGEX = /\[\[([^[|\]\n]+)(\|([^[|\]\n]+))?\]\]$/;
@@ -30,9 +31,7 @@ export default class WikiLink extends Mark {
       toDOM: (node) => {
         const rawHref =
           typeof node.attrs.href === "string" ? node.attrs.href : "";
-        const safeHref = /^\s*(javascript|vbscript|data):/i.test(rawHref)
-          ? "#"
-          : rawHref;
+        const safeHref = isSafeHref(rawHref) ? rawHref : "#";
         return [
           "a",
           {
@@ -59,24 +58,28 @@ export default class WikiLink extends Mark {
 
   inputRules({ type }: { type: MarkType }) {
     return [
-      new InputRule(WIKILINK_INPUT_REGEX, (state, match, start, end) => {
-        const [okay, href, _demi, _alt] = match;
-        const { tr } = state;
+      new InputRule(
+        WIKILINK_INPUT_REGEX,
+        (state, match, start, end) => {
+          const [okay, href, _demi, _alt] = match;
+          const { tr } = state;
 
-        if (okay) {
-          const hrefLink = href.trim(); //.replace(/\s/g, '_');
-          const label = (_alt || href).trim() || href;
-          tr.replaceWith(start, end, this.editor.schema.text(label)).addMark(
-            start,
-            start + label.length,
-            type.create({ href: hrefLink })
-          );
-          // create new use href as title if not existing
-          this.options.onCreateLink && this.options.onCreateLink(hrefLink);
-        }
+          if (okay) {
+            const hrefLink = href.trim(); //.replace(/\s/g, '_');
+            const label = (_alt || href).trim() || href;
+            tr.replaceWith(start, end, this.editor.schema.text(label)).addMark(
+              start,
+              start + label.length,
+              type.create({ href: hrefLink })
+            );
+            // create new use href as title if not existing
+            this.options.onCreateLink && this.options.onCreateLink(hrefLink);
+          }
 
-        return tr;
-      }),
+          return tr;
+        },
+        { inCodeMark: false }
+      ),
     ];
   }
 

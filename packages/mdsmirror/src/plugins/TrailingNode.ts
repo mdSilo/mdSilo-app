@@ -34,7 +34,12 @@ export default class TrailingNode extends Extension {
 
             const { doc, schema, tr } = state;
             const type = schema.nodes[this.options.node];
-            const transaction = tr.insert(doc.content.size, type.create());
+            // a place to type, not an edit: opening a note is not to change it,
+            // and undoing is not to stop at it nor to lose what can be redone
+            const transaction = tr
+              .insert(doc.content.size, type.create())
+              .setMeta("addToHistory", false)
+              .setMeta("viewOnly", true);
             view.dispatch(transaction);
           },
         }),

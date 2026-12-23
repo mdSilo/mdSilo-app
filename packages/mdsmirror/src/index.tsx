@@ -388,6 +388,8 @@ class MsEditor extends React.PureComponent<Props, State> {
         this.contentDir = firstStrongDir(newState.doc);
         this.calculateDir();
       }
+      // no longer what is shown: it may be given back
+      this.lastEmittedValue = undefined;
     }
 
     // pass readOnly changes through to underlying editor instance
@@ -791,7 +793,8 @@ class MsEditor extends React.PureComponent<Props, State> {
     if (!hash) return;
 
     try {
-      const element = document.querySelector(hash);
+      // in this editor: another one may show the same headings
+      const element = this.elementRef.current?.querySelector(hash);
       if (element) element.scrollIntoView({ behavior: "smooth" });
     } catch (err) {
       // querySelector will throw an error if the hash begins with a number

@@ -48,6 +48,16 @@ function noticeIcon(style: string): SVGSVGElement {
   return svg;
 }
 
+/** How deep the notices in a node are nested */
+function nestedNotices(node: ProsemirrorNode): number {
+  let depth = 0;
+  node.forEach((child) => {
+    const own = child.type.name === "container_notice" ? 1 : 0;
+    depth = Math.max(depth, own + nestedNotices(child));
+  });
+  return depth;
+}
+
 export default class Notice extends Node {
   get styleOptions() {
     return Object.entries({
@@ -145,10 +155,14 @@ export default class Notice extends Node {
   }
 
   toMarkdown(state: MarkdownSerializerState, node: ProsemirrorNode) {
-    state.write("\n:::" + (node.attrs.style || "info") + "\n");
+    // longer than those in it, which would close it
+    const marker = ":".repeat(3 + nestedNotices(node));
+    // a line at a time, each with the prefix of the block it is in
+    state.write("\n");
+    state.write(marker + (node.attrs.style || "info") + "\n");
     state.renderContent(node);
     state.ensureNewLine();
-    state.write(":::");
+    state.write(marker);
     state.closeBlock(node);
   }
 
