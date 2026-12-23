@@ -32,13 +32,14 @@ import EditorLookupPopup from "@/writer/LookupPopup";
 import { store, useStore, onStoreHydrated, SidebarTab } from "@/state/store";
 import { hasWindows, shareSettings } from "@/state/windowSync";
 import { flushAll, flushBeforeExit } from "@/shell/flushAll";
+import { keepConflicts } from "@/workspace/outsideChanges";
 import { isTauri, isWeb } from "@/workspace/util";
 import { openWebWorkspace, reportSlowSettings } from "@/workspace/useOpen";
 import FindOrCreateModal from "@/writer/NoteNewModal";
 import SideMenu from "@/shell/SideMenu";
 import { ViewMenuFallback } from "@/shell/ViewMenu";
 import { routeMain } from "@/shell/windows";
-import { useAutoSync } from "@/sync/autoSync";
+import { syncOnExit, useAutoSync } from "@/sync/autoSync";
 import PublishModal from "@/publish/PublishModal";
 import Sidebar from "@/shell/sidebar/Sidebar";
 import Player from "@/player/Player";
@@ -140,7 +141,7 @@ const App = () => {
     };
   }, []);
 
-  // sync every few minutes and on exit, if set
+  // sync every few minutes, if set; on exit: below
   useAutoSync();
 
   // the digest of the feeds, once a day if set: a while after the start,
@@ -168,7 +169,8 @@ const App = () => {
   }, [initDir]);
 
   // closing the window (or quitting from the tray) leaves no time for the
-  // timers of the saves: written first, as in a book window
+  // timers of the saves: written first, as in a book window, then synced if
+  // set. In one listener: the window is destroyed once any of them is done
   useEffect(() => {
     if (!hasWindows) return;
     const unlisten = getCurrentWindow().onCloseRequested(async () => {
@@ -176,6 +178,13 @@ const App = () => {
         await flushBeforeExit();
       } catch (e) {
         console.error("Failed to save before closing:", e);
+      }
+      try {
+        await syncOnExit();
+        // what came in may be of the notes with edits
+        await keepConflicts();
+      } catch (e) {
+        console.error("Failed to sync on exit:", e);
       }
     });
     return () => void unlisten.then((off) => off());

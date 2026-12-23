@@ -81,8 +81,9 @@ function vendor(name: string, prefix: string, filesOf: () => Map<string, string>
       const files = filesOf();
       server.middlewares.use((req, res, next) => {
         const url = decodeURIComponent((req.url ?? '').split('?')[0]);
-        const at = url.indexOf(`/${prefix}`);
-        const file = at >= 0 ? files.get(url.slice(at + prefix.length + 1)) : undefined;
+        // not those of the same path in a package, which Vite serves
+        const from = `${server.config.base}${prefix}`;
+        const file = url.startsWith(from) ? files.get(url.slice(from.length)) : undefined;
         if (!file) return next();
         res.setHeader('Content-Type', MIME[path.extname(file)] ?? 'application/octet-stream');
         fs.createReadStream(file).pipe(res);

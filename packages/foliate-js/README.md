@@ -137,7 +137,7 @@ Note that KF8 files can contain fonts that are zlib-compressed. They need to be 
 
 ### PDF and Other Fixed-Layout Formats
 
-There is a proof-of-concept, highly experimental adapter for [PDF.js](https://mozilla.github.io/pdf.js/), with which you can show PDFs using the same fixed-layout renderer for EPUBs.
+There is a proof-of-concept, highly experimental adapter for [PDF.js](https://mozilla.github.io/pdf.js/), with which you can show PDFs using the same fixed-layout renderer for EPUBs. The vendored version needs Safari 16.4 or later (see `vendor/pdfjs/polyfills.mjs`).
 
 CBZs are similarly handled like fixed-layout EPUBs.
 

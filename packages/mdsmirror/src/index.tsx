@@ -272,6 +272,19 @@ export type Props = {
   onShowToast?: (message: string, code: ToastType) => void;
 };
 
+/** What the nodes drawn by React are drawn with, besides the theme */
+const DRAWN_WITH = [
+  "readOnly",
+  "embeds",
+  "embedsDisabled",
+  "rootPath",
+  "docPath",
+  "protocol",
+  "resolveSrc",
+  "isEditableImage",
+  "onEditImage",
+] as const satisfies readonly (keyof Props)[];
+
 type State = {
   isRTL: boolean;
   isEditorFocused: boolean;
@@ -403,12 +416,13 @@ class MsEditor extends React.PureComponent<Props, State> {
     }
 
     // the nodes drawn by React get no context from here, nor are they updated
-    // by ProseMirror: they are the same nodes
+    // by ProseMirror: they are the same nodes. The callbacks they call are read
+    // from the props then
     const shownTheme = this.shownTheme;
     this.shownTheme = this.theme();
     if (
       shownTheme !== this.shownTheme ||
-      prevProps.readOnly !== this.props.readOnly
+      DRAWN_WITH.some((name) => prevProps[name] !== this.props[name])
     ) {
       this.componentViews.forEach((view) => view.renderElement());
     }

@@ -1,5 +1,5 @@
 import { Mark, Node } from "prosemirror-model";
-import { isPlainURL } from "../marks/Link";
+import { escapeHref, isUrlText, quoteTitle } from "../marks/Link";
 import { inlineMathEnd } from "./rules/math_katex";
 import { tightDelim } from "./rules/tight";
 
@@ -17,6 +17,10 @@ const OPAQUE = "\uFFFC";
 const LINK_START = "\uE000";
 const LINK_END = "\uE001";
 const BEFORE_LINK = /!(?=\uE000)/g;
+// around what is taken as a whole, code or an address: a `$` in it closes a
+// formula opened before, but opens none
+const WHOLE_START = "\uE002";
+const WHOLE_END = "\uE003";
 const PUNCTUATION = /[\p{P}\p{S}\uE000\uE001]/u;
 // `{{title}}` or `{{title|alias}}`, see rules/itemlink
 const ITEM_LINK = /\{\{(?=[^{|}\n]*[^{|}\s][^{|}\n]*(?:\|[^{|}\n]+)?\}\})/g;
@@ -24,15 +28,22 @@ const ITEM_LINK = /\{\{(?=[^{|}\n]*[^{|}\s][^{|}\n]*(?:\|[^{|}\n]+)?\}\})/g;
 // from the start of a line to the end of it or of another one
 const BLOCK_MATH = /(?<=^[ \t]*)\$\$(?=[^]*\$\$[ \t]*$)/gm;
 
+// closed further on
+const COMMENT = /<!--(?=[^]*-->)/g;
+
 /** Whether no whitespace is read in the mark unless escaped */
 export const isTight = (mark: Mark) => ["sub", "sup"].includes(mark.type.name);
 
 const hasMark = (node: Node, name: string) =>
   node.marks.some((mark) => mark.type.name === name);
 
-// of a link written as `<url>`, which is taken as a whole
-const isUrl = (mark: Mark, parent: Node, index: number) =>
-  mark.type.name === "link" && isPlainURL(mark, parent, index, 1);
+// the others have the whitespace at their ends written out of them, see
+// `expelEnclosingWhitespace`
+const KEEPS_SPACES = ["link", "code_inline", "comment_inline", "escape"];
+const expels = (marks: readonly Mark[]) =>
+  marks.some((mark) => !KEEPS_SPACES.includes(mark.type.name));
+
+const whole = (str: string) => WHOLE_START + str + WHOLE_END;
 
 /**
  * The inline content of a block as it is written, before any escape. Each char
@@ -43,23 +54,39 @@ class Source {
   /** the child of a char, and its position there; none for the syntax */
   private from: ([child: number, at: number] | undefined)[] = [];
 
-  /** @param math as seen by the rule of math, which looks into code too */
-  constructor(parent: Node, math: boolean) {
+  /**
+   * @param raw as seen by the rules of math and of comments, which come before
+   * the ones of code, links and marks: they look into their syntax too
+   */
+  constructor(
+    parent: Node,
+    private raw: boolean
+  ) {
     const delimOf = (mark: Mark, start: boolean) => {
-      if (math) return "";
-      if (mark.type.name === "link") return start ? LINK_START : LINK_END;
+      const { name } = mark.type;
+      if (raw) {
+        // code and comments: with their text
+        if (["code_inline", "comment_inline"].includes(name)) return "";
+        if (name !== "link") return OPAQUE;
+        const { href, title } = mark.attrs;
+        return start
+          ? "["
+          : whole(
+              `](${escapeHref(href)}${title ? ` ${quoteTitle(title)}` : ""})`
+            );
+      }
+      if (name === "link") return start ? LINK_START : LINK_END;
       return DELIMS[mark.type.name] ?? OPAQUE;
     };
     let open: readonly Mark[] = [];
 
     const close = (marks: readonly Mark[]) => {
       const closed = [...open].reverse().filter((m) => !m.isInSet(marks));
-      // the whitespace at the ends of a mark is written out of it
-      if (closed.length) {
-        this.beforeSpaces(() =>
-          closed.forEach((mark) => this.addSyntax(delimOf(mark, false)))
-        );
-      }
+      if (!closed.length) return;
+      const add = () =>
+        closed.forEach((mark) => this.addSyntax(delimOf(mark, false)));
+      if (expels(open)) this.beforeSpaces(add);
+      else add();
     };
 
     parent.forEach((node, _, index) => {
@@ -69,18 +96,21 @@ class Source {
       const opened = marks.filter((mark) => !mark.isInSet(open));
       const wasTight = open.some(isTight);
       open = marks;
-      const lead = opened.length ? /^\s*/.exec(text)![0].length : 0;
+      const lead =
+        opened.length && expels(marks) ? /^\s*/.exec(text)![0].length : 0;
       if (lead) this.addText(text.slice(0, lead), index);
       opened.forEach((mark) => this.addSyntax(delimOf(mark, true)));
 
       if (node.type.name === "math_inline") {
-        this.addSyntax(math ? `$${node.textContent.trim()}$` : OPAQUE);
+        this.addSyntax(raw ? `$${node.textContent.trim()}$` : OPAQUE);
       } else if (!node.isText) {
         this.addSyntax(OPAQUE);
-      } else if (hasMark(node, "code")) {
-        this.addSyntax(math ? text : OPAQUE);
-      } else if (marks.some((mark) => isUrl(mark, parent, index))) {
-        this.addSyntax(math ? text : OPAQUE);
+      } else if (hasMark(node, "code_inline")) {
+        this.addSyntax(raw ? whole(`\`${text}\``) : OPAQUE);
+      } else if (hasMark(node, "comment_inline")) {
+        this.addSyntax(raw ? whole(`<!--${text}-->`) : OPAQUE);
+      } else if (isUrlText(parent, index)) {
+        this.addSyntax(raw ? whole(text) : OPAQUE);
       } else if (hasMark(node, "escape")) {
         // its first char is escaped anyway
         this.addText(OPAQUE + text.slice(1), index, lead);
@@ -128,6 +158,8 @@ class Source {
       // a space, which is seen only by the rule of superscripts
       const opaque =
         str[i] === "\\" ||
+        // not of a link: they are escaped
+        (this.raw && /[[\]]/.test(str[i])) ||
         (str[i - 1] === "\\" && /\s\S/.test(str.slice(i, i + 2)));
       this.chars.push(opaque ? OPAQUE : str[i]);
       this.from.push([child, i]);
@@ -216,7 +248,9 @@ function delimPairs(src: string, delim: string): [number, number][] {
 /** The `$` read as a pair, with a formula in it or nothing */
 function mathPairs(src: string): [number, number][] {
   const pairs: [number, number][] = [];
-  for (let i = src.indexOf("$"); i >= 0; i = src.indexOf("$", i + 1)) {
+  for (let i = 0; i < src.length; i++) {
+    if (src[i] === WHOLE_START) i = src.indexOf(WHOLE_END, i);
+    if (src[i] !== "$") continue;
     const end = inlineMathEnd(src, i);
     if (end < 0) continue;
     pairs.push([i, end]);
@@ -263,6 +297,13 @@ function findEscapes(parent: Node): Escapes {
       settle(source, (src) => delimPairs(src, delim));
     }
     for (const { index } of source.toString().matchAll(ITEM_LINK)) {
+      source.escape(index, escapes);
+    }
+  }
+
+  if (text.includes("<!--")) {
+    const source = new Source(parent, true);
+    for (const { index } of source.toString().matchAll(COMMENT)) {
       source.escape(index, escapes);
     }
   }

@@ -1,3 +1,4 @@
+import { act } from "@testing-library/react";
 import { EditorView } from "prosemirror-view";
 import { renderEditor } from "./testUtils";
 
@@ -45,4 +46,20 @@ describe("a mousedown in the editor", () => {
     expect(view.hasFocus()).toBe(true);
     expect(scroller.scrollTop).toBe(300);
   });
+});
+
+test("in the caption of an image, being edited", async () => {
+  const view = setup("![cap](https://a.b/c.png)");
+  await act(async () => undefined);
+  const caption = view.dom.querySelector<HTMLElement>(".caption")!;
+  caption.focus();
+  expect(document.activeElement).toBe(caption);
+  expect(mousedown(view, ".caption").defaultPrevented).toBe(false);
+  expect(document.activeElement).toBe(caption);
+});
+
+test("on the buttons of a code block", () => {
+  const view = setup("```js\nconst a = 1;\n```");
+  expect(mousedown(view, ".code-block button").defaultPrevented).toBe(false);
+  expect(view.posAtCoords).not.toHaveBeenCalled();
 });

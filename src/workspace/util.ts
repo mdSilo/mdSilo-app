@@ -79,6 +79,12 @@ export const movedPath = (
       ? to + path.slice(from.length)
       : undefined;
 
+/** Whether a path, with `/`, is of something in the dir. */
+export const isInDir = (path: string, dir: string): boolean => {
+  const root = normalizeSlash(dir);
+  return path.startsWith(root === "/" ? "/" : `${root}/`);
+};
+
 /** The absolute path of a path stored relative to dir; absolute as is. */
 export const fromWorkspacePath = (dir: string, path: string): string =>
   !path || isAbsolutePath(path)

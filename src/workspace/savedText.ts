@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
+import { movedPath } from "./util";
 
 /**
  * What the files of the notes open are known to hold, by path: as read, or as
@@ -35,6 +36,22 @@ export const setConflict = (path: string, conflict?: NoteConflict) =>
     else delete next[path];
     return { conflicts: next };
   });
+
+/**
+ * A file or dir renamed or moved: the notes to be asked about are at their new
+ * paths, or a choice would write the file at the old one again.
+ */
+export function moveConflicts(from: string, to: string) {
+  for (const [path, conflict] of Object.entries(
+    useNoteConflicts.getState().conflicts,
+  )) {
+    const moved = movedPath(path, from, to);
+    // one there already: its text is not to be lost either
+    if (!moved || moved === path || conflictOf(moved)) continue;
+    setConflict(moved, conflict);
+    setConflict(path);
+  }
+}
 
 /** The text of the file now, undefined if it is gone or can not be read. */
 export async function readText(path: string): Promise<string | undefined> {

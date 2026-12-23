@@ -23,13 +23,11 @@ const REPORT = { committed: false, pulled: [], pushed: false, conflicts: [] };
 async function load() {
   enterTauri();
   const invoke = (await import("@tauri-apps/api/core")).invoke as Mock;
-  const { getCurrentWindow } = await import("@tauri-apps/api/window");
   const { store } = await import("@/state/store");
   const autoSync = await import("./autoSync");
   const { useSyncState } = await import("./syncWorkspace");
   return {
     invoke,
-    win: getCurrentWindow() as unknown as Record<string, Mock>,
     store,
     useSyncState,
     ...autoSync,
@@ -69,26 +67,17 @@ describe("automatic sync", () => {
     unmount();
   });
 
-  test("on exit: the window waits for the sync", async () => {
-    const { invoke, win, store, useAutoSync } = await load();
+  test("on exit: synced if the settings say so", async () => {
+    const { invoke, store, syncOnExit } = await load();
     mockInvoke(invoke, { sync_info: SET_UP, sync_run: REPORT });
-    let onClose: (() => Promise<void>) | undefined;
-    const off = vi.fn();
-    win.onCloseRequested = vi.fn(async (handler: () => Promise<void>) => {
-      onClose = handler;
-      return off;
-    });
     store.getState().setInitDir(WS);
-    store.getState().setSyncSettings({ interval: 0, onExit: true });
-    const { unmount } = renderHook(() => useAutoSync());
-    await vi.waitFor(() => expect(onClose).toBeDefined());
-
-    await onClose!();
-    expect(runs(invoke)).toBe(1);
-
     store.getState().setSyncSettings({ interval: 0, onExit: false });
-    await vi.waitFor(() => expect(off).toHaveBeenCalled());
-    unmount();
+    await syncOnExit();
+    expect(runs(invoke)).toBe(0);
+
+    store.getState().setSyncSettings({ interval: 0, onExit: true });
+    await syncOnExit();
+    expect(runs(invoke)).toBe(1);
   });
 
   test("on exit: the sync running first, then the last edits", async () => {

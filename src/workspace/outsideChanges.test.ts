@@ -8,7 +8,7 @@ import {
   type Mock,
 } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import { store } from "@/state/store";
+import { NoteMap, store } from "@/state/store";
 import { makeNote, mockInvoke } from "@/testUtils";
 import { cancelSave, flushSave, scheduleSave } from "./pendingSaves";
 import { useNoteReloads } from "./noteReloads";
@@ -39,7 +39,21 @@ beforeEach(() => {
       disk[filePath] = text;
       return true;
     },
-    get_file_meta: () => ({ file_name: "", is_file: true }),
+    get_basename: ({ filePath }: { filePath: string }) => [
+      filePath.slice(filePath.lastIndexOf("/") + 1),
+      false,
+    ],
+    get_parent_dir: ({ path }: { path: string }) =>
+      path.slice(0, path.lastIndexOf("/")),
+    get_file_meta: ({ filePath }: { filePath: string }) => ({
+      file_path: filePath,
+      file_name: filePath.slice(filePath.lastIndexOf("/") + 1),
+      file_text: disk[filePath],
+      is_file: true,
+      is_dir: false,
+      created: { secs_since_epoch: 1 },
+      last_modified: { secs_since_epoch: 1 },
+    }),
   });
   const note = makeNote({ id: P, file_path: P, title: "Open", content: "old" });
   store.getState().upsertNote(note);
@@ -134,6 +148,67 @@ describe("the choice", () => {
     await resolveConflict(P, "mine");
     expect(disk[P]).toBe("outside 2");
     expect(conflictOf(P)).toEqual({ mine: "mine", theirs: "outside 2" });
+  });
+
+  test("mine, but it can not be written: still asked", async () => {
+    const now = conflictOf(P);
+    (invoke as Mock).mockImplementation(async (cmd: string) => {
+      if (cmd === "write_file") throw new Error("full");
+      return cmd === "read_file" ? disk[P] : true;
+    });
+    const seen: unknown[] = [];
+    const stop = useNoteConflicts.subscribe((s) => seen.push(s.conflicts[P]));
+    await expect(resolveConflict(P, "mine")).rejects.toThrow("full");
+    stop();
+    expect(conflictOf(P)).toEqual(now);
+    expect(seen).toEqual([]);
+    // and not written over by a save
+    scheduleSave(P, "mine 2");
+    await flushSave(P);
+    expect(conflictOf(P)).toEqual({ mine: "mine 2", theirs: "outside" });
+  });
+
+  test("chosen twice at once, and the app closing: one copy", async () => {
+    await Promise.all([
+      resolveConflict(P, "both"),
+      resolveConflict(P, "both"),
+      keepConflicts(),
+    ]);
+    expect(copies()).toHaveLength(1);
+  });
+
+  test("both, another workspace open: the copy is not listed in it", async () => {
+    store.setState({ notes: NoteMap.EMPTY, currentNote: {}, initDir: "/b" });
+    await resolveConflict(P, "both");
+    expect(copies()).toHaveLength(1);
+    expect(store.getState().notes.keys()).toEqual([]);
+    store.setState({ initDir: undefined });
+  });
+
+  test("both, the root of the disk open: the copy is listed", async () => {
+    store.setState({ notes: NoteMap.EMPTY, currentNote: {}, initDir: "/" });
+    await resolveConflict(P, "both");
+    expect(store.getState().notes.keys()).toEqual(copies());
+    store.setState({ initDir: undefined });
+  });
+
+  test("the app closes, a copy fails: the others are kept", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    disk["/gone/A.md"] = "x";
+    useNoteConflicts.setState(({ conflicts }) => ({
+      conflicts: { "/gone/A.md": { mine: "a", theirs: "x" }, ...conflicts },
+    }));
+    const write = (invoke as Mock).getMockImplementation()!;
+    (invoke as Mock).mockImplementation(async (cmd, args) => {
+      if (cmd === "write_file" && args.filePath.startsWith("/gone/"))
+        throw new Error("no dir");
+      return write(cmd, args);
+    });
+    await keepConflicts();
+    expect(copies()).toHaveLength(1);
+    expect(conflictOf("/gone/A.md")?.mine).toBe("a");
+    setConflict("/gone/A.md");
+    err.mockRestore();
   });
 
   test("theirs", async () => {

@@ -1,12 +1,55 @@
-import { NodeType } from "prosemirror-model";
-import { wrapInList, liftListItem } from "prosemirror-schema-list";
-import { EditorState } from "prosemirror-state";
+import { Fragment, Node, NodeType } from "prosemirror-model";
+import { wrapInList } from "prosemirror-schema-list";
+import { EditorState, TextSelection } from "prosemirror-state";
 import { findParentNode } from "prosemirror-utils";
 import clearNodes from "./clearNodes";
+import liftItem from "./liftItem";
 import { chainTransactions } from "../helper";
-import itemTypes from "../queries/itemTypes";
 import isList from "../queries/isList";
 import { Dispatch } from "../../types";
+
+/**
+ * Put the items `from` to `to` of a list in one of the other type, between the
+ * items before and after. All is kept where it is: what is in the items, the
+ * list or the quote which the list is in.
+ */
+function changeItems(
+  state: EditorState,
+  list: { pos: number; node: Node },
+  [from, to]: [number, number],
+  listType: NodeType
+) {
+  const { tr, schema, selection } = state;
+  const { node, pos } = list;
+  const itemType =
+    listType === schema.nodes.checkbox_list
+      ? schema.nodes.checkbox_item
+      : schema.nodes.list_item;
+  const before: Node[] = [];
+  const changed: Node[] = [];
+  const after: Node[] = [];
+  node.forEach((item, _, i) => {
+    if (i < from) before.push(item);
+    else if (i > to) after.push(item);
+    // a task among them is done still
+    else if (item.type === itemType) changed.push(item);
+    else changed.push(itemType.create(null, item.content, item.marks));
+  });
+  const lists = [
+    ...(before.length ? [node.copy(Fragment.from(before))] : []),
+    listType.create(null, changed),
+    ...(after.length ? [node.copy(Fragment.from(after))] : []),
+  ];
+  tr.replaceWith(pos, pos + node.nodeSize, lists);
+  // the end of the list before and the start of the new one
+  const moved = before.length ? 2 : 0;
+  return tr.setSelection(
+    TextSelection.between(
+      tr.doc.resolve(selection.anchor + moved),
+      tr.doc.resolve(selection.head + moved)
+    )
+  );
+}
 
 export default function toggleList(listType: NodeType) {
   return (state: EditorState, dispatch?: Dispatch) => {
@@ -25,7 +68,7 @@ export default function toggleList(listType: NodeType) {
 
     if (range.depth >= 1 && parentList && range.depth - parentList.depth <= 1) {
       if (parentList.node.type === listType) {
-        return liftListItem(itemTypes(schema))(state, dispatch);
+        return liftItem(schema)(state, dispatch);
       }
 
       if (
@@ -39,6 +82,24 @@ export default function toggleList(listType: NodeType) {
           dispatch(tr);
         }
 
+        return true;
+      }
+
+      // the text of an item, or several items: wrapped as they are, they would
+      // go into the item before, as the lists may have the same items
+      const { depth } = parentList;
+      if (
+        range.depth === depth ||
+        (range.depth === depth + 1 && range.startIndex === 0)
+      ) {
+        dispatch?.(
+          changeItems(
+            state,
+            parentList,
+            [$from.index(depth), $to.index(depth)],
+            listType
+          ).scrollIntoView()
+        );
         return true;
       }
     }

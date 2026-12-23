@@ -14,6 +14,11 @@ Unreleased
 - Editor: Fewer backslashes: `-5`, `#tag` or `:smile:` at the start of a line is saved as typed, so an old note may change a little when saved
 - Editor: Paste an image, or drop image files into a note: saved in `assets/`
 - Fix: Open File showed an empty sidebar, without the files opened
+- Reader: PDFs need Safari 16.4 or later on macOS and iOS (macOS 11 and 12: update Safari)
+- Fix: Text which looks like Markdown stays a text when the note is opened again in more cases: `$` next to code, links or bold text, `#`, `-` or `===` on a new line after a marked text, `<!--` and `$$` closed in another paragraph
+- Fix: Changing the type of a list at its second item or after put the item into the one before; a plain item in a list of tasks can be lifted out
+- Fix: Music (ABC) played on after its block was changed or the note closed
+- Fix: Sync on exit could be cut off by the window closing
 - Fix: Opening again the file or folder of the note open showed an empty editor, where nothing typed was saved. The note is shown again; opening another folder leaves it
 - Fix: Files dropped where they can't be used are no longer opened by the browser in a new tab (web version)
 - Editor: A click in the empty space below the text puts the cursor at its end

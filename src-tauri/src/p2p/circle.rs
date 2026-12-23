@@ -463,11 +463,17 @@ impl Invite {
     if checksum(content) != *sum {
       return Err(bad());
     }
-    if *format != INVITE_FORMAT {
+    if *format > INVITE_FORMAT {
       return Err("This invite was made by a newer version of mdSilo".into());
     }
-    let mut compact: CompactInvite =
-      postcard::from_bytes(compact).map_err(|_| bad())?;
+    if *format != INVITE_FORMAT {
+      return Err(bad());
+    }
+    let (mut compact, rest): (CompactInvite, _) =
+      postcard::take_from_bytes(compact).map_err(|_| bad())?;
+    if !rest.is_empty() {
+      return Err(bad());
+    }
     compact.peers.truncate(MAX_INVITE_PEERS);
     let (circle, secret) = match compact.access {
       Access::Write(key) => (SecretKey::from_bytes(&key).public(), Some(hex(&key))),
@@ -2238,6 +2244,16 @@ pub mod tests {
     bytes.extend(checksum(&bytes));
     let newer = format!("{INVITE_PREFIX}{}", base64.encode(bytes));
     assert!(Invite::decode(&newer).unwrap_err().contains("newer"));
+    // of no format there was, or with more after it: not an invite
+    let text = member.encode().unwrap();
+    let whole = base64.decode(&text[INVITE_PREFIX.len()..]).unwrap();
+    let content = &whole[..whole.len() - INVITE_CHECKSUM];
+    for content in [vec![0, 1, 2], vec![1, 1, 2], [content, &[0]].concat()] {
+      let mut bytes = content;
+      bytes.extend(checksum(&bytes));
+      let text = format!("{INVITE_PREFIX}{}", base64.encode(bytes));
+      assert!(Invite::decode(&text).unwrap_err().contains("not an invite"));
+    }
   }
 
   #[test]

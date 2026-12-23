@@ -1160,17 +1160,22 @@ impl P2p {
   }
 }
 
+/// The least width of a QR code with the logo, in modules: of version 3
+const MIN_LOGO_WIDTH: usize = 29;
+
 /// A QR code of the text, e.g. a share code: SVG.
 #[tauri::command]
 pub fn p2p_qr(text: String) -> Result<String> {
   use qrcode::{EcLevel, QrCode};
-  // the logo in the middle hides some modules: only with a level that
-  // recovers them; a code too long for that is plain, on the lowest level
+  // the logo in the middle hides under 3% of the code: Q recovers it, with
+  // fewer and larger modules than H. A code too long for that is plain, on the
+  // lowest level; one too small too, the logo would hide too much of its data
   let (code, logo) =
-    match QrCode::with_error_correction_level(text.as_bytes(), EcLevel::H)
-      .or_else(|_| QrCode::with_error_correction_level(text.as_bytes(), EcLevel::Q))
-    {
-      Ok(code) => (code, true),
+    match QrCode::with_error_correction_level(text.as_bytes(), EcLevel::Q) {
+      Ok(code) => {
+        let logo = code.width() >= MIN_LOGO_WIDTH;
+        (code, logo)
+      }
       Err(_) => (
         QrCode::with_error_correction_level(text.as_bytes(), EcLevel::L)
           .map_err(|e| e.to_string())?,
@@ -1196,10 +1201,11 @@ fn with_logo(svg: &str) -> String {
     return svg.to_string();
   };
   // the tile fits the drawing, narrower than the logo's own canvas, with 1%
-  // around it: under 3% of the QR code hidden
+  // around it: under 3% of the QR code hidden. The modules are drawn without
+  // antialiasing, which the logo would inherit
   format!(
-    "{}<rect x=\"43.25%\" y=\"40.75%\" width=\"13.5%\" height=\"18.5%\" rx=\"1.5%\" fill=\"#fff\"/>\
-     <svg x=\"40%\" y=\"40%\" width=\"20%\" height=\"20%\" viewBox=\"0 0 512 512\">{inner}</svg>{}",
+    "{}<g shape-rendering=\"auto\"><rect x=\"43.25%\" y=\"40.75%\" width=\"13.5%\" height=\"18.5%\" rx=\"1.5%\" fill=\"#fff\"/>\
+     <svg x=\"40%\" y=\"40%\" width=\"20%\" height=\"20%\" viewBox=\"0 0 512 512\">{inner}</svg></g>{}",
     &svg[..end],
     &svg[end..]
   )
@@ -1270,13 +1276,18 @@ mod tests {
 
   #[test]
   fn makes_qr_codes_on_white() {
-    let svg = p2p_qr("mdsilo:blobabc".into()).unwrap();
+    let svg = p2p_qr(format!("mdsilo:blob{}", "a".repeat(200))).unwrap();
     assert!(svg.contains("<svg"));
     // light by itself, on any theme: scanned
     assert!(svg.contains("fill=\"#fff\""));
     // the logo in the middle
     assert!(svg.contains("#34A853"));
     assert!(svg.trim_end().ends_with("</svg>"));
+    // its curves are smooth, unlike the modules
+    assert!(svg.contains("<g shape-rendering=\"auto\"><rect"));
+    // too small to hide a part of it: plain
+    let short = p2p_qr("mdsilo".into()).unwrap();
+    assert!(short.contains("<svg") && !short.contains("#34A853"));
     // too long for a level that recovers what the logo hides: plain
     let long = p2p_qr("x".repeat(2000)).unwrap();
     assert!(!long.contains("#34A853"));

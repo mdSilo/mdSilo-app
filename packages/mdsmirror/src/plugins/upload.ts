@@ -45,8 +45,11 @@ const uploadPlugin = (getOptions: () => Options) =>
           }
 
           const insert = (files: File[]) => {
-            const { $from, empty } = view.state.selection;
-            if (!empty && !$from.parent.type.spec.code) {
+            const { $from, $to, empty } = view.state.selection;
+            // the code selected in a block stays: the image goes after it
+            const isInCode =
+              $from.parent.type.spec.code && $from.sameParent($to);
+            if (!empty && !isInCode) {
               view.dispatch(view.state.tr.deleteSelection());
             }
             const pos = imagePos(view.state, view.state.selection.from);
@@ -62,7 +65,10 @@ const uploadPlugin = (getOptions: () => Options) =>
             event.preventDefault();
             clipboardImages().then(
               (files) => {
-                if (files.length && !view.isDestroyed) insert(files);
+                // may be read-only by now
+                if (files.length && !view.isDestroyed && view.editable) {
+                  insert(files);
+                }
               },
               // empty, or not allowed to read it
               () => undefined

@@ -44,7 +44,7 @@ Everything is a plain file in a folder you choose: Markdown for notes and annota
 
 - **Book reader** for EPUB, PDF, MOBI/AZW3, FB2 and CBZ; TXT, Markdown and HTML are converted to EPUB on import. Paging or scrolling, page colors, your own fonts (and a CJK font), margins, footnotes, image and table viewer, a reading ruler
 - **Vertical writing**: read Chinese, Japanese or Korean top to bottom, right to left, with a classic double border; or set any book horizontal, right to left
-- **Comics and PDFs**: zoom, one or two pages, a webtoon strip, right-to-left pages for manga
+- **Comics and PDFs**: zoom, one or two pages, a webtoon strip, right-to-left pages for manga. PDFs need Safari 16.4 or later where the system webview is Safari's (macOS, iOS)
 - **Highlight, write notes, bookmark**: a toolbar on the text you select (highlight, note, look up, translate, read aloud, quote, link, new issue), handles to change the range; all kept as a Markdown file next to the book (`Foo.epub.md`), a note like any other: editable, searchable, linkable
 - **Look up as you read**: your dictionaries in your order (Wiktionary, Wikipedia, Urban Dictionary, Merriam-Webster, sites you add, MDict files), with pronunciations, in books and notes
 - **Translate and listen**: translate a selection, or the whole book as you read (beside the text or in its place) and save it as a translated EPUB; read aloud with the voices of your system, Piper, Azure or an OpenAI-like service

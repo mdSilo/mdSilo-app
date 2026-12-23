@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { store } from "@/state/store";
 import { isBookWindow } from "@/state/windowKind";
 import { isBookFile } from "@/reader/document";
+import { moveConflicts } from "./savedText";
 import { fromWorkspacePath, movedPath, normalizeSlash } from "./util";
 
 /**
@@ -48,6 +49,8 @@ let queue: Promise<void> = Promise.resolve();
 
 /** Follow a rename, after the ones before. */
 export function followRename(from: string, to: string): Promise<void> {
+  // at once: the links may take a while, and the user may choose meanwhile
+  moveConflicts(normalizeSlash(from), normalizeSlash(to));
   const next = queue.then(() =>
     follow(normalizeSlash(from), normalizeSlash(to)),
   );

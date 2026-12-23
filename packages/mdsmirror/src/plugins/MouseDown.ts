@@ -18,6 +18,22 @@ function focusInPlace(view: EditorView) {
   }
 }
 
+// what takes the mouse by itself: the fields, the buttons, the player of a
+// score, a chart
+const FIELDS =
+  "select, input, textarea, button, .abcjs-audio-wrapper, .echarts-diagram-wrapper";
+
+/** Whether it is in a text edited by itself, e.g. the caption of an image */
+function isOwnEditable(target: Element, view: EditorView) {
+  const editable = target.closest("[contenteditable]");
+  return (
+    !!editable &&
+    editable !== view.dom &&
+    view.dom.contains(editable) &&
+    editable.getAttribute("contenteditable") !== "false"
+  );
+}
+
 /**
  * Since prosemirror-view 1.43 the editor selects with the mouse by itself: on
  * a mousedown it takes the focus and prevents the default. That is not for the
@@ -38,7 +54,8 @@ export default class MouseDown extends Extension {
             mousedown: (view, event) => {
               if (
                 event.target instanceof Element &&
-                event.target.closest("select, input, textarea")
+                (event.target.closest(FIELDS) ||
+                  isOwnEditable(event.target, view))
               ) {
                 // not for the editor, and its default is kept
                 return true;

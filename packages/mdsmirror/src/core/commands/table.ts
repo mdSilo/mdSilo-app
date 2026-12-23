@@ -174,12 +174,15 @@ export function exportTable({
 
 /** The number in a cell: `1,000`, `$5`, `20%`; 0 if empty, NaN if not one */
 const numberOf = (text: string) =>
-  Number(
-    text
-      .replace(/^([-+]?)[$€£¥]/, "$1")
-      .replace(/%$/, "")
-      .replace(/,(?=\d{3}(?:\D|$))/g, "")
-  );
+  // a sign alone, `$`, is not one
+  text && !/\d/.test(text)
+    ? NaN
+    : Number(
+        text
+          .replace(/^([-+]?)[$€£¥]/, "$1")
+          .replace(/%$/, "")
+          .replace(/,(?=\d{3}(?:\D|$))/g, "")
+      );
 
 export function sortTable({
   index,

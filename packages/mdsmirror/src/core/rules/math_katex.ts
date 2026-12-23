@@ -15,9 +15,9 @@ import type { MarkdownIt, StateBlock, StateInline } from "markdown-it";
 
 // Test if potential opening or closing delimieter
 // Assumes that there is a "$" at state.src[pos]
-function isValidDelim(src: string, pos: number) {
+function isValidDelim(src: string, pos: number, max: number) {
   const prevChar = pos > 0 ? src.charCodeAt(pos - 1) : -1;
-  const nextChar = pos + 1 < src.length ? src.charCodeAt(pos + 1) : -1;
+  const nextChar = pos + 1 < max ? src.charCodeAt(pos + 1) : -1;
   let can_open = true,
     can_close = true;
 
@@ -40,21 +40,54 @@ function isValidDelim(src: string, pos: number) {
   };
 }
 
+const isEscaped = (src: string, pos: number) => {
+  let first = pos;
+  while (src[first - 1] === "\\") first -= 1;
+  return (pos - first) % 2 === 1;
+};
+
+/**
+ * Whether the text of a link ends between: `](`, its `[` before `from`. The
+ * formula would take the address: `[for $5](https://a.b/$c)`.
+ */
+function endsLinkText(src: string, from: number, to: number) {
+  let depth = 0;
+  for (let i = from; i < to; i++) {
+    if (src[i] === "[" && !isEscaped(src, i)) depth++;
+    else if (src[i] === "]" && !isEscaped(src, i)) {
+      if (depth > 0) depth--;
+      else if (src[i + 1] === "(") {
+        let closed = 0;
+        for (let k = from - 1; k >= 0; k--) {
+          if (src[k] === "]" && !isEscaped(src, k)) closed++;
+          else if (src[k] === "[" && !isEscaped(src, k) && --closed < 0)
+            return true;
+        }
+        return false;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Where the formula opened by the `$` at `pos` is closed; -1 if it is none, the
- * next char if it is empty.
+ * next char if it is empty. Not looked for from `max` on, e.g. after a link text.
  */
-export function inlineMathEnd(src: string, pos: number): number {
-  if (!isValidDelim(src, pos).can_open) return -1;
+export function inlineMathEnd(
+  src: string,
+  pos: number,
+  max = src.length
+): number {
+  if (!isValidDelim(src, pos, max).can_open) return -1;
   let end = pos;
-  while ((end = src.indexOf("$", end + 1)) !== -1) {
-    // Found potential $, look for escapes: it is one if they are even
-    let first = end;
-    while (src[first - 1] === "\\") {
-      first -= 1;
-    }
-    if ((end - first) % 2 === 0) {
-      return end === pos + 1 || isValidDelim(src, end).can_close ? end : -1;
+  while ((end = src.indexOf("$", end + 1)) !== -1 && end < max) {
+    if (!isEscaped(src, end)) {
+      if (end === pos + 1) return end;
+      return isValidDelim(src, end, max).can_close &&
+        !endsLinkText(src, pos + 1, end)
+        ? end
+        : -1;
     }
   }
   return -1;
@@ -68,7 +101,7 @@ function math_inline(state: StateInline, silent: boolean) {
   }
 
   const start = state.pos + 1;
-  const match = inlineMathEnd(state.src, state.pos);
+  const match = inlineMathEnd(state.src, state.pos, state.posMax);
 
   // No valid closing delimiter found.  Consume $ and continue.
   if (match === -1) {

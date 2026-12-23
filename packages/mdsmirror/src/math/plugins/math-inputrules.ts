@@ -9,6 +9,8 @@ import { NodeSelection } from "prosemirror-state";
 
 ////////////////////////////////////////////////////////////
 
+type Handler = ConstructorParameters<typeof InputRule>[1];
+
 // ---- Inline Input Rules ------------------------------ //
 
 // as it is read in Markdown: no space at its ends. It must end where the cursor
@@ -28,12 +30,7 @@ export function makeInlineMathInputRule(
   nodeType: NodeType,
   getAttrs?: (match: string[]) => any
 ) {
-  const toMath: ConstructorParameters<typeof InputRule>[1] = (
-    state,
-    match,
-    start,
-    end
-  ) => {
+  const toMath: Handler = (state, match, start, end) => {
     const $start = state.doc.resolve(start);
     const index = $start.index();
     const $end = state.doc.resolve(end);
@@ -58,7 +55,7 @@ export function makeBlockMathInputRule(
   nodeType: NodeType,
   getAttrs?: (match: string[]) => any
 ) {
-  return new InputRule(pattern, (state, match, start, end) => {
+  const toMath: Handler = (state, match, start, end) => {
     const $start = state.doc.resolve(start);
     const attrs = getAttrs instanceof Function ? getAttrs(match) : getAttrs;
     if (
@@ -74,5 +71,6 @@ export function makeBlockMathInputRule(
     return tr.setSelection(
       NodeSelection.create(tr.doc, tr.mapping.map($start.pos - 1))
     );
-  });
+  };
+  return new InputRule(pattern, toMath, { inCodeMark: false });
 }

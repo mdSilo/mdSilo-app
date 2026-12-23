@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useT } from "@/i18n";
 import { BaseModal } from "@/ui/BaseModal";
 import {
@@ -15,10 +15,13 @@ export default function NoteConflictPrompt() {
   const t = useT();
   const path = useNoteConflicts((s) => Object.keys(s.conflicts)[0]);
   const [busy, setBusy] = useState(false);
+  // at once, not at the next render: a click outside closes twice
+  const choosing = useRef(false);
   const [error, setError] = useState("");
 
   const choose = async (choice: ConflictChoice) => {
-    if (!path || busy) return;
+    if (!path || choosing.current) return;
+    choosing.current = true;
     setBusy(true);
     setError("");
     try {
@@ -26,6 +29,7 @@ export default function NoteConflictPrompt() {
     } catch (e) {
       setError(String(e));
     } finally {
+      choosing.current = false;
       setBusy(false);
     }
   };

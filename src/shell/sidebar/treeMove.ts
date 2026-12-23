@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { joinPath, normalizeSlash, renameFile } from "@/workspace/util";
 import { flushSave } from "@/workspace/pendingSaves";
+import { moveConflicts } from "@/workspace/savedText";
 import { t } from "@/i18n";
 
 /** Parent dir of the path, by the path only. */
@@ -42,5 +43,8 @@ export const moveIntoDir = async (
   }
   // move the notes with all their changes
   await flushSave();
-  return (await renameFile(src, tarPath)) ? tarPath : undefined;
+  if (!(await renameFile(src, tarPath))) return undefined;
+  // not later, as the watcher tells the move
+  moveConflicts(src, tarPath);
+  return tarPath;
 };

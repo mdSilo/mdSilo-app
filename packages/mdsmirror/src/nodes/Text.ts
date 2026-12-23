@@ -1,6 +1,6 @@
 import { Node as ProsemirrorNode, NodeSpec } from "prosemirror-model";
 import { MarkdownSerializerState, textAround } from "../core/mdSerializer";
-import { isPlainURL } from "../marks/Link";
+import { isUrlText } from "../marks/Link";
 import Node from "./Node";
 
 export default class Text extends Node {
@@ -20,13 +20,8 @@ export default class Text extends Node {
     parent?: ProsemirrorNode,
     index?: number
   ) {
-    const link = node.marks.find((mark) => mark.type.name === "link");
     // `<url>` has no escapes: a backslash would be of the url
-    const isUrl =
-      !!link &&
-      !!parent &&
-      index !== undefined &&
-      isPlainURL(link, parent, index, 1);
+    const isUrl = !!parent && index !== undefined && isUrlText(parent, index);
     state.text(
       node.text || "",
       isUrl ? false : undefined,

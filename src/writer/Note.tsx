@@ -54,6 +54,7 @@ import { invalidName } from "@/workspace/renamePath";
 import FileAPI from "@/workspace/files";
 import { writeFile, deleteFile } from "@/workspace/write";
 import { scheduleSave, flushSave } from "@/workspace/pendingSaves";
+import { conflictOf } from "@/workspace/savedText";
 import { reloadsOf } from "@/workspace/noteReloads";
 // what the files of the notes open hold, for the saves
 import "@/workspace/outsideChanges";
@@ -338,6 +339,11 @@ function Note(props: Props) {
       }
       // flush pending edits before renaming on disk
       await flushSave(noteId);
+      // not saved, changed outside: the user is asked first, not renamed
+      if (conflictOf(noteId)) {
+        setTitleRev((n) => n + 1);
+        return;
+      }
       await openFilePath(noteId, false);
       const oldPath = noteId;
       const dirPath = await getDirPath(oldPath);
@@ -498,9 +504,15 @@ function Note(props: Props) {
     if (!editor || rawMode !== "wysiwyg" || readMode) return;
     const images: string[] = [];
     for (const path of paths) {
-      const { src } = await attachPath(path);
-      images.push(`![](${src.replace(/\(/g, "%28").replace(/\)/g, "%29")})`);
+      try {
+        const { src } = await attachPath(path);
+        images.push(`![](${src.replace(/\(/g, "%28").replace(/\)/g, "%29")})`);
+      } catch (e) {
+        // the other images are inserted all the same
+        onEditorMessage(e instanceof Error ? e.message : String(e), "error");
+      }
     }
+    if (!images.length) return;
     // another note may be shown by now
     if (editorInstance.current === editor)
       editor.insertMarkdown(images.join("\n\n"), at);

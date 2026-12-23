@@ -45,6 +45,10 @@ describe("sorting a table", () => {
     expect(await sorted(["20%", "3%"], "asc")).toEqual(["3%", "20%"]);
   });
 
+  test("a sign alone is a text, not 0", async () => {
+    expect(await sorted(["$", "-5", "3"], "asc")).toEqual(["-5", "$", "3"]);
+  });
+
   test("text, with the numbers in it", async () => {
     // not the number 2024 for each
     expect(

@@ -28,8 +28,8 @@ devlog.md
 tsconfig.tsbuildinfo
 plan-draft.md
 docs/roadmap.md
-# the Chinese version of docs/p2p-sharing.md, kept in sync, local only
 docs/p2p-sharing.zh-CN.md
 audit-report.md
 audit-p2p.md
 audit-mdsmirror.md
+audit-mdsmirror-fix.md

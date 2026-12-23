@@ -191,9 +191,10 @@ export default class Image extends Node {
   };
 
   handleMouseDown = (ev: React.MouseEvent<HTMLParagraphElement>) => {
+    // not for the editor: it would take the focus from the caption
+    ev.stopPropagation();
     if (document.activeElement !== ev.currentTarget) {
       ev.preventDefault();
-      ev.stopPropagation();
       ev.currentTarget.focus();
     }
   };

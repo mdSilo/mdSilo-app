@@ -164,6 +164,26 @@ describe("useOpen (tauri)", () => {
       expect(closed).toEqual([]);
     });
 
+    test("failing to show again: the error of the opening is thrown", async () => {
+      const err = vi.spyOn(console, "error").mockImplementation(() => {});
+      await show("/picked/sub/c.md");
+      const open = await import("./open");
+      const read = vi
+        .spyOn(open, "openFilePath")
+        .mockRejectedValue(new Error("meta"));
+      const list = vi
+        .spyOn(open, "listDir")
+        .mockRejectedValue(new Error("boom"));
+      await expect(useOpen.reopenWorkspace("/picked")).rejects.toThrow("boom");
+      expect(closed).toEqual(["/picked/sub/c.md"]);
+      read.mockRestore();
+      list.mockRestore();
+      // forgotten: not left once more by the next opening
+      await useOpen.reopenWorkspace("/other");
+      expect(closed).toEqual(["/picked/sub/c.md"]);
+      err.mockRestore();
+    });
+
     test("is left when another folder is opened before it shows again", async () => {
       await show("/picked/a.md");
       const first = useOpen.reopenWorkspace("/picked");

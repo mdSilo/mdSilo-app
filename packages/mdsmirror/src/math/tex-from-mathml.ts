@@ -127,6 +127,13 @@ const join = (parts: string[]) =>
     ""
   );
 
+// what is not a letter in `\text`
+const TEXT_ESCAPES: Record<string, string> = {
+  "\\": "\\textbackslash{}",
+  "^": "\\textasciicircum{}",
+  "~": "\\textasciitilde{}",
+};
+
 const symbols = (text: string) =>
   join(
     [...text]
@@ -189,11 +196,11 @@ function table(el: Element): string {
     0,
     ...[...el.children].map((r) => r.children.length)
   );
-  const align = (el.getAttribute("columnalign") ?? "").split(/\s+/);
-  const side = (i: number) => (align[i] ?? align[align.length - 1] ?? "")[0];
-  const sides = Array.from({ length: columns }, (_, i) => side(i) || "c").join(
-    ""
-  );
+  const align = (el.getAttribute("columnalign") ?? "").trim().split(/\s+/);
+  const side = (i: number) => align[i] ?? align[align.length - 1];
+  const sides = Array.from({ length: columns }, (_, i) =>
+    /^(?:left|right)$/.test(side(i)) ? side(i)[0] : "c"
+  ).join("");
   const body = rows.join(" \\\\ ");
   if (/^(?:rl)+r?$/.test(sides) && columns > 1) {
     return `\\begin{aligned}${body}\\end{aligned}`;
@@ -252,7 +259,8 @@ function texOf(el: Element): string {
       return a ? texOf(a) : "";
     case "mi":
     case "mn":
-      return identifier(el);
+      // KaTeX puts `\underset{a}{\overset{b}{=}}` in one
+      return a && /^m(?!ark$)/.test(nameOf(a)) ? row(el) : identifier(el);
     case "mo":
       // `\overset{!}{=}`
       if (a) return row(el);
@@ -264,7 +272,10 @@ function texOf(el: Element): string {
       const text = (el.textContent ?? "").replace(/\u00a0/g, " ");
       if (text in NARROW) return NARROW[text];
       return text.trim()
-        ? `\\text{${text.replace(/[{}$%#&_]/g, "\\$&")}}`
+        ? `\\text{${text.replace(
+            /[{}$%#&_\\^~]/g,
+            (char) => TEXT_ESCAPES[char] ?? `\\${char}`
+          )}}`
         : text && "\\ ";
     }
     case "mspace":
@@ -318,7 +329,7 @@ export const texFromMathML = (math: Element): string =>
   texOf(math)
     // `\mathrm{a}\mathrm{b}`, as each letter has its own element
     .replace(/(\\math[a-z]+)\{[^{}]*\}(?:\1\{[^{}]*\})+/g, (all, name) => {
-      const letters = all.split(name).join("").replace(/[{}]/g, "");
-      return `${name}{${letters}}`;
+      const parts = [...all.matchAll(/\{([^{}]*)\}/g)].map((m) => m[1]);
+      return `${name}{${join(parts)}}`;
     })
     .trim();

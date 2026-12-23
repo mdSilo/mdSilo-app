@@ -14,8 +14,11 @@ function isAttachment(href: string) {
   );
 }
 
-function isNumeric(value?: string): value is string {
-  return !!value && !isNaN(Number(value) - parseFloat(value));
+// a number of bytes, written again as it is; `Chapter 01.` is a title
+const SIZE = /^(?:0|[1-9]\d{0,14})$/;
+
+function isSize(value?: string): value is string {
+  return !!value && SIZE.test(value);
 }
 
 export default soleLinksRule(
@@ -31,8 +34,8 @@ export default soleLinksRule(
     const token = new state.Token("attachment", "a", 0);
     token.attrSet("href", href);
     // not told: none, it would be written in the text of the link
-    if (isNumeric(size)) token.attrSet("size", size);
-    token.attrSet("title", isNumeric(size) ? parts.join(" ") : content);
+    if (isSize(size)) token.attrSet("size", size);
+    token.attrSet("title", isSize(size) ? parts.join(" ") : content);
     return token;
   }
 );

@@ -86,6 +86,18 @@ class LinkEditor extends React.Component<Props, State> {
     return value.trim() || selectionText.trim();
   }
 
+  /** Whether a new note is offered, after what is found */
+  get showCreateLink(): boolean {
+    const title = this.suggestedLinkTitle;
+    return (
+      !!this.props.onCreateLink &&
+      title !== this.initialValue &&
+      title.length > 0 &&
+      !/^https?:\/\//i.test(this.state.value) &&
+      !this.props.isItemSearch
+    );
+  }
+
   componentDidMount = () => {
     // again in StrictMode, after an unmount
     this.mounted = true;
@@ -140,7 +152,6 @@ class LinkEditor extends React.Component<Props, State> {
         event.preventDefault();
         const { selectedIndex, value } = this.state;
         const { results } = this;
-        const { onCreateLink } = this.props;
 
         // an item is picked, not typed: the first one found if none chosen
         const index =
@@ -149,11 +160,7 @@ class LinkEditor extends React.Component<Props, State> {
           const result = results[index];
           if (result) {
             this.save(result.url, result.title);
-          } else if (
-            onCreateLink &&
-            !this.props.isItemSearch &&
-            index === results.length
-          ) {
+          } else if (this.showCreateLink && index === results.length) {
             this.handleCreateLink(this.suggestedLinkTitle);
           }
         } else {
@@ -201,11 +208,11 @@ class LinkEditor extends React.Component<Props, State> {
 
         event.preventDefault();
         event.stopPropagation();
-        const total = this.results.length;
+        const last = this.results.length - (this.showCreateLink ? 0 : 1);
         const nextIndex = this.state.selectedIndex + 1;
 
         this.setState({
-          selectedIndex: Math.min(nextIndex, total),
+          selectedIndex: Math.min(nextIndex, last),
         });
         return;
       }
@@ -314,17 +321,7 @@ class LinkEditor extends React.Component<Props, State> {
   render() {
     const { dictionary } = this.props;
     const { value, selectedIndex } = this.state;
-    const { results } = this;
-
-    const looksLikeUrl = value.match(/^https?:\/\//i);
-    const suggestedLinkTitle = this.suggestedLinkTitle;
-
-    const showCreateLink =
-      !!this.props.onCreateLink &&
-      !(suggestedLinkTitle === this.initialValue) &&
-      suggestedLinkTitle.length > 0 &&
-      !looksLikeUrl &&
-      !this.props.isItemSearch;
+    const { results, suggestedLinkTitle, showCreateLink } = this;
 
     const showResults =
       !!suggestedLinkTitle && (showCreateLink || results.length > 0);

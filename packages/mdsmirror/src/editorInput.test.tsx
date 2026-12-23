@@ -95,6 +95,28 @@ describe("input rules", () => {
     expect(ed.text().trim()).toBe(`\`co${text}de\``);
   });
 
+  test.each(["[a](https://x)", "$$ ", "--- "])(
+    "%j in inline code is as typed",
+    async (text) => {
+      const { ed, view } = renderEditor({ value: "`c`" });
+      await act(async () => {
+        view.focus();
+        select(view, 1, 2);
+        typeText(view, "c");
+        select(view, 1);
+        view.dispatch(
+          view.state.tr.setStoredMarks([
+            view.state.schema.marks.code_inline.create(),
+          ])
+        );
+        typeText(view, text);
+      });
+      expect(view.state.doc.childCount).toBeLessThanOrEqual(2);
+      expect(view.state.doc.firstChild?.textContent).toBe(`${text}c`);
+      expect(ed.text()).toContain("`");
+    }
+  );
+
   test("a hashtag is a word of its own, or closed by #", async () => {
     const tags = async (text: string) => {
       const { doc } = await typed("a", text);

@@ -103,3 +103,35 @@ describe("nodes drawn by React", () => {
     expect(ed.componentViews.size).toBe(0);
   });
 });
+
+test("follow the props they are drawn with, and call the last callback", async () => {
+  const first = vi.fn();
+  const last = vi.fn();
+  const { ed, embed, set } = await setup({ onClickAttachment: first });
+  expect(embed()).toBe("editable");
+  await set({ embedsDisabled: true, onClickAttachment: last });
+  expect(embed()).toBeUndefined();
+  const file = ed.view.dom.querySelector<HTMLElement>(".attachment-link")!;
+  // read from the Markdown
+  expect(file.textContent).toContain("12 Bytes");
+  await act(async () => file.click());
+  expect(first).not.toHaveBeenCalled();
+  expect(last).toHaveBeenCalledWith("./a.pdf");
+});
+
+test("an unsafe address is not in the page", async () => {
+  const { ed } = await setup();
+  const { attachment, itemcard } = ed.schema.nodes;
+  const href = "javascript:alert(1)";
+  await act(async () => {
+    ed.view.dispatch(
+      ed.view.state.tr.insert(0, [
+        attachment.create({ href, title: "a", size: NaN }),
+        itemcard.create({ href, title: "t", cover: "", info: "" }),
+      ])
+    );
+  });
+  expect(ed.view.dom.querySelectorAll(".attachment-link")).toHaveLength(2);
+  expect(ed.view.dom.innerHTML).not.toContain("javascript:");
+  expect(ed.text()).not.toContain("NaN");
+});

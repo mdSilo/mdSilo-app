@@ -26,6 +26,8 @@ export default function soleLinksRule(
         if (
           children.length !== 3 ||
           children[0].type !== "link_open" ||
+          // an image, or code
+          children[1].type !== "text" ||
           children[2].type !== "link_close"
         ) {
           continue;

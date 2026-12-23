@@ -8,8 +8,11 @@ import { useReaderStore } from "@/reader/readerStore";
 import { issueStore, resetIssueStore } from "@/issue/issueStore";
 import * as ops from "@/issue/issueOps";
 import { moveNote } from "@/writer/NoteMoveInput";
+import { moveIntoDir } from "@/shell/sidebar/treeMove";
 import { hasPendingSave, scheduleSave } from "./pendingSaves";
+import { resolveConflict } from "./outsideChanges";
 import { titleOfPath } from "./renames";
+import { conflictOf, setKnownText, useNoteConflicts } from "./savedText";
 import {
   dirRenameOptions,
   invalidName,
@@ -71,6 +74,39 @@ test("splitName: the extension kept for files only", () => {
   expect(splitName("/n/a.b.md", true)).toEqual({ name: "a.b", ext: ".md" });
   expect(splitName("/n/v1.0", false)).toEqual({ name: "v1.0", ext: "" });
   expect(splitName("/n/.md", true)).toEqual({ name: ".md", ext: "" });
+});
+
+describe("a note changed outside with edits not saved", () => {
+  const from = `${WS}/writing/Old.md`;
+  afterEach(() => useNoteConflicts.setState({ conflicts: {} }));
+
+  test.each([
+    [
+      "renamed",
+      `${WS}/writing/New.md`,
+      () => renamePath(from, "New", { ...noteRenameOptions(from), ext: ".md" }),
+    ],
+    ["moved", `${WS}/Old.md`, () => moveNote(from, WS)],
+    ["dragged in the tree", `${WS}/Old.md`, () => moveIntoDir(from, WS)],
+    [
+      "in a dir renamed",
+      `${WS}/texts/Old.md`,
+      () => renamePath(`${WS}/writing`, "texts", dirRenameOptions),
+    ],
+  ])("%s: it is asked about at its new path", async (_, to, rename) => {
+    await seedNotes({ [from]: "old" });
+    setKnownText(from, "old");
+    await write(from, "outside");
+    // found by the save before the rename
+    scheduleSave(from, "mine");
+    await rename();
+    expect(conflictOf(from)).toBeUndefined();
+    expect(conflictOf(to)).toEqual({ mine: "mine", theirs: "outside" });
+
+    await resolveConflict(to, "mine");
+    expect(await read(to)).toBe("mine");
+    expect(await exists(from)).toBe(false);
+  });
 });
 
 describe("a note", () => {

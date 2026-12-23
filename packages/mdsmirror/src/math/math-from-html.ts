@@ -65,8 +65,9 @@ function unwrapStyle(tex: string): string {
 function tidy(tex: string): string {
   return unwrapStyle(
     tex
-      // a comment ends with its line, e.g. the `%` ending those of LaTeXML
-      .replace(/(^|[^\\])%[^\n]*(?:\n|$)/g, "$1")
+      // a comment ends with its line, e.g. the `%` ending those of LaTeXML;
+      // `\\%` is a percent sign, a line may end by `\\\\` before one
+      .replace(/(?<!\\)((?:\\\\)*)%[^\n]*(?:\n|$)/g, "$1")
       .replace(/\s+/g, " ")
       .trim()
   );
@@ -94,8 +95,7 @@ const isOnly = (selector: string) => (dom: HTMLElement) => {
   return (
     math.length > 0 &&
     [...math].every((inner) => math[0].contains(inner)) &&
-    dom.querySelectorAll("img").length ===
-      math[0].querySelectorAll("img").length &&
+    [...dom.querySelectorAll("img")].every((img) => math[0].contains(img)) &&
     dom.textContent?.trim() === math[0].textContent?.trim()
   );
 };
@@ -129,9 +129,10 @@ export const inlineMathRules: TagParseRule[] = [
   },
 ];
 
-// `$...$` as the editor reads it: no space inside, no digit after (`$5, $6`)
+// `\(...\)`, `\[...\]`, `$$...$$`, and `$...$` as the editor reads it: no space
+// inside, no digit after (`$5, $6`)
 const DELIMITED =
-  /\\\(([^]+?)\\\)|\$(?![\s$])((?:[^$\\]|\\[^])*?(?:[^\s$\\]|\\\S))\$(?!\d)|\\\[([^]+?)\\\]|\$\$([^$]+)\$\$/;
+  /\\\((?<inline>[^]+?)\\\)|\\\[(?<block>[^]+?)\\\]|(?<![\\$])\$\$(?<dollars>(?:[^$\\]|\\[^])+?)\$\$|(?<![\\$])\$(?![\s$])(?<dollar>(?:[^$\\]|\\[^])*?(?:[^\s$\\]|\\\S))\$(?!\d)/g;
 
 /**
  * Put `math-inline` and `math-display`, with the TeX as their text, in place
@@ -164,23 +165,29 @@ export function markMath(root: HTMLElement): void {
   while (walker.nextNode()) texts.push(walker.currentNode as Text);
   for (const text of texts) {
     if (
-      !DELIMITED.test(text.data) ||
+      text.data.search(DELIMITED) < 0 ||
       text.parentElement?.closest(
         "pre, code, script, style, textarea, math-inline, math-display"
       )
     ) {
       continue;
     }
-    // the text, and the four groups, in turn
-    const parts = text.data.split(DELIMITED);
     const nodes: (string | HTMLElement)[] = [];
-    for (let i = 0; i < parts.length; i += 5) {
-      nodes.push(parts[i]);
-      const inline = parts[i + 1] ?? parts[i + 2];
-      const tex = tidy(inline ?? parts[i + 3] ?? parts[i + 4] ?? "");
-      if (tex) nodes.push(create(inline ? "math-inline" : "math-display", tex));
+    let end = 0;
+    for (const { 0: all, index, groups = {} } of text.data.matchAll(
+      DELIMITED
+    )) {
+      const inline = groups.inline ?? groups.dollar;
+      const tex = tidy(inline ?? groups.block ?? groups.dollars ?? "");
+      // nothing in it: a text
+      if (!tex) continue;
+      nodes.push(
+        text.data.slice(end, index),
+        create(inline ? "math-inline" : "math-display", tex)
+      );
+      end = index + all.length;
     }
-    text.replaceWith(...nodes);
+    text.replaceWith(...nodes, text.data.slice(end));
   }
 
   // no empty paragraph left around a block

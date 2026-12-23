@@ -20,32 +20,24 @@ export function isSafeHref(href: string | null | undefined): boolean {
 
 const LINK_INPUT_REGEX = /\[([^[]+)]\((\S+)\)$/;
 
-/** Whether the link is written as `<url>`: `side` 1 at its start, -1 at its end */
-export function isPlainURL(
-  link: PmMark,
-  parent: Node,
-  index: number,
-  side: -1 | 1
-) {
-  if (link.attrs.title || !/^\w+:/.test(link.attrs.href)) {
-    return false;
-  }
-
-  const content = parent.child(index + (side < 0 ? -1 : 0));
+/**
+ * Whether the text `parent.child(index)` is all of a link, and its address: it
+ * is written as `<url>`. Not next to more of the link, with other marks.
+ */
+export function isUrlText(parent: Node, index: number) {
+  const node = parent.child(index);
+  const link = node.marks[node.marks.length - 1];
   if (
-    !content.isText ||
-    content.text !== link.attrs.href ||
-    content.marks[content.marks.length - 1] !== link
+    link?.type.name !== "link" ||
+    link.attrs.title ||
+    !/^\w+:/.test(link.attrs.href) ||
+    node.text !== link.attrs.href
   ) {
     return false;
   }
-
-  if (index === (side < 0 ? 1 : parent.childCount - 1)) {
-    return true;
-  }
-
-  const next = parent.child(index + (side < 0 ? -2 : 1));
-  return !link.isInSet(next.marks);
+  return [parent.maybeChild(index - 1), parent.maybeChild(index + 1)].every(
+    (beside) => !beside || !link.isInSet(beside.marks)
+  );
 }
 
 export default class Link extends Mark {
@@ -93,15 +85,19 @@ export default class Link extends Mark {
 
   inputRules({ type }: { type: MarkType }) {
     return [
-      new InputRule(LINK_INPUT_REGEX, (state, match, start, end) => {
-        const [, alt, href] = match;
-        // left as typed
-        if (!isSafeHref(href)) return null;
+      new InputRule(
+        LINK_INPUT_REGEX,
+        (state, match, start, end) => {
+          const [, alt, href] = match;
+          // left as typed
+          if (!isSafeHref(href)) return null;
 
-        return state.tr
-          .replaceWith(start, end, this.editor.schema.text(alt))
-          .addMark(start, start + alt.length, type.create({ href }));
-      }),
+          return state.tr
+            .replaceWith(start, end, this.editor.schema.text(alt))
+            .addMark(start, start + alt.length, type.create({ href }));
+        },
+        { inCodeMark: false }
+      ),
     ];
   }
 
@@ -232,11 +228,11 @@ export default class Link extends Mark {
     return {
       open(
         _state: MarkdownSerializerState,
-        mark: PmMark,
+        _mark: PmMark,
         parent: Node,
         index: number
       ) {
-        return isPlainURL(mark, parent, index, 1) ? "<" : "[";
+        return isUrlText(parent, index) ? "<" : "[";
       },
       close(
         _state: MarkdownSerializerState,
@@ -244,7 +240,7 @@ export default class Link extends Mark {
         parent: Node,
         index: number
       ) {
-        return isPlainURL(mark, parent, index, -1)
+        return isUrlText(parent, index - 1)
           ? ">"
           : "](" +
               escapeHref(mark.attrs.href) +

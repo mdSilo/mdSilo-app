@@ -56,9 +56,12 @@ function withBreaks(
   return out;
 }
 
-// a link by title with an alias, its pipe not escaped: `[[a|b]]`, `{{a|b}}`
-const ALIAS_PIPE =
-  /(\[\[[^[|\]\n]*[^[|\]\n\\]|\{\{[^{|}\n]*[^{|}\n\\])\|(?=[^[|\]\n]+\]\]|[^{|}\n]+\}\})/g;
+// a link by title with an alias, its pipe not escaped: `[[a|b]]`, `{{a|b}}`;
+// or code in a cell, matched first to be left as it is
+const CODE_OR_ALIAS =
+  /(?<!`)(`+)(?!`)(?:\\\||[^|\n])*?(?<!`)\1(?!`)|\[\[[^[|\]\n]*[^[|\]\n\\]\|(?=[^[|\]\n]+\]\])|\{\{[^{|}\n]*[^{|}\n\\]\|(?=[^{|}\n]+\}\})/g;
+// what the line under the header of a table is made of
+const DELIMITER_ROW = /^[-:|][-:|\s]*$/;
 // stands for that pipe while the cells are split: as long, not used in texts
 const PIPE = "\uE07C";
 
@@ -76,11 +79,27 @@ type BlockRule = (
 const withAliases =
   (table: BlockRule): BlockRule =>
   (state, startLine, endLine, silent) => {
+    // a cheap check first: the rule is tried at every line
+    const under = startLine + 1;
+    if (
+      under >= endLine ||
+      !DELIMITER_ROW.test(
+        state.src.slice(
+          state.bMarks[under] + state.tShift[under],
+          state.eMarks[under]
+        )
+      )
+    ) {
+      return table(state, startLine, endLine, silent);
+    }
+    // an empty line ends the table
+    let last = under;
+    while (last + 1 < endLine && !state.isEmpty(last + 1)) last++;
+
     const { src } = state;
     const from = state.bMarks[startLine];
-    const to = state.eMarks[endLine - 1];
+    const to = state.eMarks[last];
     const lines = src.slice(from, to);
-    // a cheap check first: the rule is tried at every line
     if (!lines.includes("[[") && !lines.includes("{{")) {
       return table(state, startLine, endLine, silent);
     }
@@ -90,7 +109,9 @@ const withAliases =
     // as long as before: the marks of the lines stay right
     state.src =
       src.slice(0, from) +
-      lines.replace(ALIAS_PIPE, `$1${PIPE}`) +
+      lines.replace(CODE_OR_ALIAS, (found) =>
+        found.startsWith("`") ? found : found.slice(0, -1) + PIPE
+      ) +
       src.slice(to);
     try {
       return table(state, startLine, endLine, silent);

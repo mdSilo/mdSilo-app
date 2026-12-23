@@ -129,7 +129,9 @@ export default class CodeFence extends Node {
           preserveWhitespace: "full",
           contentElement: "code",
           getAttrs: (dom: HTMLDivElement) => {
-            // a page may have the same class for its own
+            // a page may have the same class for its own: without a `code`
+            // there is no content to read
+            if (!dom.querySelector("code")) return false;
             const pre = dom.querySelector("pre");
             return {
               language: dom.dataset.language ?? (pre && languageOf(pre)) ?? "",

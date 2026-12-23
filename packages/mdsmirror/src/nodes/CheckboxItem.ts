@@ -1,8 +1,9 @@
 import type { Token } from "markdown-it";
 import { NodeSpec, Node as ProsemirrorNode, Schema } from "prosemirror-model";
-import { sinkListItem, liftListItem } from "prosemirror-schema-list";
+import { sinkListItem } from "prosemirror-schema-list";
 import { Command } from "prosemirror-state";
 import { MarkdownSerializerState } from "../core/mdSerializer";
+import liftItem from "../core/commands/liftItem";
 import splitItem from "../core/commands/splitItem";
 import itemTypes from "../core/queries/itemTypes";
 import checkboxRule from "../core/rules/checkboxes";
@@ -103,9 +104,9 @@ export default class CheckboxItem extends Node {
     return {
       Enter: splitItem(schema),
       Tab: sinkListItem(types),
-      "Shift-Tab": liftListItem(types),
+      "Shift-Tab": liftItem(schema),
       "Mod-]": sinkListItem(types), // level down
-      "Mod-[": liftListItem(types), // level up
+      "Mod-[": liftItem(schema), // level up
     };
   }
 

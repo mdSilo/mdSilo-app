@@ -17,7 +17,7 @@ function isDropboxPaper(html: string): boolean {
 
 // a fenced block of code, to the end if it is not closed, or a block of math
 const VERBATIM =
-  /^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*(?:(`{3,}|~{3,})[^\n`]*$(?:[^]*?\n[ \t>]*\1[ \t]*$|[^]*)|\$\$[ \t]*$[^]*?\$\$[ \t]*$)/gm;
+  /^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*(?:(`{3,})[^\n`]*$(?:[^]*?\n[ \t>]*\1`*[ \t]*$|[^]*)|(~{3,})[^\n]*$(?:[^]*?\n[ \t>]*\2~*[ \t]*$|[^]*)|\$\$[ \t]*$[^]*?\$\$[ \t]*$)/gm;
 
 /**
  * Add support for additional syntax that users paste even though it isn't
@@ -26,7 +26,7 @@ const VERBATIM =
  * @param text The incoming pasted plain text
  */
 export function normalizePastedMarkdown(text: string): string {
-  const CHECKBOX_REGEX = /^\s?(\[(X|\s|_|-)\]\s(.*)?)/gim;
+  const CHECKBOX_REGEX = /^[^\S\n]?(\[(X|\s|_|-)\]\s(.*)?)/gim;
 
   const normalize = (part: string) =>
     part
@@ -36,6 +36,8 @@ export function normalizePastedMarkdown(text: string): string {
       // only what separates two blocks
       .replace(/\n{3,}/g, "\n\n\\\n");
 
+  // the lines of Windows
+  text = text.replace(/\r\n?/g, "\n");
   let out = "";
   let end = 0;
   // code and math are kept as they are
@@ -137,6 +139,8 @@ export default class PasteHandler extends Extension {
             // If the users selection is currently in a code block then paste
             // as plain text, ignore all formatting and HTML content.
             if (selectionIsInCode(view.state)) {
+              // no text, e.g. an image: the code selected is not to be lost
+              if (!text) return false;
               event.preventDefault();
 
               view.dispatch(view.state.tr.insertText(text));

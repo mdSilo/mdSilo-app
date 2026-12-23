@@ -2,6 +2,7 @@ import * as React from "react";
 import { render, act, fireEvent } from "@testing-library/react";
 import { TextSelection } from "prosemirror-state";
 import MsEditor from "./index";
+import { renderEditor, select } from "./testUtils";
 
 const setup = async (strict: boolean) => {
   const ref = React.createRef<MsEditor>();
@@ -214,3 +215,25 @@ test.each([false, true])(
     expect(document.body.textContent).toContain("Target Note");
   }
 );
+
+test("an address typed: the arrows do not reach a note to create", async () => {
+  const onCreateLink = vi.fn(async (title: string) => title);
+  const { ed, view } = renderEditor({
+    value: "hello",
+    onSearchLink: async () => [],
+    onCreateLink,
+  });
+  await act(async () => {
+    view.focus();
+    select(view, 1, 6);
+  });
+  await act(async () => ed.commands.link({ href: "" }));
+  const input = document.querySelector("input") as HTMLInputElement;
+  await act(async () => {
+    fireEvent.change(input, { target: { value: "https://a.b" } });
+  });
+  await act(async () => void fireEvent.keyDown(input, { key: "ArrowDown" }));
+  await act(async () => void fireEvent.keyDown(input, { key: "Enter" }));
+  expect(onCreateLink).not.toHaveBeenCalled();
+  expect(ed.text().trim()).toBe("[hello](https://a.b)");
+});

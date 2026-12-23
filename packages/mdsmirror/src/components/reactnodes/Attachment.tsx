@@ -46,7 +46,7 @@ export default class Attachment extends Node {
               id: dom.id,
               title: dom.innerText,
               href: dom.getAttribute("href"),
-              size: dom.dataset.size ? parseInt(dom.dataset.size, 10) : null,
+              size: sizeOf(dom.dataset.size),
             };
           },
         },
@@ -80,7 +80,7 @@ export default class Attachment extends Node {
         context={node.attrs.href ? bytesToHumanReadable(node.attrs.size) : null}
         isSelected={isSelected}
         className="attachment-link"
-        onClickAnchor={this.editor.props.onClickAttachment}
+        onClickAnchor={(href) => this.editor.props.onClickAttachment?.(href)}
       >
         {node.attrs.href && <TbLink color="currentColor" size={20} />}
       </Widget>
@@ -93,7 +93,7 @@ export default class Attachment extends Node {
 
   toMarkdown(state: MarkdownSerializerState, node: ProsemirrorNode) {
     const { title, size, href } = node.attrs;
-    const text = size === null ? title : `${title} ${size}`;
+    const text = sizeOf(size) === null ? title : `${title} ${size}`;
     state.ensureNewLine();
     state.write(`[${text}](${escapeHref(href ?? "")})\n\n`);
     state.ensureNewLine();
@@ -105,11 +105,17 @@ export default class Attachment extends Node {
       getAttrs: (tok: Token) => ({
         href: tok.attrGet("href"),
         title: tok.attrGet("title"),
-        size: tok.attrGet("size"),
+        size: sizeOf(tok.attrGet("size")),
       }),
     };
   }
 }
+
+/** The bytes in the text of an attribute; null if not told, or not a number */
+const sizeOf = (size: unknown): number | null => {
+  const bytes = size === null || size === "" ? NaN : Number(size);
+  return Number.isFinite(bytes) ? bytes : null;
+};
 
 /**
  * Converts bytes to human readable string for display

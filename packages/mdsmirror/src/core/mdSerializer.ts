@@ -40,12 +40,77 @@ export const TABLE_BREAK = " \\n ";
 
 /** What a block of a document is written as, after what, and what it leaves */
 type WrittenBlock = {
+  closedBelow: number;
   afterClosed: NodeType | false;
   afterBlank: boolean;
   text: string;
   closed: Node | false;
   blank: boolean;
 };
+
+// what is taken over the blocks up to its end: a comment, a block of math
+const COMMENT = 1;
+const MATH = 2;
+
+/** Which of them a block opens by its text, closes, and closes after opening */
+type Spans = { opens: number; closes: number; inside: number };
+
+const spansOfBlocks = new WeakMap<Node, Spans>();
+
+function spansOf(block: Node): Spans {
+  let spans = spansOfBlocks.get(block);
+  if (spans) return spans;
+  const { nodes } = block.type.schema;
+  let opens = 0;
+  let closes = 0;
+  let inside = 0;
+  const visit = (node: Node) => {
+    const { name } = node.type;
+    let ends = 0;
+    let starts = 0;
+    if (name === "comment") ends = COMMENT;
+    else if (name === "math_display") ends = MATH;
+    else if (node.isTextblock) {
+      const text = node.textBetween(0, node.content.size, "\n", "\uFFFC");
+      if (
+        text.includes("-->") ||
+        node.children.some((child) =>
+          child.marks.some((mark) => mark.type.name === "comment_inline")
+        )
+      ) {
+        ends |= COMMENT;
+      }
+      if (nodes.math_display && /\$\$[ \t]*$/m.test(text)) ends |= MATH;
+      if (!node.type.spec.code) {
+        if (/^\s*<!--/m.test(text)) starts |= COMMENT;
+        if (nodes.math_display && /^[ \t]*\$\$/m.test(text)) starts |= MATH;
+      }
+    } else {
+      node.forEach(visit);
+      return;
+    }
+    // in one text, see `pairedChars`
+    inside |= opens & ends;
+    closes |= ends;
+    opens |= starts;
+  };
+  visit(block);
+  spans = { opens, closes, inside };
+  spansOfBlocks.set(block, spans);
+  return spans;
+}
+
+/** For each block, which of what its text opens would be closed further on */
+function closedBelow(content: Node): number[] {
+  const found: number[] = new Array(content.childCount).fill(0);
+  let closes = 0;
+  for (let i = content.childCount - 1; i >= 0; i--) {
+    const spans = spansOf(content.child(i));
+    found[i] = spans.opens & (closes | spans.inside);
+    closes |= spans.closes;
+  }
+  return found;
+}
 
 // ::- A specification for serializing a ProseMirror document as
 // Markdown/CommonMark text.
@@ -96,12 +161,13 @@ export class MarkdownSerializer {
    *
    * Called on every edit, so what each block is written as is kept. Between
    * the blocks, the state differs only by the block closed before, of which
-   * only the type matters, and by whether the output is at a new line: the
-   * delimiter, being in a list or in a table are all restored by a block.
+   * only the type matters, by whether the output is at a new line, and by what
+   * a text in the block would open with the blocks after: the delimiter, being in a list or in a table are all restored by a block.
    */
   serialize(content: Node): string {
     const state = new MarkdownSerializerState(this.nodes, this.marks);
     let out = "";
+    const below = closedBelow(content);
 
     content.forEach((node, _, index) => {
       const afterClosed = state.closed && state.closed.type;
@@ -110,11 +176,14 @@ export class MarkdownSerializer {
       if (
         !block ||
         block.afterClosed !== afterClosed ||
-        block.afterBlank !== afterBlank
+        block.afterBlank !== afterBlank ||
+        block.closedBelow !== below[index]
       ) {
         state.out = "";
+        state.closedBelow = below[index];
         state.render(node, content, index);
         block = {
+          closedBelow: below[index],
           afterClosed,
           afterBlank,
           text: state.out,
@@ -205,6 +274,8 @@ export function textAround(
  * Otherwise it is kept as is, e.g. `~/notes` or `~5 min`.
  */
 function tildeMayPair(str: string, i: number, around: Around): boolean {
+  // the whitespace there is escaped: any one ends the subscript
+  if (around.tight) return true;
   if (str[i - 1] === "~" || str[i + 1] === "~") return true;
   for (let j = i - 1; ; j--) {
     if (j < 0) {
@@ -237,6 +308,11 @@ export class MarkdownSerializerState {
   blank = true;
   // only the marker of a block, e.g. `- ` or `> `, is before on the line
   private afterMarker = false;
+  // the inline content being written has something before, e.g. a text or an
+  // image, on a line above if at the start of a line
+  private hasText = false;
+  /** what a text would open with the blocks after, see `spansOf` */
+  closedBelow = 0;
 
   constructor(
     private nodes: NodeSerializers,
@@ -314,9 +390,11 @@ export class MarkdownSerializerState {
     this.flushClose();
     if (this.delim && this.atBlank()) {
       this.append(this.delim);
+      this.afterMarker = true;
     }
     if (content) {
       this.append(content);
+      this.hasText = true;
     }
   }
 
@@ -337,6 +415,7 @@ export class MarkdownSerializerState {
     let start = offset;
     for (let i = 0; i < lines.length; i++) {
       const startOfLine = this.atLineStart();
+      const underText = startOfLine && this.hasText;
       this.write();
       const lineAround = {
         before: i === 0 && around.before,
@@ -357,9 +436,10 @@ export class MarkdownSerializerState {
           start + lines[i].length - line.length
         );
         // under a line of text, it would make a heading of it
-        if (i > 0 && /^=+\s*$/.test(line)) line = "\\" + line;
+        if (underText) line = line.replace(/^[ \t]{0,3}(?==+\s*$)/, "$&\\");
       }
       this.append(line);
+      if (line) this.hasText = true;
       start += lines[i].length + 1;
       if (i !== lines.length - 1) {
         this.append("\n");
@@ -380,6 +460,7 @@ export class MarkdownSerializerState {
   // Render the contents of `parent` as inline content.
   renderInline(parent: Node) {
     const active: Mark[] = [];
+    this.hasText = false;
     let trailing = "";
     const closeTo = (keep: number, index: number) => {
       while (keep < active.length) {
@@ -664,10 +745,19 @@ export class MarkdownSerializerState {
       // escape it at the end too, as what follows is unknown here
       // `&amp;` as text is not an entity, `<br>`, `<!--` or `<a:b>` not a tag,
       // a comment or a link
-      /\\(?=[!-/:-@[-`{-~]|\s|$)|[`*~[\]_=!#^{$]|&(?=#?\w+;)|<(?=!--.*-->|br\s*\/?>|[a-z][\w.+-]*[:@])/gi,
+      /\\(?=[!-/:-@[-`{-~]|\s|$)|[`*~[\]_=!#^{$]|&(?=#?\w+;)|<(?=!--|br\s*\/?>|[a-z][\w.+-]*[:@])/gi,
       (m, i) =>
         // read as markup only with another one
         (/[=!#^{$]/.test(m) && !around.paired?.has(offset + i)) ||
+        (m === "<" &&
+          str.startsWith("<!--", i) &&
+          !around.paired?.has(offset + i) &&
+          !str.includes("-->", i) &&
+          !(
+            this.closedBelow & COMMENT &&
+            startOfLine &&
+            !str.slice(0, i).trim()
+          )) ||
         (m === "\\" && !around.tight && /^\s+\S/.test(str.slice(i + 1))) ||
         (m === "~" && !tildeMayPair(str, i, around)) ||
         // keep intra-word `_` as is, e.g. snake_case, it is not emphasis
@@ -685,10 +775,13 @@ export class MarkdownSerializerState {
       // only what starts a block, not `-5`, `#tag`, `:)` or `3.14`
       str = str
         .replace(
-          /^(?:>|[-+](?=\s|$)|-(?=[-:|\s]*$)|#(?=#{0,5}(?:\s|$)|[^#\s](?:[^#]*[^#\s])?#)|:(?=::|[-:|\s]*$))/,
-          "\\$&"
+          /^([ \t]{0,3})(>|[-+](?=\s|$)|-(?=[-:|\s]*$)|#(?=#{0,5}(?:\s|$)|[^#\s](?:[^#]*[^#\s])?#)|:(?=::|[-:|\s]*$))/,
+          "$1\\$2"
         )
-        .replace(/^(\d+)([.)])(?=\s|$)/, "$1\\$2");
+        .replace(/^([ \t]{0,3}\d+)([.)])(?=\s|$)/, "$1\\$2");
+      if (this.closedBelow & MATH) {
+        str = str.replace(/^([ \t]*)\$\$/, "$1\\$\\$");
+      }
     }
 
     if (this.inTable) {

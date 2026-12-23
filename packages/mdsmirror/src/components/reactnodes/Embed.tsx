@@ -8,6 +8,7 @@ import { MarkdownSerializerState } from "../../core/mdSerializer";
 import embedsRule from "../../core/rules/embedsRule";
 import { ComponentProps, EmbedDescriptor } from "../types";
 import { Dispatch } from "../../types";
+import { isSafeHref } from "../../marks/Link";
 import Node from "../../nodes/Node";
 import { EmbedProps } from "../embeds/Frame";
 
@@ -39,15 +40,18 @@ export default class Embed extends Node {
         {
           tag: "a.disabled-embed",
           getAttrs: (dom: HTMLAnchorElement) => {
-            return {
-              href: dom.getAttribute("href") || "",
-            };
+            const href = dom.getAttribute("href") || "";
+            return isSafeHref(href) ? { href } : false;
           },
         },
       ],
       toDOM: (node) => [
         "iframe",
-        { class: "embed", src: node.attrs.href, contentEditable: "false" },
+        {
+          class: "embed",
+          src: isSafeHref(node.attrs.href) ? node.attrs.href : undefined,
+          contentEditable: "false",
+        },
         0,
       ],
     };

@@ -25,6 +25,7 @@ import useIsMobile from "@/lib/hooks/useIsMobile";
 import { closeBeside, reloadBeside, swapBeside } from "@/writer/beside";
 import { flushSave } from "@/workspace/pendingSaves";
 import { openFilePath } from "@/workspace/open";
+import { conflictOf } from "@/workspace/savedText";
 import { Spinner, Tooltip } from "@/ui/ui";
 import Portal from "@/ui/Portal";
 import Dropdown, { DropdownItem } from "@/ui/Dropdown";
@@ -71,7 +72,10 @@ export default function NoteHeader({
   const setRaw = useCallback(
     async (mode: string) => {
       await flushSave();
-      const shown = store.getState().currentNoteId;
+      const { currentNoteId: shown, besideNoteId } = store.getState();
+      // not saved, changed outside: read again, its edits would be lost. The
+      // user is asked first (NoteConflictPrompt)
+      if (conflictOf(shown) || conflictOf(besideNoteId)) return;
       if (shown) await openFilePath(shown, true);
       await reloadBeside();
       setRawMode(mode);

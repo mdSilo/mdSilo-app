@@ -20,6 +20,7 @@ import {
 } from "@/state/useCurrentView";
 import { writeFile, deleteFile } from "@/workspace/write";
 import { SAVE_DELAY_MS } from "@/workspace/pendingSaves";
+import { setConflict } from "@/workspace/savedText";
 import * as issueOps from "@/issue/issueOps";
 import { issueStore, resetIssueStore } from "@/issue/issueStore";
 import { makeFileMeta, makeNote, mockInvoke } from "@/testUtils";
@@ -595,6 +596,35 @@ describe("Note", () => {
       fireEvent.blur(title);
     });
     expect(deleteFile).not.toHaveBeenCalled();
+  });
+
+  test("edits in conflict with the file: no other mode, not renamed", async () => {
+    setup();
+    act(() => {
+      store.getState().setCurrentNoteId(note.id);
+      setConflict(note.id, { mine: "mine", theirs: "theirs" });
+    });
+    const shown = store.getState().currentNote[note.id];
+    const mode = store.getState().rawMode;
+    await act(async () => {
+      fireEvent.click(document.querySelectorAll("#note-header-btns button")[2]);
+    });
+    expect(store.getState().rawMode).toBe(mode);
+
+    const title = screen.getByRole("textbox");
+    title.textContent = "Renamed";
+    await act(async () => {
+      fireEvent.blur(title);
+    });
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(deleteFile).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox")).toHaveTextContent("My Note");
+    // not read again from the file
+    expect(store.getState().currentNote[note.id]).toBe(shown);
+    act(() => {
+      store.getState().setCurrentNoteId("");
+      setConflict(note.id);
+    });
   });
 
   test("toggles backlinks", async () => {

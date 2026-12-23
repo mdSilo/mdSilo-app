@@ -21,7 +21,8 @@ export default function Widget(props: Props) {
         props.isSelected ? "ProseMirror-selectednode widget" : "widget"
       } 
          ${props.className ?? ""}`}
-      href={props.href}
+      // a middle click or the menu of the browser open it without `onClick`
+      href={isSafeHref(props.href) ? props.href : undefined}
       target="_blank"
       rel="noreferrer nofollow"
       onClick={(e) => {

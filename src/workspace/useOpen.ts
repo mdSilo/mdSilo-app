@@ -18,6 +18,7 @@ import {
   getParentDir,
   getBaseName,
   joinPaths,
+  isInDir,
   isWeb,
 } from "@/workspace/util";
 import DirectoryAPI from "@/workspace/directory";
@@ -393,11 +394,7 @@ export const onSave = async () => {
   store.getState().setCurrentDir(normalizedDir);
 };
 
-/** if a path, with `/`, is in the dir */
-const isIn = (dir: string) => {
-  const root = normalizeSlash(dir);
-  return (id: string) => id.startsWith(root === "/" ? "/" : `${root}/`);
-};
+const isIn = (dir: string) => (id: string) => isInDir(id, dir);
 
 // the note to show again once what is being opened is
 let reopening: { id: string } | undefined;
@@ -419,9 +416,17 @@ async function keepOpenNote(
   try {
     await open();
   } finally {
+    // failed too: the note is what is left to work on
     if (mine && reopening === mine) {
-      await showAgain(id);
-      if (reopening === mine) reopening = undefined;
+      try {
+        await showAgain(id);
+      } catch (e) {
+        // not thrown: it would hide the error of the opening
+        console.error(`Failed to show ${id} again`, e);
+        noteClosed(id);
+      } finally {
+        if (reopening === mine) reopening = undefined;
+      }
     }
   }
 }

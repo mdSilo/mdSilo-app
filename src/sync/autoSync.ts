@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { useStore } from "@/state/store";
+import { store, useStore } from "@/state/store";
 import { isSyncAvailable, syncInfo } from "./api";
 import { runningSync, syncWorkspace } from "./syncWorkspace";
 
@@ -41,36 +41,27 @@ export async function syncBeforeExit(
 }
 
 /**
- * The automatic sync of the open workspace, as the settings say: every
- * `interval` minutes, and when the app closes (by the window or the tray,
- * see src-tauri/src/tray.rs).
+ * The sync as the main window closes (by the window or the tray, see
+ * src-tauri/src/tray.rs), if the settings say so. Called by the listener of
+ * the close in App, after the saves.
+ */
+export async function syncOnExit() {
+  const { initDir, syncSettings } = store.getState();
+  if (!isSyncAvailable || !initDir || !syncSettings.onExit) return;
+  await syncBeforeExit(initDir);
+}
+
+/**
+ * The automatic sync of the open workspace every `interval` minutes, as the
+ * settings say.
  */
 export function useAutoSync() {
   const ws = useStore((state) => state.initDir);
-  const { interval, onExit } = useStore((state) => state.syncSettings);
+  const { interval } = useStore((state) => state.syncSettings);
 
   useEffect(() => {
     if (!isSyncAvailable || !ws || interval <= 0) return;
     const timer = setInterval(() => void syncIfSetUp(ws), interval * 60_000);
     return () => clearInterval(timer);
   }, [ws, interval]);
-
-  useEffect(() => {
-    if (!isSyncAvailable || !ws || !onExit) return;
-    let unlisten: (() => void) | undefined;
-    let cancelled = false;
-    void import("@tauri-apps/api/window")
-      .then(({ getCurrentWindow }) =>
-        getCurrentWindow().onCloseRequested(() => syncBeforeExit(ws)),
-      )
-      .then((off) => {
-        if (cancelled) off();
-        else unlisten = off;
-      })
-      .catch((e) => console.error("Failed to sync on exit:", e));
-    return () => {
-      cancelled = true;
-      unlisten?.();
-    };
-  }, [ws, onExit]);
 }

@@ -71,7 +71,7 @@ export default class Itemcard extends Node {
       <CardBox
         theme={theme}
         className="itemcard"
-        href={node.attrs.href}
+        href={isSafeHref(node.attrs.href) ? node.attrs.href : undefined}
         target="_blank"
         rel="noreferrer nofollow"
         onClick={(e) => {

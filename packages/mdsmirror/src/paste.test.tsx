@@ -62,3 +62,22 @@ describe("normalizePastedMarkdown", () => {
     expect(normalizePastedMarkdown(`[ ] c\n${text}`)).toBe(`- [ ] c\n${text}`);
   });
 });
+
+test("a paste without text keeps the code selected", () => {
+  const { ed, view } = renderEditor({ value: "```js\nabc\n```" });
+  select(view, 1, 4);
+  paste(view, {});
+  expect(ed.text()).toContain("abc");
+});
+
+test.each([
+  [
+    "closed by a longer fence",
+    "```\n[ ] a\n````\n[ ] b",
+    "```\n[ ] a\n````\n- [ ] b",
+  ],
+  ["with backticks after `~~~`", "~~~a`b\n[ ] a\n~~~", "~~~a`b\n[ ] a\n~~~"],
+  ["of Windows", "a\r\n\r\n\r\nb\r\n[ ] c", "a\n\n\\\nb\n- [ ] c"],
+])("pasted text %s", (_, text, expected) => {
+  expect(normalizePastedMarkdown(text)).toBe(expected);
+});

@@ -161,3 +161,56 @@ describe("callouts", () => {
     expect(quote.ed.text().trim()).toBe("> \\[!a\\](b) \\[c\\]");
   });
 });
+
+describe("the type of a list changed at an item", () => {
+  const toggled = async (md: string, text: string, key: string) => {
+    const { ed, view } = renderEditor({ value: md });
+    await act(async () => {
+      cursorAfter(view, text);
+      press(view, key, { ctrlKey: true });
+      typeText(view, "Q");
+    });
+    return ed.text().trim();
+  };
+
+  // it went into the item before
+  test.each([
+    ["- [ ] a\n- [ ] b", "8", "- [ ] a\n\n- bQ"],
+    ["- a\n- b", "7", "- a\n\n- [ ] bQ"],
+    ["1. a\n2. b", "7", "1. a\n\n- [ ] bQ"],
+    ["- a\n- b\n  - c", "7", "- a\n\n- [ ] bQ\n  - c"],
+    ["> - a\n> - b", "7", "> - a\n>\n> - [ ] bQ"],
+    ["- x\n  - a\n  - b\n- y", "7", "- x\n  - a\n  - [ ] bQ\n- y"],
+  ])("%j by Ctrl-%s", async (md, key, expected) => {
+    expect(await toggled(md, "b", key)).toBe(expected);
+  });
+
+  test("several items: a task is done still", async () => {
+    const { ed, view } = renderEditor({ value: "- a\n- [x] b\n- [ ] c\n- d" });
+    await act(async () => {
+      cursorAfter(view, "c");
+      const to = view.state.selection.from;
+      cursorAfter(view, "a");
+      select(view, view.state.selection.from, to);
+      press(view, "7", { ctrlKey: true });
+    });
+    expect(ed.text().trim()).toBe("- [ ] a\n- [x] b\n- [ ] c\n\n- d");
+  });
+
+  test("the whole list, between bullets and numbers", async () => {
+    expect(await toggled("- a\n- b", "b", "9")).toBe("1. a\n2. bQ");
+  });
+});
+
+test.each([
+  ["Shift-Tab", "Tab", { shiftKey: true }],
+  ["Ctrl-8", "8", { ctrlKey: true }],
+])("an item in a task is lifted by %s", async (_, key, init) => {
+  const { ed, view } = renderEditor({ value: "- [ ] a\n- [x] b\n  - c" });
+  await act(async () => {
+    cursorAfter(view, "c");
+    press(view, key, init);
+    typeText(view, "Q");
+  });
+  expect(ed.text().trim()).toBe("- [ ] a\n- [x] b\n- cQ");
+});

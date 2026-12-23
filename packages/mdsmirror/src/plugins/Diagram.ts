@@ -56,7 +56,10 @@ function sanitizeEchartsOption(value: unknown, depth = 0): unknown {
 }
 
 function hardenEchartsRoot(raw: unknown): Record<string, unknown> {
-  const clean = (sanitizeEchartsOption(raw) ?? {}) as Record<string, unknown>;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("the option must be a JSON object");
+  }
+  const clean = sanitizeEchartsOption(raw) as Record<string, unknown>;
   if (Array.isArray(clean.tooltip)) {
     clean.tooltip = clean.tooltip.map((t) =>
       t && typeof t === "object"
@@ -359,8 +362,13 @@ const echarts: Drawing = {
     const option = hardenEchartsRoot(JSON.parse(code));
     const theme = dark ? "dark" : undefined;
     const chart = init(box, theme, { renderer: "svg", height: 600 });
+    try {
+      chart.setOption(option, true);
+    } catch (error) {
+      chart.dispose();
+      throw error;
+    }
     onDispose(() => chart.dispose());
-    chart.setOption(option, true);
 
     addSaveButton("Save Echarts SVG", "echarts", () => {
       const toSave = init(null as unknown as HTMLElement, theme, {
@@ -389,6 +397,7 @@ const abcjs: Drawing = {
     box,
     wrapper,
     isDisposed,
+    onDispose,
     addSaveButton,
   }) => {
     const ABCJS = await loadAbcjs();
@@ -409,7 +418,12 @@ const abcjs: Drawing = {
       console.warn("audio is not supported on this browser");
       return;
     }
-    const synthControl = new ABCJS.synth.SynthController();
+    // `destroy` is missing in the types of abcjs
+    const synthControl = new ABCJS.synth.SynthController() as InstanceType<
+      typeof ABCJS.synth.SynthController
+    > & { destroy: () => void };
+    // it would play on
+    onDispose(() => synthControl.destroy());
     // a variable: `displayClock` is missing in the types of abcjs
     const controlOptions = {
       displayPlay: true,
@@ -427,7 +441,11 @@ const abcjs: Drawing = {
       });
       if (isDisposed()) return;
       await synthControl.setTune(visualObj[0], true);
-      if (isDisposed()) return;
+      if (isDisposed()) {
+        // loaded once more meanwhile
+        synthControl.destroy();
+        return;
+      }
       audioWrapper
         .querySelector(".abcjs-inline-audio")
         ?.classList.remove("disabled");
@@ -436,7 +454,8 @@ const abcjs: Drawing = {
         btn.textContent = ">|";
       });
     } catch (error) {
-      console.error(error);
+      // gone while it was loaded
+      if (!isDisposed()) console.error(error);
     }
   },
 };

@@ -68,3 +68,22 @@ test.each([
   const math = mathOf(tex);
   expect(mathOf(texFromMathML(math)).outerHTML).toBe(math.outerHTML);
 });
+
+test.each([
+  [
+    "<mi mathvariant='bold'>α</mi><mi mathvariant='bold'>x</mi>",
+    "\\mathbf{\\alpha x}",
+  ],
+  ["<mi><munder><mo>=</mo><mi>a</mi></munder></mi>", "\\underset{a}{=}"],
+  ["<mtext>a\\</mtext>", "\\text{a\\textbackslash{}}"],
+  [
+    "<mtable columnalign=' left decimalpoint '><mtr><mtd><mi>a</mi></mtd><mtd><mi>b</mi></mtd></mtr></mtable>",
+    "\\begin{array}{lc}a & b\\end{array}",
+  ],
+])("%s is read by KaTeX", (mathml, tex) => {
+  const box = document.createElement("div");
+  box.innerHTML = `<math>${mathml}</math>`;
+  const made = texFromMathML(box.firstElementChild as Element);
+  expect(made).toBe(tex);
+  expect(() => mathOf(made)).not.toThrow();
+});

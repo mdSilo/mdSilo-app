@@ -1,8 +1,24 @@
 // Adapted from:
 // https://github.com/markdown-it/markdown-it-mark/blob/master/index.js
 
-import type { MarkdownIt, StateInline } from "markdown-it";
+import type { MarkdownIt, StateInline, Token } from "markdown-it";
 import { tightDelim } from "./tight";
+
+/** Whether there is whitespace in the text between, but escaped: `\ ` */
+function hasSpace(tokens: Token[], from: number, to: number) {
+  for (let i = from; i < to; i++) {
+    const { type, content } = tokens[i];
+    if (type === "softbreak" || type === "hardbreak") return true;
+    if (type !== "text") continue;
+    const before = tokens[i - 1];
+    const isEscaped =
+      before.type === "text_special" &&
+      before.content === "\\" &&
+      before.markup === "\\";
+    if (/\s/.test(isEscaped ? content.slice(1) : content)) return true;
+  }
+  return false;
+}
 
 export default function (options: {
   delim: string;
@@ -81,6 +97,14 @@ export default function (options: {
         }
 
         endDelim = delimiters[startDelim.end];
+
+        // `tightDelim` looks into code and addresses too
+        if (
+          options.tight &&
+          hasSpace(state.tokens, startDelim.token + 1, endDelim.token)
+        ) {
+          continue;
+        }
 
         token = state.tokens[startDelim.token];
         token.type = `${options.mark}_open`;
