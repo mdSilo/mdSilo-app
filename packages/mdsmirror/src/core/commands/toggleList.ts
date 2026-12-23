@@ -4,10 +4,11 @@ import { EditorState } from "prosemirror-state";
 import { findParentNode } from "prosemirror-utils";
 import clearNodes from "./clearNodes";
 import { chainTransactions } from "../helper";
+import itemTypes from "../queries/itemTypes";
 import isList from "../queries/isList";
 import { Dispatch } from "../../types";
 
-export default function toggleList(listType: NodeType, itemType: NodeType) {
+export default function toggleList(listType: NodeType) {
   return (state: EditorState, dispatch?: Dispatch) => {
     const { schema, selection } = state;
     const { $from, $to } = selection;
@@ -24,11 +25,12 @@ export default function toggleList(listType: NodeType, itemType: NodeType) {
 
     if (range.depth >= 1 && parentList && range.depth - parentList.depth <= 1) {
       if (parentList.node.type === listType) {
-        return liftListItem(itemType)(state, dispatch);
+        return liftListItem(itemTypes(schema))(state, dispatch);
       }
 
       if (
-        isList(parentList.node, schema) &&
+        // of tasks only: made plain items below, not a list of tasks still
+        parentList.node.type !== schema.nodes.checkbox_list &&
         listType.validContent(parentList.node.content)
       ) {
         tr.setNodeMarkup(parentList.pos, listType);

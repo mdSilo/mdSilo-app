@@ -112,6 +112,11 @@ describe("syncWorkspace", () => {
         });
       },
     );
+    // the note open, as it was read
+    const id = `${WS}/writing/Open.md`;
+    const open = makeNote({ id, file_path: id, title: "Open" });
+    store.getState().upsertNote(open);
+    store.setState({ currentNote: { [id]: open } });
     const reloads = useNoteReloads.getState().seq;
 
     const result = await syncWorkspace(WS);
@@ -126,6 +131,9 @@ describe("syncWorkspace", () => {
       "From there",
     ]);
     expect(useNoteReloads.getState().seq).toBe(reloads + 1);
+    expect(store.getState().currentNote[`${WS}/writing/Open.md`]?.content).toBe(
+      "from the remote",
+    );
     expect(useSyncState.getState()).toMatchObject({
       syncing: false,
       ws: WS,

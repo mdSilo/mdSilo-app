@@ -19,21 +19,17 @@ export function getTasks(doc: Node): Task[] {
       return false;
     }
 
-    if (node.type.name === "checkbox_list") {
-      node.content.forEach((listItem) => {
-        let text = "";
+    // in any list: a list may have plain items and tasks
+    if (node.type.name === "checkbox_item") {
+      let text = "";
 
-        listItem.forEach((contentNode) => {
-          if (contentNode.type.name === "paragraph") {
-            text += contentNode.textContent;
-          }
-        });
-
-        tasks.push({
-          text,
-          completed: listItem.attrs.checked,
-        });
+      node.forEach((contentNode) => {
+        if (contentNode.type.name === "paragraph") {
+          text += contentNode.textContent;
+        }
       });
+
+      tasks.push({ text, completed: node.attrs.checked });
     }
 
     return true;

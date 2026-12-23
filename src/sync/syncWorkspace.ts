@@ -7,7 +7,7 @@ import { openFilePaths } from "@/workspace/open";
 import { joinPath } from "@/workspace/util";
 import { DATA_DIR } from "@/workspace/layout";
 import { checkFileIsMd } from "@/workspace/process";
-import { reloadOpenNote } from "@/workspace/noteReloads";
+import { noteChangedOnDisk } from "@/workspace/outsideChanges";
 import { reloadPulled } from "@/custom/store";
 import { syncRun, type SyncReport } from "./api";
 
@@ -61,7 +61,7 @@ async function runSync(ws: string): Promise<SyncReport | undefined> {
 
 /**
  * Load what the remote changed. The watcher sees the notes too, but not the
- * note open (kept as edited) nor the data in `.mdsilo/`.
+ * note open (shown again, or asked about if edited) nor the data in `.mdsilo/`.
  */
 export async function applyPulled(ws: string, pulled: string[]) {
   if (pulled.length === 0) return;
@@ -107,7 +107,5 @@ export async function applyPulled(ws: string, pulled: string[]) {
   const changedOpen = [currentNoteId, besideNoteId].filter(
     (id) => id && notes.includes(id),
   );
-  if (changedOpen.length > 0) {
-    reloadOpenNote(changedOpen);
-  }
+  for (const id of changedOpen) await noteChangedOnDisk(id);
 }

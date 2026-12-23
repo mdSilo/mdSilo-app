@@ -95,9 +95,9 @@ class FileAPI {
 
   /**
    * write to file
-   * @returns {Promise<void>}
+   * @returns false if it could not be written
    */
-  async writeFile(text: string): Promise<void> {
+  async writeFile(text: string): Promise<boolean | void> {
     if (typeof this.fileName === "string") {
       if (hasFs) {
         return await invoke("write_file", { filePath: this.fileName, text });

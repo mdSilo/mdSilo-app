@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { TbDatabaseExport, TbRefresh, TbX } from "react-icons/tb";
 import { applyUpdate, syncThemeColor, usePwa } from "@/host/web/pwa";
-import { flushAll } from "@/shell/flushAll";
+import { flushBeforeExit } from "@/shell/flushAll";
 import { exportBackup } from "@/host/web/backup";
 import { backupReminderDue, snoozeBackupReminder } from "@/host/web/siteData";
 import { useT } from "@/i18n";
@@ -39,7 +39,7 @@ export default function PwaPrompts() {
       <span>{t("A new version of mdSilo is ready.")}</span>
       <button
         className="flex items-center gap-1 px-2 py-1 rounded-sm btn-primary bg-primary text-primary-content"
-        onClick={() => void flushAll().finally(applyUpdate)}
+        onClick={() => void flushBeforeExit().finally(applyUpdate)}
       >
         <TbRefresh size={16} />
         {t("Reload")}

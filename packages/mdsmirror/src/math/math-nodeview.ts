@@ -5,8 +5,10 @@
 // prosemirror imports
 import { Node as ProseNode } from "prosemirror-model";
 import {
+  Command,
   EditorState,
   Transaction,
+  NodeSelection,
   TextSelection,
   PluginKey,
 } from "prosemirror-state";
@@ -101,7 +103,10 @@ export class MathView implements NodeView {
     this.dom.appendChild(this._mathSrcElt);
 
     // ensure
-    this._onClick = () => this.ensureFocus();
+    this._onClick = () => {
+      this.openIfSelected();
+      this.ensureFocus();
+    };
     this.dom.addEventListener("click", this._onClick);
 
     // render initial content
@@ -135,6 +140,23 @@ export class MathView implements NodeView {
   ensureFocus() {
     if (this._innerView && this._outerView.hasFocus()) {
       this._innerView.focus();
+    }
+  }
+
+  /**
+   * The math at the start of a note is selected from the first, before the
+   * editor has the focus: a click does not change the selection, so the view
+   * is not told of it. Focusing the outer view syncs it (see `selectNode`).
+   */
+  private openIfSelected() {
+    const { selection } = this._outerView.state;
+    if (
+      !this._innerView &&
+      this._outerView.editable &&
+      selection instanceof NodeSelection &&
+      selection.from === this._getPos()
+    ) {
+      this._outerView.focus();
     }
   }
 
@@ -281,6 +303,20 @@ export class MathView implements NodeView {
       return;
     }
 
+    // to the start or the end of the math: in a line of text, the browser goes
+    // to those of the line, out of the math
+    const moveTo =
+      (end: boolean, extend: boolean): Command =>
+      (state, dispatch) => {
+        if (!this._node.isInline) return false;
+        const head = end ? state.doc.content.size : 0;
+        const anchor = extend ? state.selection.anchor : head;
+        dispatch?.(
+          state.tr.setSelection(TextSelection.create(state.doc, anchor, head))
+        );
+        return true;
+      };
+
     // create a nested ProseMirror view
     this._innerView = new EditorView(this._mathSrcElt!, {
       state: EditorState.create({
@@ -318,6 +354,10 @@ export class MathView implements NodeView {
               collapseMathCmd(this._outerView, +1, false)
             ),
             "Ctrl-Enter": collapseMathCmd(this._outerView, +1, false),
+            Home: moveTo(false, false),
+            End: moveTo(true, false),
+            "Shift-Home": moveTo(false, true),
+            "Shift-End": moveTo(true, true),
             ArrowLeft: collapseMathCmd(this._outerView, -1, true),
             ArrowRight: collapseMathCmd(this._outerView, +1, true),
             ArrowUp: collapseMathCmd(this._outerView, -1, true),

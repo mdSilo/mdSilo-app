@@ -85,6 +85,57 @@ describe("upload of images", () => {
     expect(onFileUploadStop).toHaveBeenCalledTimes(1);
   });
 
+  describe("on WebKitGTK, where the paste tells nothing of the image", () => {
+    const clipboard = (read: () => Promise<unknown>) =>
+      Object.defineProperty(navigator, "clipboard", {
+        value: { read },
+        configurable: true,
+      });
+    afterEach(() => {
+      Reflect.deleteProperty(navigator, "clipboard");
+    });
+    const run = async () => {
+      const { ed, paste, select } = await setup({
+        defaultValue: "before after",
+        uploadFile: upload,
+      });
+      await select(8);
+      await paste([]);
+      return ed.text().trim();
+    };
+
+    test("it is read from the clipboard", async () => {
+      clipboard(async () => [
+        {
+          types: ["image/png"],
+          getType: async () => new Blob(["x"], { type: "image/png" }),
+        },
+      ]);
+      expect(await run()).toBe("before ![](./assets/image.png)after");
+    });
+
+    test("nothing happens without one, or if not allowed", async () => {
+      clipboard(async () => [{ types: ["text/plain"] }]);
+      expect(await run()).toBe("before after");
+      clipboard(async () => {
+        throw new Error("NotAllowedError");
+      });
+      expect(await run()).toBe("before after");
+    });
+  });
+
+  test("in a code block it goes after it, the code is kept", async () => {
+    const { ed, paste, select } = await setup({
+      defaultValue: "```js\nlet a;\n```\n\nend",
+      uploadFile: upload,
+    });
+    await select(3, 5);
+    await paste([png("a.png")]);
+    expect(ed.text().trim()).toBe(
+      "```js\nlet a;\n```\n\n![](./assets/a.png)\n\nend"
+    );
+  });
+
   test("it replaces the selection", async () => {
     const { ed, paste } = await setup({
       defaultValue: "one\n\ntwo",

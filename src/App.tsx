@@ -23,6 +23,7 @@ import ProfileModal from "@/ai/ProfileModal";
 import CorsProxyModal from "@/shell/settings/CorsProxySetting";
 import SharingSettingsModal from "@/share/SharingSettings";
 import OfferPrompt from "@/share/OfferPrompt";
+import NoteConflictPrompt from "@/writer/NoteConflictPrompt";
 
 // loaded when first opened
 const ChatPane = lazy(() => import("@/ai/chat/ChatPane"));
@@ -30,7 +31,7 @@ import DictionariesModal from "@/reader/dictionary/DictionariesModal";
 import EditorLookupPopup from "@/writer/LookupPopup";
 import { store, useStore, onStoreHydrated, SidebarTab } from "@/state/store";
 import { hasWindows, shareSettings } from "@/state/windowSync";
-import { flushAll } from "@/shell/flushAll";
+import { flushAll, flushBeforeExit } from "@/shell/flushAll";
 import { isTauri, isWeb } from "@/workspace/util";
 import { openWebWorkspace, reportSlowSettings } from "@/workspace/useOpen";
 import FindOrCreateModal from "@/writer/NoteNewModal";
@@ -172,7 +173,7 @@ const App = () => {
     if (!hasWindows) return;
     const unlisten = getCurrentWindow().onCloseRequested(async () => {
       try {
-        await flushAll();
+        await flushBeforeExit();
       } catch (e) {
         console.error("Failed to save before closing:", e);
       }
@@ -236,6 +237,7 @@ const App = () => {
           {isTauri && !isWeb ? <OfferPrompt /> : null}
           <DictionariesModal />
           <EditorLookupPopup />
+          <NoteConflictPrompt />
           <PluginAnswerModal />
           <TrustedPlugins />
           <PluginDev />

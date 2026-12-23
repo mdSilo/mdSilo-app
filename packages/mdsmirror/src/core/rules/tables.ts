@@ -1,4 +1,4 @@
-import type { MarkdownIt, Token } from "markdown-it";
+import type { MarkdownIt, StateBlock, Token } from "markdown-it";
 import { Attrs, Node } from "prosemirror-model";
 import { MutableAttrs } from "prosemirror-tables";
 
@@ -56,7 +56,69 @@ function withBreaks(
   return out;
 }
 
+// a link by title with an alias, its pipe not escaped: `[[a|b]]`, `{{a|b}}`
+const ALIAS_PIPE =
+  /(\[\[[^[|\]\n]*[^[|\]\n\\]|\{\{[^{|}\n]*[^{|}\n\\])\|(?=[^[|\]\n]+\]\]|[^{|}\n]+\}\})/g;
+// stands for that pipe while the cells are split: as long, not used in texts
+const PIPE = "\uE07C";
+
+type BlockRule = (
+  state: StateBlock,
+  startLine: number,
+  endLine: number,
+  silent: boolean
+) => boolean;
+
+/**
+ * The rule of tables, the pipe before the alias of a link kept in its cell:
+ * taken for the end of the cell, it would push the last one out of the row.
+ */
+const withAliases =
+  (table: BlockRule): BlockRule =>
+  (state, startLine, endLine, silent) => {
+    const { src } = state;
+    const from = state.bMarks[startLine];
+    const to = state.eMarks[endLine - 1];
+    const lines = src.slice(from, to);
+    // a cheap check first: the rule is tried at every line
+    if (!lines.includes("[[") && !lines.includes("{{")) {
+      return table(state, startLine, endLine, silent);
+    }
+    if (src.includes(PIPE)) return table(state, startLine, endLine, silent);
+
+    const first = state.tokens.length;
+    // as long as before: the marks of the lines stay right
+    state.src =
+      src.slice(0, from) +
+      lines.replace(ALIAS_PIPE, `$1${PIPE}`) +
+      src.slice(to);
+    try {
+      return table(state, startLine, endLine, silent);
+    } finally {
+      state.src = src;
+      for (const token of state.tokens.slice(first)) {
+        if (token.type === "inline") {
+          token.content = token.content.split(PIPE).join("|");
+        }
+      }
+    }
+  };
+
 export default function markdownTables(md: MarkdownIt) {
+  const { ruler } = md.block;
+  // the rule there is: the one gone once it is off. Not found by the name of
+  // its function, which a minified build changes
+  const rules = ruler.getRules("");
+  ruler.disable("table");
+  const others = ruler.getRules("");
+  const table = rules.find((rule) => !others.includes(rule));
+  if (table) {
+    ruler.enable("table");
+    ruler.at("table", withAliases(table as BlockRule), {
+      alt: ["paragraph", "reference"],
+    });
+  }
+
   // insert a new rule after the "inline" rules are parsed
   md.core.ruler.after("inline", "tables-pm", (state) => {
     const tokens = state.tokens;

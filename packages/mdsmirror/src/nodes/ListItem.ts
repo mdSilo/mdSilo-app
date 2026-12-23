@@ -1,12 +1,10 @@
-import { NodeSpec, NodeType, Node as ProsemirrorNode } from "prosemirror-model";
-import {
-  splitListItem,
-  sinkListItem,
-  liftListItem,
-} from "prosemirror-schema-list";
+import { NodeSpec, Node as ProsemirrorNode, Schema } from "prosemirror-model";
+import { sinkListItem, liftListItem } from "prosemirror-schema-list";
 import { EditorState, TextSelection } from "prosemirror-state";
 import { MarkdownSerializerState } from "../core/mdSerializer";
 import getParentListItem from "../core/queries/getParentListItem";
+import splitItem from "../core/commands/splitItem";
+import itemTypes from "../core/queries/itemTypes";
 import isInList from "../core/queries/isInList";
 import { Dispatch } from "../types";
 import Node from "./Node";
@@ -26,13 +24,15 @@ export default class ListItem extends Node {
     };
   }
 
-  keys({ type }: { type: NodeType }) {
+  /** The keys of the tasks too: both may be in a list */
+  keys({ schema }: { schema: Schema }) {
+    const types = itemTypes(schema);
     return {
-      Enter: splitListItem(type),
-      Tab: sinkListItem(type),
-      "Shift-Tab": liftListItem(type),
-      "Mod-]": sinkListItem(type),
-      "Mod-[": liftListItem(type),
+      Enter: splitItem(schema),
+      Tab: sinkListItem(types),
+      "Shift-Tab": liftListItem(types),
+      "Mod-]": sinkListItem(types),
+      "Mod-[": liftListItem(types),
       "Shift-Enter": (state: EditorState, dispatch: Dispatch) => {
         if (!isInList(state)) {
           return false;

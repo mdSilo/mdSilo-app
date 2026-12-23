@@ -1,9 +1,8 @@
-import { invoke } from "@tauri-apps/api/core";
 import * as dialog from "@tauri-apps/plugin-dialog";
 import { writeBytes } from "@/reader/library/library";
 import { writingRoot } from "@/workspace/layout";
-import { openFilePaths } from "@/workspace/open";
-import { createDirRecursive, isTauri, joinPath } from "@/workspace/util";
+import { saveToAssets } from "@/writer/assets";
+import { isTauri } from "@/workspace/util";
 import { sanitizePluginPicture } from "@/lib/sanitize";
 import { webUrl } from "./host";
 
@@ -224,18 +223,6 @@ const markdownImage = (alt: string, src: string) =>
 export async function saveImageToAssets(image: PluginImage): Promise<string> {
   const root = writingRoot();
   if (!root) throw new Error("No workspace is open");
-  const dir = joinPath(root, "assets");
-  await createDirRecursive(dir);
-  const dot = image.name.lastIndexOf(".");
-  const [stem, ext] = [image.name.slice(0, dot), image.name.slice(dot)];
-  for (let i = 0; ; i++) {
-    const name = i === 0 ? image.name : `${stem}-${i}${ext}`;
-    const path = joinPath(dir, name);
-    if (await invoke<boolean>("file_exist", { filePath: path })) continue;
-    if (!(await writeBytes(path, await bytesOf(image))))
-      throw new Error(`Can't write ${path}`);
-    // in the tree now, not once the watcher tells
-    void openFilePaths([path]);
-    return markdownImage(image.alt, encodeURI(`./assets/${name}`));
-  }
+  const { href } = await saveToAssets(root, image.name, () => bytesOf(image));
+  return markdownImage(image.alt, href);
 }

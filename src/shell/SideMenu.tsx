@@ -52,7 +52,7 @@ import {
   openJsonFile,
 } from "@/workspace/useOpen";
 import { isTauri, isWeb } from "@/workspace/util";
-import { flushAll } from "@/shell/flushAll";
+import { flushBeforeExit } from "@/shell/flushAll";
 import { useStore } from "@/state/store";
 import type { SideMenuOrientation } from "@/state/userSettings";
 import useIsMobile, { isMobileWidth } from "@/lib/hooks/useIsMobile";
@@ -256,7 +256,7 @@ const LogoMenu = () => {
 /** Reload the app, e.g. when it got stuck: what waits to be saved is written first. */
 async function reloadApp() {
   try {
-    await flushAll();
+    await flushBeforeExit();
   } catch (e) {
     console.error("Failed to save before reloading:", e);
   }

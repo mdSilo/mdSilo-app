@@ -18,3 +18,9 @@ export const reloadOpenNote = (noteIds?: string[]) =>
     for (const id of noteIds) byNote[id] = (byNote[id] ?? 0) + 1;
     return { seq, byNote };
   });
+
+/** How many times the note was shown again from its file. */
+export const reloadsOf = (noteId: string): number => {
+  const { allSeq, byNote } = useNoteReloads.getState();
+  return allSeq + (byNote[noteId] ?? 0);
+};

@@ -400,9 +400,9 @@ export const StyledEditor = styled("div")<{
   }
 
   blockquote {
-    border-left: 3px solid ${(props) => props.theme.quote};
+    border-inline-start: 3px solid ${(props) => props.theme.quote};
     margin: 5px;
-    padding-left: 5px;
+    padding-inline-start: 5px;
     font-style: italic;
   }
 
@@ -419,7 +419,7 @@ export const StyledEditor = styled("div")<{
   .comment-block {
     margin: 0.5em 0;
     padding: 2px 8px;
-    border-left: 3px dashed ${(props) => props.theme.placeholder};
+    border-inline-start: 3px dashed ${(props) => props.theme.placeholder};
   }
 
   .comment-block::before,
@@ -539,7 +539,31 @@ export const StyledEditor = styled("div")<{
     padding-${(props) => (props.$rtl ? "right" : "left")}: 24px;
   }
 
-  ul.checkbox_list > li.checked > div > p {
+  /* a task among plain items: its box is where the bullet of these is */
+  ul:not(.checkbox_list) > li[data-type="checkbox_item"] {
+    display: flex;
+    list-style: none;
+    margin-inline-start: -18px;
+  }
+
+  /* numbered: its box is after the number */
+  ol > li[data-type="checkbox_item"] {
+    > span {
+      position: absolute;
+      inset-inline-start: 0;
+    }
+
+    > span input {
+      margin-inline-start: 0;
+    }
+
+    > div {
+      box-sizing: border-box;
+      padding-inline-start: 24px;
+    }
+  }
+
+  li[data-type="checkbox_item"].checked > div > p {
     color: ${(props) => props.theme.textSecondary};
     text-decoration: underline;
   }
@@ -549,7 +573,7 @@ export const StyledEditor = styled("div")<{
     display: none;
   }
 
-  ul.checkbox_list li input {
+  li[data-type="checkbox_item"] input {
     cursor: pointer;
     pointer-events: ${(props) =>
       props.$readOnly && !props.$readOnlyWriteCheckboxes ? "none" : "initial"};
@@ -608,14 +632,16 @@ export const StyledEditor = styled("div")<{
     }
   }
 
+  /* the buttons always shown at the right: they do not move on hover */
   .code-actions {
     display: flex;
+    flex-direction: row-reverse;
     align-items: center;
     gap: 8px;
     position: absolute;
     z-index: 1;
-    top: 8px;
-    right: 8px;
+    top: 12px;
+    right: 12px;
   }
 
   .code-block,
@@ -636,11 +662,9 @@ export const StyledEditor = styled("div")<{
       top: 4px;
     }
 
-    &.code-block {
-      select,
-      button {
-        right: 4px;
-      }
+    .code-actions select,
+    .code-actions button {
+      position: static;
     }
 
     &.notice-block {
@@ -673,7 +697,6 @@ export const StyledEditor = styled("div")<{
       display: none;
     }
     button.show-diagram-button {
-      margin-top: 20px;
       display: inline;
     }
   
@@ -1186,8 +1209,23 @@ export const StyledEditor = styled("div")<{
     }
   }
 
+  /* the room around a table, for its handles, is over the blocks next to it:
+     clicks go through it, but for the scrollbar of a wide table */
   .table-wrapper {
     position: relative;
+    pointer-events: none;
+
+    table,
+    &.table-shadow-left > .table-scrollable,
+    &.table-shadow-right > .table-scrollable {
+      pointer-events: auto;
+    }
+  }
+
+  /* and a box above a wide table stays over it */
+  li[data-type="checkbox_item"] input {
+    position: relative;
+    z-index: 1;
   }
 
   .table-scrollable {

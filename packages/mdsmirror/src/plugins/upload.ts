@@ -1,8 +1,26 @@
-import { Plugin } from "prosemirror-state";
+import { EditorState, Plugin } from "prosemirror-state";
 import insertFiles, { Options } from "../core/commands/insertFiles";
 import getDataTransferFiles from "../core/queries/getDataTransferFiles";
 
 const isImage = (file: File) => file.type.startsWith("image/");
+
+/** Where to put an image: after a block of code, it would be split */
+const imagePos = (state: EditorState, pos: number) => {
+  const $pos = state.doc.resolve(pos);
+  return $pos.parent.type.spec.code ? $pos.after() : pos;
+};
+
+/** The images of the clipboard, read by the page itself */
+const clipboardImages = async () => {
+  const files: File[] = [];
+  for (const item of await navigator.clipboard.read()) {
+    const type = item.types.find((t) => t.startsWith("image/"));
+    if (!type) continue;
+    const name = `image.${type.slice(6).replace(/\W.*/, "")}`;
+    files.push(new File([await item.getType(type)], name, { type }));
+  }
+  return files;
+};
 
 /**
  * Upload the images pasted or dropped, if there is an `uploadFile`.
@@ -26,14 +44,36 @@ const uploadPlugin = (getOptions: () => Options) =>
             return false;
           }
 
+          const insert = (files: File[]) => {
+            const { $from, empty } = view.state.selection;
+            if (!empty && !$from.parent.type.spec.code) {
+              view.dispatch(view.state.tr.deleteSelection());
+            }
+            const pos = imagePos(view.state, view.state.selection.from);
+            insertFiles(view, event, pos, files, options);
+          };
+
+          // WebKitGTK tells nothing of an image: it is pasted as if empty
+          if (
+            data.types?.length === 0 &&
+            data.files.length === 0 &&
+            typeof navigator.clipboard?.read === "function"
+          ) {
+            event.preventDefault();
+            clipboardImages().then(
+              (files) => {
+                if (files.length && !view.isDestroyed) insert(files);
+              },
+              // empty, or not allowed to read it
+              () => undefined
+            );
+            return true;
+          }
+
           const files = Array.from(data.files).filter(isImage);
           if (files.length === 0) return false;
 
-          if (!view.state.selection.empty) {
-            view.dispatch(view.state.tr.deleteSelection());
-          }
-
-          insertFiles(view, event, view.state.selection.from, files, options);
+          insert(files);
           return true;
         },
 
@@ -56,7 +96,8 @@ const uploadPlugin = (getOptions: () => Options) =>
           });
 
           if (result) {
-            insertFiles(view, event, result.pos, files, options);
+            const pos = imagePos(view.state, result.pos);
+            insertFiles(view, event, pos, files, options);
             return true;
           }
 

@@ -12,6 +12,21 @@ Unreleased
 - Editor: No space in a superscript, so `x^2 + y^2` stays text; one written as `^a b^` before now shows as text, write it as `^a\ b^`
 - Editor: A line break outside of a table is saved as `<br>`, it was shown as `\n` when the note was opened again. Those saved before still show as `\n`, replace them by hand
 - Editor: Fewer backslashes: `-5`, `#tag` or `:smile:` at the start of a line is saved as typed, so an old note may change a little when saved
+- Editor: Paste an image, or drop image files into a note: saved in `assets/`
+- Fix: A list of both plain items and tasks was not shown, and lost on saving; so were tasks in a numbered list
+- Fix: Enter after a done task makes a new task not done
+- Fix: The type of a callout, `> [!note]`, is no longer saved as `> \[!note\]`
+- Fix: Text dragged within a note is moved, it was copied on Linux
+- Fix: The box of a task right above a table can be clicked
+- Fix: No buttons of diagrams and code in the exported PDF and image
+- Fix: The bar of a quote is at the right in right-to-left notes
+- Fix: A note open and changed by another program (a sync drive, git, another editor) is shown again; if it has unsaved edits, you choose which version to keep, it was overwritten before
+- Fix: A link with an alias in a table, `[[Note|alias]]`, no longer splits its cell and loses the last one of the row
+- Fix: Text pasted without formatting goes into the line at the cursor, not into a new paragraph
+- Fix: Typing after a divider at the end of a note no longer replaces it
+- Fix: A formula block at the start of a note opens on the first click; Home and End stay in an inline formula
+- Fix: No more empty paragraphs between the blocks of a pasted Markdown text
+- Fix: The language list of a diagram no longer covers its Diagram button
 - Fix: Lines of a bold, italic or other marked text were lost on saving, after a line ending with a space
 - Fix: `$$` not closed, or an empty formula, no longer takes the rest of the note as math; a formula not closed shows as text, add the `$$` to get it back
 - Fix: Text typed as it is, like `==a==`, `^b^`, `{{a}}`, `$a$`, `<br>`, `&amp;` or `1)`, no longer turns into formatting when the note is opened again; nor a link after a `!` into an image

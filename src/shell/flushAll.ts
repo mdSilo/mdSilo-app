@@ -1,3 +1,4 @@
+import { keepConflicts } from "@/workspace/outsideChanges";
 import { flushSave } from "@/workspace/pendingSaves";
 import { issueStore } from "@/issue/issueStore";
 import { useReaderStore, useSideStore } from "@/reader/readerStore";
@@ -19,4 +20,10 @@ export async function flushAll(): Promise<void> {
     if (r.status === "rejected")
       console.error("Failed to flush pending changes:", r.reason);
   }
+}
+
+/** The same as the app closes: no time left to ask about the conflicts. */
+export async function flushBeforeExit(): Promise<void> {
+  await flushAll();
+  await keepConflicts();
 }

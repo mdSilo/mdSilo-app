@@ -1,11 +1,47 @@
 import type { MarkdownIt, Token } from "markdown-it";
 
 const CHECKBOX_REGEX = /^\[(X|\s|_|-)\]\s(.*)?/i;
+// a task with no text: the space after the box is not in the token
+const EMPTY_REGEX = /^\[(X|\s)\]$/i;
 
 function matches(token: Token | void) {
   const first = token?.children?.[0];
   if (!first || first.type !== "text") return null;
-  return first.content.match(CHECKBOX_REGEX);
+  return (
+    first.content.match(CHECKBOX_REGEX) ||
+    (token?.children?.length === 1 && token.content === first.content
+      ? first.content.match(EMPTY_REGEX)
+      : null)
+  );
+}
+
+/**
+ * The bullet lists of tasks only are lists of tasks. One with plain items too
+ * stays a bullet list, which may have both.
+ */
+function markTaskLists(tokens: Token[]) {
+  const lists: { open: Token; tasks: number; items: number }[] = [];
+  for (const token of tokens) {
+    if (/^(bullet|ordered)_list_open$/.test(token.type)) {
+      lists.push({ open: token, tasks: 0, items: 0 });
+    } else if (isListItem(token)) {
+      const list = lists[lists.length - 1];
+      if (list) {
+        list.items++;
+        if (token.type === "checkbox_item_open") list.tasks++;
+      }
+    } else if (/^(bullet|ordered)_list_close$/.test(token.type)) {
+      const list = lists.pop();
+      if (
+        list?.open.type === "bullet_list_open" &&
+        list.items > 0 &&
+        list.tasks === list.items
+      ) {
+        list.open.type = "checkbox_list_open";
+        token.type = "checkbox_list_close";
+      }
+    }
+  }
 }
 
 function isInline(token: Token | void): boolean {
@@ -83,43 +119,15 @@ export default function markdownItCheckbox(md: MarkdownIt) {
           }
         }
 
-        // Convert the enclosing bullet_list_open / bullet_list_close pair together
-        // only when finding their balanced pair at the list level.
-        if (tokens[i - 3]?.type === "bullet_list_open") {
-          tokens[i - 3].type = "checkbox_list_open";
-          let listDepth = 0;
-          for (let j = i - 3; j < tokens.length; j++) {
-            if (
-              tokens[j].type === "bullet_list_open" ||
-              tokens[j].type === "checkbox_list_open"
-            ) {
-              listDepth++;
-            } else if (
-              tokens[j].type === "bullet_list_close" ||
-              tokens[j].type === "checkbox_list_close"
-            ) {
-              listDepth--;
-              if (listDepth === 0) {
-                tokens[j].type = "checkbox_list_close";
-                break;
-              }
-            }
-          }
-        }
-
         // remove [ ] [x] from list item label – must use the content from the
         // child for escaped characters to be unescaped correctly.
         const tokenChildren = tokens[i].children;
         if (tokenChildren && tokenChildren[0]?.type === "text") {
-          const contentMatches = tokenChildren[0].content.match(CHECKBOX_REGEX);
+          // none when the label starts with code, a link...: "[ ] `code`"
+          const label = matches[2] ?? "";
 
-          if (contentMatches) {
-            // none when the label starts with code, a link...: "[ ] `code`"
-            const label = contentMatches[2] ?? "";
-
-            tokens[i].content = label;
-            tokenChildren[0].content = label;
-          }
+          tokens[i].content = label;
+          tokenChildren[0].content = label;
         }
 
         // open list item and ensure checked state is transferred
@@ -138,6 +146,7 @@ export default function markdownItCheckbox(md: MarkdownIt) {
         }
       }
     }
+    markTaskLists(tokens);
 
     return false;
   });

@@ -39,11 +39,13 @@ describe("paste", () => {
 
 describe("normalizePastedMarkdown", () => {
   test("math that is not closed is a text", () => {
-    expect(normalizePastedMarkdown("$$\na\n\nb")).toBe("$$\na\n\n\\\nb");
+    expect(normalizePastedMarkdown("$$\na\n\nb")).toBe("$$\na\n\nb");
   });
 
   test("empty lines and checkboxes of the text", () => {
     expect(normalizePastedMarkdown("a\n\n\nb")).toBe("a\n\n\\\nb");
+    // one only separates the blocks
+    expect(normalizePastedMarkdown("# a\n\n- b\n\nc")).toBe("# a\n\n- b\n\nc");
     expect(normalizePastedMarkdown("[x] a")).toBe("- [x] a");
   });
 

@@ -155,7 +155,7 @@ class DirectoryAPI {
         // console.log("event kind: ", event);
         // console.log("file paths: ", filePaths);
         if (event === "write" || event === "close_write") {
-          // the notes open (shown, beside): their changes not loaded under the editor
+          // the notes open (shown, beside): not under the edits, see below
           const { currentNoteId, besideNoteId } = store.getState();
           const open = [currentNoteId, besideNoteId];
           const wrotePaths = filePaths.filter((f) => !open.includes(f));
@@ -213,6 +213,13 @@ class DirectoryAPI {
           // console.log("custom event: ", filePaths, event);
           // TODO: to handle some event
           emitCustomEvent(event, filePaths.pop() || "");
+        }
+        // the notes open: shown again, or asked about if edited here too
+        const { currentNote } = store.getState();
+        const changedOpen = filePaths.filter((f) => currentNote[f]);
+        if (changedOpen.length > 0) {
+          const { noteChangedOnDisk } = await import("./outsideChanges");
+          for (const f of changedOpen) await noteChangedOnDisk(f);
         }
         callbackFn();
       };

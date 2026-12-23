@@ -86,10 +86,15 @@ class LinkEditor extends React.Component<Props, State> {
     return value.trim() || selectionText.trim();
   }
 
+  componentDidMount = () => {
+    // again in StrictMode, after an unmount
+    this.mounted = true;
+  };
+
   componentWillUnmount = () => {
     this.mounted = false;
-    // If we discarded the changes then nothing to do
-    if (this.discardInputValue) {
+    // If we discarded the changes, or the editor is closed, nothing to do
+    if (this.discardInputValue || this.props.view.isDestroyed) {
       return;
     }
 

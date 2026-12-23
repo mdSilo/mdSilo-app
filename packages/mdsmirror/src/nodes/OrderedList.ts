@@ -1,6 +1,6 @@
 import type { Token } from "markdown-it";
 import { wrappingInputRule } from "prosemirror-inputrules";
-import { NodeSpec, NodeType, Schema, Node as PmNode } from "prosemirror-model";
+import { NodeSpec, NodeType, Node as PmNode } from "prosemirror-model";
 import toggleList from "../core/commands/toggleList";
 import { MarkdownSerializerState } from "../core/mdSerializer";
 import Node from "./Node";
@@ -21,7 +21,8 @@ export default class OrderedList extends Node {
           default: false,
         },
       },
-      content: "list_item+",
+      // tasks among them too: `- a` `- [ ] b`
+      content: "(list_item | checkbox_item)+",
       group: "block",
       parseDOM: [
         {
@@ -40,13 +41,13 @@ export default class OrderedList extends Node {
     };
   }
 
-  commands({ type, schema }: { type: NodeType; schema: Schema }) {
-    return () => toggleList(type, schema.nodes.list_item);
+  commands({ type }: { type: NodeType }) {
+    return () => toggleList(type);
   }
 
-  keys({ type, schema }: { type: NodeType; schema: Schema }) {
+  keys({ type }: { type: NodeType }) {
     return {
-      "Ctrl-9": toggleList(type, schema.nodes.list_item),
+      "Ctrl-9": toggleList(type),
     };
   }
 
@@ -96,7 +97,10 @@ function isSameNumber(tokens: Token[], i: number): boolean {
     if (tok.level === level && tok.type === "ordered_list_close") {
       break;
     }
-    if (tok.level === level + 1 && tok.type === "list_item_open") {
+    if (
+      tok.level === level + 1 &&
+      (tok.type === "list_item_open" || tok.type === "checkbox_item_open")
+    ) {
       numbers.push(tok.info);
     }
   }

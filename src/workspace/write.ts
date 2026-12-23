@@ -7,10 +7,14 @@ import FileAPI from "./files";
  * Write file to disk
  * @param filePath
  * @param content
+ * @returns false if it could not be written
  */
-export async function writeFile(filePath: string, content: string) {
+export async function writeFile(
+  filePath: string,
+  content: string,
+): Promise<boolean | void> {
   const file = new FileAPI(filePath);
-  await file.writeFile(content);
+  return await file.writeFile(content);
 }
 
 /**

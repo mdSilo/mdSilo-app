@@ -1,6 +1,6 @@
 import * as React from "react";
 import { act, render } from "@testing-library/react";
-import { AllSelection, TextSelection } from "prosemirror-state";
+import { AllSelection, NodeSelection, TextSelection } from "prosemirror-state";
 import { CellSelection } from "prosemirror-tables";
 import katex from "katex";
 import MsEditor from "../index";
@@ -212,4 +212,54 @@ test("an empty formula writes nothing", async () => {
     view.dispatch(view.state.tr.insertText(" x\n+1 ", 4));
   });
   expect(ed.text()).toBe("a $x +1$\n\nafter");
+});
+
+describe("editing a formula", () => {
+  test("the one a note starts with opens on the first click", async () => {
+    const ed = await setup("$$\na+b\n$$\n\nend");
+    const node = ed.view.dom.querySelector(".math-node") as HTMLElement;
+    await act(async () => {
+      ed.view.dom.focus();
+      node.click();
+    });
+    expect(node.querySelector(".ProseMirror")).not.toBeNull();
+    // and closes once the cursor is elsewhere
+    await act(async () => {
+      const { state, dispatch } = ed.view;
+      dispatch(state.tr.setSelection(TextSelection.atEnd(state.doc)));
+    });
+    expect(node.querySelector(".ProseMirror")).toBeNull();
+  });
+
+  test("not when it is read only", async () => {
+    const { ed } = renderEditor({ value: "$$\na\n$$", readOnly: true });
+    const node = ed.view.dom.querySelector(".math-node") as HTMLElement;
+    await act(async () => node.click());
+    expect(node.querySelector(".ProseMirror")).toBeNull();
+  });
+
+  test("Home and End stay in a formula of a line", async () => {
+    const ed = await setup("a $xyz$ b");
+    await act(async () => {
+      const { state, dispatch } = ed.view;
+      dispatch(state.tr.setSelection(NodeSelection.create(state.doc, 3)));
+      ed.view.focus();
+    });
+    const inner = ed.view.dom.querySelector(".math-node .ProseMirror")!;
+    const press = (key: string, shiftKey = false) => {
+      const event = new KeyboardEvent("keydown", {
+        key,
+        shiftKey,
+        bubbles: true,
+        cancelable: true,
+      });
+      inner.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect([press("End"), press("Home"), press("End", true)]).toEqual([
+      true,
+      true,
+      true,
+    ]);
+  });
 });

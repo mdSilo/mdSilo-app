@@ -418,6 +418,47 @@ describe("Note", () => {
     );
   });
 
+  test("uploadFile saves a pasted image in the assets", async () => {
+    setup();
+    const base = vi.mocked(invoke).getMockImplementation();
+    const written: string[] = [];
+    vi.mocked(invoke).mockImplementation(
+      async (cmd: string, args?: unknown, options?: unknown) => {
+        if (cmd === "file_exist")
+          return written.includes((args as { filePath: string }).filePath);
+        if (cmd === "write_file_raw" || cmd === "write_file_bytes") {
+          const headers = (options as { headers?: Record<string, string> })
+            ?.headers;
+          written.push(
+            headers
+              ? decodeURIComponent(headers["file-path"])
+              : (args as { filePath: string }).filePath,
+          );
+          return true;
+        }
+        return base?.(cmd, args as never);
+      },
+    );
+    const file = Object.assign(new File(["x"], "my cat (1).png"), {
+      arrayBuffer: async () => new ArrayBuffer(1),
+    });
+    const upload = editor.props.uploadFile as unknown as (
+      f: File,
+    ) => Promise<string>;
+    let hrefs: string[] = [];
+    await act(async () => {
+      hrefs = await Promise.all([upload(file), upload(file)]);
+    });
+    expect(hrefs).toEqual([
+      "./assets/my%20cat%20%281%29.png",
+      "./assets/my%20cat%20%281%29-1.png",
+    ]);
+    expect(written).toEqual([
+      "/root/assets/my cat (1).png",
+      "/root/assets/my cat (1)-1.png",
+    ]);
+  });
+
   test("attachFile returns nothing when cancelled", async () => {
     setup();
     await expect(callEditor("attachFile", "*")).resolves.toEqual([]);

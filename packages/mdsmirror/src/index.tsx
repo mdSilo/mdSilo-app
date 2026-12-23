@@ -92,6 +92,8 @@ import Folding from "./plugins/Folding";
 import History from "./plugins/History";
 import Keys from "./plugins/Keys";
 import MaxLength from "./plugins/MaxLength";
+import DragText from "./plugins/DragText";
+import MouseDown from "./plugins/MouseDown";
 import Placeholder from "./plugins/Placeholder";
 import BlockMarks, {
   setBlockMarks,
@@ -589,6 +591,9 @@ class MsEditor extends React.PureComponent<Props, State> {
       new MaxLength({
         maxLength: this.props.maxLength,
       }),
+      // after the others: they may take the mousedown for themselves
+      new MouseDown(),
+      new DragText(),
     ];
 
     const enabledExtensions = extensions.filter((extension) => {

@@ -1,7 +1,6 @@
 import type { Token } from "markdown-it";
 import { wrappingInputRule } from "prosemirror-inputrules";
 import {
-  Schema,
   NodeType,
   NodeSpec,
   Node as ProsemirrorModel,
@@ -23,20 +22,21 @@ export default class BulletList extends Node {
           default: "-",
         },
       },
-      content: "list_item+",
+      // tasks among them too: `- a` `- [ ] b`
+      content: "(list_item | checkbox_item)+",
       group: "block",
       parseDOM: [{ tag: "ul" }],
       toDOM: () => ["ul", 0],
     };
   }
 
-  commands({ type, schema }: { type: NodeType; schema: Schema }) {
-    return () => toggleList(type, schema.nodes.list_item);
+  commands({ type }: { type: NodeType }) {
+    return () => toggleList(type);
   }
 
-  keys({ type, schema }: { type: NodeType; schema: Schema }) {
+  keys({ type }: { type: NodeType }) {
     return {
-      "Ctrl-8": toggleList(type, schema.nodes.list_item),
+      "Ctrl-8": toggleList(type),
     };
   }
 

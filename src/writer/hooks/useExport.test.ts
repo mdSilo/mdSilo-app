@@ -61,6 +61,47 @@ describe("exportPdf", () => {
     expect(printRoot()).toBeNull();
   });
 
+  test("the buttons of the editor are left out", async () => {
+    const el = document.getElementById("note-content")!;
+    el.innerHTML =
+      '<div class="code-block"><div><div class="code-actions"><button>Source</button></div></div><pre>code</pre></div>' +
+      '<div class="mermaid-diagram-wrapper"><svg></svg><button class="save-diagram-button">Save Diagram SVG</button></div>';
+    await exportPdf("", false);
+    expect(printRoot()!.textContent).toBe("code");
+    expect(printRoot()!.querySelector("svg")).not.toBeNull();
+    expect(el.querySelectorAll("button")).toHaveLength(2);
+  });
+
+  // WebKitGTK tells nothing when its dialog is cancelled
+  test("the copy is gone when the app is used again after a cancel", async () => {
+    vi.useFakeTimers();
+    try {
+      await exportPdf("a", false);
+      vi.advanceTimersByTime(60_000);
+      expect(printRoot()).not.toBeNull(); // the dialog may be open
+      window.dispatchEvent(new Event("pointerdown"));
+      vi.advanceTimersByTime(1000);
+      expect(printRoot()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("the copy stays while it is printed", async () => {
+    vi.useFakeTimers();
+    try {
+      await exportPdf("a", false);
+      window.dispatchEvent(new Event("keydown"));
+      window.dispatchEvent(new Event("beforeprint"));
+      vi.advanceTimersByTime(5000);
+      expect(printRoot()).not.toBeNull();
+      window.dispatchEvent(new Event("afterprint"));
+      expect(printRoot()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("the copy is gone when printing fails", async () => {
     vi.mocked(invoke).mockRejectedValueOnce(new Error("no printer"));
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -85,6 +126,15 @@ describe("exportPng", () => {
     document.getElementById("note-content")?.remove();
     await exportPng("/notes/a.md");
     expect(html2canvas).not.toHaveBeenCalled();
+  });
+
+  test("the buttons of the editor are left out", async () => {
+    await exportPng("/notes/a.md");
+    const { ignoreElements } = vi.mocked(html2canvas).mock.lastCall![1]!;
+    const el = document.createElement("div");
+    expect(ignoreElements!(el)).toBe(false);
+    el.className = "save-diagram-button";
+    expect(ignoreElements!(el)).toBe(true);
   });
 
   test("saves the image beside the note, then says so", async () => {

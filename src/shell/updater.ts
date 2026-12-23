@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { flushAll } from "@/shell/flushAll";
+import { flushBeforeExit } from "@/shell/flushAll";
 
 /**
  * The self updater of the desktop app: a new version from the GitHub
@@ -80,7 +80,7 @@ export async function installUpdate(): Promise<void> {
     });
   });
   try {
-    await flushAll();
+    await flushBeforeExit();
     await invoke("update_install");
   } catch (e) {
     // the update of the check is used up (check again to retry); kept here

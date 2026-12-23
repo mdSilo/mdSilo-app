@@ -5,6 +5,9 @@ import { t } from "@/i18n";
 /** the copy of the note that is printed, see `@media print` in styles.css */
 export const PRINT_ROOT_ID = "print-root";
 
+/** the buttons of the editor in the text, not part of the note: left out */
+const CONTROLS = ".code-actions, .save-diagram-button";
+
 /** the element of the text of a note: of the note shown, or of the one beside */
 export const noteContentId = (beside = false) =>
   beside ? "note-content-beside" : "note-content";
@@ -37,8 +40,7 @@ export async function exportPdf(title: string, dark: boolean, beside = false) {
   root.appendChild(await printCopy(note));
   document.body.appendChild(root);
 
-  const cleanUp = () => root.remove();
-  window.addEventListener("afterprint", cleanUp, { once: true });
+  const cleanUp = cleanUpAfterPrint(root);
   try {
     if (isTauri) {
       // window.print() does nothing in the macOS webview
@@ -50,6 +52,34 @@ export async function exportPdf(title: string, dark: boolean, beside = false) {
     console.error("print", e);
     cleanUp();
   }
+}
+
+/**
+ * Takes the copy away once printed. WebKitGTK tells nothing when its dialog is
+ * cancelled: then as the app is used again, the dialog being closed, if no
+ * printing has begun by then.
+ */
+function cleanUpAfterPrint(root: HTMLElement) {
+  const listeners = new AbortController();
+  const { signal } = listeners;
+  let printing = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cleanUp = () => {
+    clearTimeout(timer);
+    listeners.abort();
+    root.remove();
+  };
+  const used = () => {
+    timer ??= setTimeout(() => {
+      timer = undefined;
+      if (!printing) cleanUp();
+    }, 1000);
+  };
+  window.addEventListener("beforeprint", () => (printing = true), { signal });
+  window.addEventListener("afterprint", cleanUp, { signal });
+  window.addEventListener("pointerdown", used, { signal, capture: true });
+  window.addEventListener("keydown", used, { signal, capture: true });
+  return cleanUp;
 }
 
 /** a copy of the note content, as it is shown, to be printed */
@@ -74,6 +104,8 @@ async function printCopy(note: HTMLElement) {
       // a tainted canvas: left blank
     }
   });
+
+  copy.querySelectorAll(CONTROLS).forEach((el) => el.remove());
 
   // the raw markdown editor (CodeMirror) only has the lines on the screen in
   // the page: all of its text, as it is
@@ -106,6 +138,7 @@ export async function exportPng(notePath: string, beside = false) {
       // the color of the page, not white under the light text of a dark theme
       backgroundColor: getComputedStyle(document.body).backgroundColor,
       scale: window.devicePixelRatio || 1,
+      ignoreElements: (el) => el.matches(CONTROLS),
     });
     const blob = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob(resolve, "image/png"),

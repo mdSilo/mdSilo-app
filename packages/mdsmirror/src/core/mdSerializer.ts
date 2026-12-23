@@ -163,6 +163,16 @@ function footnoteBrackets(str: string, startOfLine: boolean): Set<number> {
   return keep;
 }
 
+/**
+ * The brackets of the type of a callout, `> [!note]`, at the start of a quote:
+ * kept as they are, not escaped, unless it could be a link.
+ */
+function calloutBrackets(str: string, around: Around): number[] {
+  const type = /^\[![^\s[\]\\]+\](?![([:])/.exec(str)?.[0];
+  if (!type || (type.length === str.length && around.after)) return [];
+  return [0, type.length - 1];
+}
+
 /** Whether inline content is right before or after a text. */
 export type Around = {
   before?: boolean;
@@ -637,6 +647,9 @@ export class MarkdownSerializerState {
   // `offset` is where `str` starts in the text that `around` is of.
   esc(str = "", startOfLine = false, around: Around = {}, offset = 0) {
     const keep = footnoteBrackets(str, startOfLine);
+    if (startOfLine && /> ?$/.test(this.delim)) {
+      calloutBrackets(str, around).forEach((i) => keep.add(i));
+    }
     str = str.replace(
       // `\` escapes only an ASCII punctuation, e.g. `\eqref` is as is;
       // escape it at the end too, as what follows is unknown here

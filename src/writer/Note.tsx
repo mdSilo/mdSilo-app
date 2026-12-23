@@ -36,6 +36,8 @@ import { issueOfNoteText } from "@/issue/issueOfText";
 import { SidebarTab, store, useStore } from "@/state/store";
 import type { Note as NoteType } from "@/types/model";
 import { defaultNote } from "@/types/model";
+import { imageNameOf, saveToAssets } from "@/writer/assets";
+import { useImageDrop } from "@/writer/hooks/useImageDrop";
 import useLinkHandlers from "@/writer/hooks/useLinkHandlers";
 import { listDirPath } from "@/workspace/useOpen";
 import { useCurrentViewContext } from "@/state/useCurrentView";
@@ -52,6 +54,9 @@ import { invalidName } from "@/workspace/renamePath";
 import FileAPI from "@/workspace/files";
 import { writeFile, deleteFile } from "@/workspace/write";
 import { scheduleSave, flushSave } from "@/workspace/pendingSaves";
+import { reloadsOf } from "@/workspace/noteReloads";
+// what the files of the notes open hold, for the saves
+import "@/workspace/outsideChanges";
 import {
   addToListedDir,
   openFileDilog,
@@ -244,7 +249,15 @@ function Note(props: Props) {
     },
     [flushContent],
   );
-  useEffect(() => flushContent, [flushContent]);
+  // the note is shown again from its file: the text of before is dropped
+  const reloads = useRef(reloadsOf(noteId));
+  useEffect(
+    () => () => {
+      if (reloadsOf(noteId) !== reloads.current) pendingContent.current = null;
+      flushContent();
+    },
+    [noteId, flushContent],
+  );
 
   // write to local file, once the typing pauses
   const onContentChange = useCallback(
@@ -294,7 +307,8 @@ function Note(props: Props) {
         notesMap
           .values()
           .findIndex(
-            (n) => !n.is_dir && n.id !== noteId && ciStringEqual(n.title, newTitle),
+            (n) =>
+              !n.is_dir && n.id !== noteId && ciStringEqual(n.title, newTitle),
           ) === -1;
       if (!isTitleUnique) {
         setTitleRev((n) => n + 1);
@@ -385,31 +399,35 @@ function Note(props: Props) {
     onMissingNote,
   });
 
+  // a file of the device to link: copied into the assets, or where it is
+  const attachPath = useCallback(
+    async (filePath: string) => {
+      if (!(notesRoot && useAsset)) {
+        // the local path, resolved to url by `resolveSrc` on display
+        return { fullPath: filePath, src: encodeURI(filePath) };
+      }
+      const [path, relative] = await invoke<string[]>("copy_file_to_assets", {
+        srcPath: filePath,
+        workDir: notesRoot,
+      });
+      // in the tree now, not once the watcher tells (if ever: a copy
+      // in place, the web version)
+      if (path) void openFilePaths([path]);
+      return {
+        fullPath: path || filePath,
+        src: encodeURI(relative || filePath),
+      };
+    },
+    [notesRoot, useAsset],
+  );
+
   // attach file
   const onAttachFile = useCallback(
     async (accept: string) => {
       const ext = accept === "image/*" ? imageExtensions : docExtensions;
       const filePath = await openFileDilog(ext, false);
       if (filePath && typeof filePath === "string") {
-        let fullPath = filePath;
-        let fileUrl: string;
-        // console.log("use asset", useAsset)
-        if (notesRoot && useAsset) {
-          const assetPath = await invoke<string[]>("copy_file_to_assets", {
-            srcPath: filePath,
-            workDir: notesRoot,
-          });
-          fullPath = assetPath[0] || filePath;
-          // now it is relative path
-          fileUrl = encodeURI(assetPath[1] || filePath);
-          // in the tree now, not once the watcher tells (if ever: a copy
-          // in place, the web version)
-          if (assetPath[0]) void openFilePaths([assetPath[0]]);
-        } else {
-          // the local path, resolved to url by `resolveSrc` on display
-          fileUrl = encodeURI(filePath);
-        }
-        // console.log("file url", fileUrl)
+        const { fullPath, src } = await attachPath(filePath);
         const fileInfo = new FileAPI(fullPath);
         if (await fileInfo.exists()) {
           const fileMeta = await fileInfo.getMetadata();
@@ -419,15 +437,48 @@ function Note(props: Props) {
             type: accept === "image/*" ? `image/${fileExt}` : fileExt,
             name: fname,
             size: fileMeta.size,
-            src: fileUrl,
+            src,
           };
           return [attach];
         }
       }
       return [];
     },
-    [notesRoot, useAsset],
+    [attachPath],
   );
+
+  // images pasted, or dropped on the web: only their data, saved in the assets
+  const onUploadImage = useCallback(
+    async (file: File) => {
+      if (!notesRoot) throw new Error("No workspace is open");
+      const { href } = await saveToAssets(
+        notesRoot,
+        imageNameOf(file),
+        async () => new Uint8Array(await file.arrayBuffer()),
+      );
+      return href;
+    },
+    [notesRoot],
+  );
+  const onEditorMessage = useCallback(
+    (msg: string) => void invoke("msg_dialog", { title: t("Error"), msg }),
+    [t],
+  );
+
+  // image files dropped on the desktop
+  const contentRef = useRef<HTMLDivElement>(null);
+  useImageDrop(contentRef, async (paths, at) => {
+    const editor = editorInstance.current;
+    if (!editor || rawMode !== "wysiwyg" || readMode) return;
+    const images: string[] = [];
+    for (const path of paths) {
+      const { src } = await attachPath(path);
+      images.push(`![](${src.replace(/\(/g, "%28").replace(/\)/g, "%29")})`);
+    }
+    // another note may be shown by now
+    if (editorInstance.current === editor)
+      editor.insertMarkdown(images.join("\n\n"), at);
+  });
 
   // open Attachment file using default application (confined to workspace)
   const onClickAttachment = useCallback(
@@ -558,6 +609,7 @@ function Note(props: Props) {
               <div
                 className="flex-1 px-2 pt-2 pb-8"
                 id={noteContentId(beside)}
+                ref={contentRef}
                 spellCheck={isCheckSpellOn}
                 // a quote dragged from a book: put where dropped
                 onDragOverCapture={(e) => {
@@ -641,6 +693,8 @@ function Note(props: Props) {
                       }
                       onOpenLink={onOpenLink}
                       attachFile={onAttachFile}
+                      uploadFile={onUploadImage}
+                      onShowToast={onEditorMessage}
                       onClickAttachment={onClickAttachment}
                       onSaveDiagram={onSaveDiagram}
                       {...drawingProps}

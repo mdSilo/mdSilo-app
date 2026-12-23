@@ -161,6 +161,8 @@ export default class SelectionToolbar extends React.Component<
   }
 
   componentDidMount(): void {
+    // again in StrictMode, after an unmount
+    this.mounted = true;
     window.addEventListener("mouseup", this.handleClickOutside);
   }
 

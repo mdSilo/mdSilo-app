@@ -268,11 +268,12 @@ export default class Image extends Node {
           onShowToast,
         } = this.editor.props;
 
-        if ((!uploadFile && !attachFile) || (uploadFile && attachFile)) {
-          throw new Error("Attach or Upload?");
+        if (!uploadFile && !attachFile) {
+          throw new Error("no attachFile nor uploadFile");
         }
 
-        if (uploadFile) {
+        // attached if both, as by the menu: uploads are for paste and drop
+        if (uploadFile && !attachFile) {
           // create an input element and click to trigger picker
           const inputElement = document.createElement("input");
           inputElement.type = "file";

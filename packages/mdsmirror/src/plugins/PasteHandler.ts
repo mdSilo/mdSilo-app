@@ -1,5 +1,5 @@
 import { toggleMark } from "prosemirror-commands";
-import { Node, Slice } from "prosemirror-model";
+import { Fragment, Node, Slice } from "prosemirror-model";
 import { Plugin } from "prosemirror-state";
 import { isInTable } from "prosemirror-tables";
 import Extension from "../core/Extension";
@@ -32,8 +32,9 @@ export function normalizePastedMarkdown(text: string): string {
     part
       // find checkboxes not contained in a list and wrap them in list items
       .replace(CHECKBOX_REGEX, (match) => `- ${match.trim()}`)
-      // find multiple newlines and insert a hard break to ensure they are respected
-      .replace(/\n{2,}/g, "\n\n\\\n");
+      // more than one empty line: an empty paragraph, to keep the space. One is
+      // only what separates two blocks
+      .replace(/\n{3,}/g, "\n\n\\\n");
 
   let out = "";
   let end = 0;
@@ -71,6 +72,36 @@ export function closeWholeNodes(slice: Slice): Slice {
   return start === openStart && end === openEnd
     ? slice
     : new Slice(content, start, end);
+}
+
+/**
+ * The document of a text pasted, open where it starts or ends with a
+ * paragraph: it joins the text at the cursor. Other blocks are kept whole.
+ */
+export function sliceOfPasted(doc: Node, text: string): Slice {
+  let { content } = doc;
+  const isParagraph = (node: Node | null) => node?.type.name === "paragraph";
+
+  // a part of a line: with the spaces around it, which Markdown drops
+  const only = content.childCount === 1 ? content.firstChild : null;
+  if (only && isParagraph(only) && !text.includes("\n")) {
+    const spaces = (match: RegExpMatchArray | null) =>
+      match ? Fragment.from(doc.type.schema.text(match[0])) : Fragment.empty;
+    content = Fragment.from(
+      only.copy(
+        spaces(text.match(/^[ \t]+/))
+          .append(only.content)
+          .append(
+            only.childCount ? spaces(text.match(/[ \t]+$/)) : Fragment.empty
+          )
+      )
+    );
+  }
+  return new Slice(
+    content,
+    isParagraph(content.firstChild) ? 1 : 0,
+    isParagraph(content.lastChild) ? 1 : 0
+  );
 }
 
 export default class PasteHandler extends Extension {
@@ -208,7 +239,7 @@ export default class PasteHandler extends Extension {
               const paste = this.editor.pasteParser.parse(
                 normalizePastedMarkdown(text)
               );
-              const slice = paste.slice(0);
+              const slice = sliceOfPasted(paste, text);
 
               const transaction = view.state.tr.replaceSelection(slice);
               view.dispatch(transaction);

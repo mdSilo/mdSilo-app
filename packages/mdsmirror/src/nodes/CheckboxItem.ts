@@ -1,12 +1,10 @@
 import type { Token } from "markdown-it";
-import { NodeSpec, Node as ProsemirrorNode, NodeType } from "prosemirror-model";
-import {
-  splitListItem,
-  sinkListItem,
-  liftListItem,
-} from "prosemirror-schema-list";
+import { NodeSpec, Node as ProsemirrorNode, Schema } from "prosemirror-model";
+import { sinkListItem, liftListItem } from "prosemirror-schema-list";
 import { Command } from "prosemirror-state";
 import { MarkdownSerializerState } from "../core/mdSerializer";
+import splitItem from "../core/commands/splitItem";
+import itemTypes from "../core/queries/itemTypes";
 import checkboxRule from "../core/rules/checkboxes";
 import Node from "./Node";
 
@@ -76,25 +74,27 @@ export default class CheckboxItem extends Node {
 
   handleChange = (event: any) => {
     const { view } = this.editor;
-    const { tr } = view.state;
-    const { top, left } = event.target.getBoundingClientRect();
-    const result = view.posAtCoords({ top, left });
+    const { doc, tr } = view.state;
+    const item = event.target.closest("li");
+    if (!item || !view.dom.contains(item)) return;
+    // by the element, not by where it is: a table below may be drawn over it
+    const pos = view.posAtDOM(item, 0) - 1;
 
-    if (result) {
-      const transaction = tr.setNodeMarkup(result.inside, undefined, {
-        checked: event.target.checked,
-      });
-      view.dispatch(transaction);
+    if (doc.nodeAt(pos)?.type.name === this.name) {
+      view.dispatch(
+        tr.setNodeMarkup(pos, undefined, { checked: event.target.checked })
+      );
     }
   };
 
-  keys({ type }: { type: NodeType }): Record<string, Command> {
+  keys({ schema }: { schema: Schema }): Record<string, Command> {
+    const types = itemTypes(schema);
     return {
-      Enter: splitListItem(type),
-      Tab: sinkListItem(type),
-      "Shift-Tab": liftListItem(type),
-      "Mod-]": sinkListItem(type), // level down
-      "Mod-[": liftListItem(type), // level up
+      Enter: splitItem(schema),
+      Tab: sinkListItem(types),
+      "Shift-Tab": liftListItem(types),
+      "Mod-]": sinkListItem(types), // level down
+      "Mod-[": liftListItem(types), // level up
     };
   }
 

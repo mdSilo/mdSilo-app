@@ -1,3 +1,4 @@
+import { maySave, setKnownText } from "./savedText";
 import { writeFile } from "./write";
 
 /**
@@ -26,7 +27,12 @@ const writing = new Map<string, Promise<void>>();
 function write(path: string, content: string): Promise<void> {
   const previous = writing.get(path) ?? Promise.resolve();
   const next = previous
-    .then(() => writeFile(path, content))
+    .then(async () => {
+      // changed by another program meanwhile: not written over, asked first
+      if (!(await maySave(path, content))) return;
+      if ((await writeFile(path, content)) !== false)
+        setKnownText(path, content);
+    })
     .catch((e) => console.error(`Failed to save ${path}`, e))
     .finally(() => {
       if (writing.get(path) === next) writing.delete(path);

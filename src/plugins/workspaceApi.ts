@@ -6,6 +6,7 @@ import type {
   NoteInfo,
   NoteHit,
 } from "@mdsilo/plugin-api";
+import { noteChangedOnDisk } from "@/workspace/outsideChanges";
 import { store } from "@/state/store";
 import type { ViewAction } from "@/state/viewReducer";
 import { indexOf } from "@/lib/linkIndex";
@@ -162,7 +163,11 @@ export async function writeNote(params: unknown) {
   if (isNew) {
     store.getState().upsertNote({ ...note, content: text });
     addToListedDir(await getDirPath(note.id), [note]);
-  } else store.getState().updateNote({ id: note.id, content: text });
+  } else {
+    store.getState().updateNote({ id: note.id, content: text });
+    // the note open: shown as written, not saved over by its editor
+    await noteChangedOnDisk(note.id);
+  }
   return true;
 }
 

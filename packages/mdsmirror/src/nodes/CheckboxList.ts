@@ -1,10 +1,5 @@
 import { wrappingInputRule } from "prosemirror-inputrules";
-import {
-  NodeSpec,
-  NodeType,
-  Schema,
-  Node as ProsemirrorNode,
-} from "prosemirror-model";
+import { NodeSpec, NodeType, Node as ProsemirrorNode } from "prosemirror-model";
 import toggleList from "../core/commands/toggleList";
 import { MarkdownSerializerState } from "../core/mdSerializer";
 import Node from "./Node";
@@ -27,14 +22,14 @@ export default class CheckboxList extends Node {
     };
   }
 
-  keys({ type, schema }: { type: NodeType; schema: Schema }) {
+  keys({ type }: { type: NodeType }) {
     return {
-      "Ctrl-7": toggleList(type, schema.nodes.checkbox_item),
+      "Ctrl-7": toggleList(type),
     };
   }
 
-  commands({ type, schema }: { type: NodeType; schema: Schema }) {
-    return () => toggleList(type, schema.nodes.checkbox_item);
+  commands({ type }: { type: NodeType }) {
+    return () => toggleList(type);
   }
 
   inputRules({ type }: { type: NodeType }) {

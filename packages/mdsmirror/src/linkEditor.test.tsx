@@ -181,3 +181,36 @@ describe("a short link clicked", () => {
     });
   });
 });
+
+test.each([false, true])(
+  "notes found are listed after `[[` (StrictMode: %s)",
+  async (strict) => {
+    const ref = React.createRef<MsEditor>();
+    const editor = (
+      <MsEditor
+        ref={ref}
+        value="hello world"
+        onSearchLink={async () => [{ title: "Target Note", url: "Target" }]}
+        onCreateLink={async (title) => title}
+      />
+    );
+    render(strict ? <React.StrictMode>{editor}</React.StrictMode> : editor);
+    const ed = ref.current as MsEditor;
+    await act(async () => {
+      ed.view.focus();
+      ed.view.dispatch(
+        ed.view.state.tr.setSelection(
+          TextSelection.create(ed.view.state.doc, 7, 12)
+        )
+      );
+    });
+    await act(async () => {
+      ed.commands.link({ href: "" });
+    });
+    const input = document.querySelector("input") as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "Targ" } });
+    });
+    expect(document.body.textContent).toContain("Target Note");
+  }
+);
