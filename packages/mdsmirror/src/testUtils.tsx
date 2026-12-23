@@ -49,7 +49,7 @@ export const paste = (view: EditorView, data: Record<string, string>) => {
   });
   return (
     !!view.someProp("handlePaste", (f) =>
-      f(view, event as unknown as ClipboardEvent, null as never)
+      f(view, event as unknown as ClipboardEvent, null as never, false)
     ) ||
     !!view.someProp("handleDOMEvents", (h) =>
       h.paste?.call(undefined as never, view, event as never)
