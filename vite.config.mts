@@ -26,8 +26,8 @@ const pdfjsDir = path.dirname(
 
 /**
  * The files pdf.js loads at run time, by their path under `vendor/pdfjs/`
- * (see packages/foliate-js/pdf.js): the worker, cmaps, fonts, wasm decoders
- * and the CSS of its text and annotation layers.
+ * (see packages/foliate-js/pdf.js): the worker with its polyfills, cmaps, fonts,
+ * wasm decoders and the CSS of its text and annotation layers.
  */
 function pdfjsFiles(): Map<string, string> {
   const files = new Map<string, string>();
@@ -40,7 +40,7 @@ function pdfjsFiles(): Map<string, string> {
   add(path.join(pdfjsDir, 'cmaps'), 'cmaps/');
   add(path.join(pdfjsDir, 'standard_fonts'), 'standard_fonts/');
   add(path.join(pdfjsDir, 'wasm'), '', (name) => /\.(wasm|js)$/.test(name));
-  add(path.resolve(import.meta.dirname, 'packages/foliate-js/vendor/pdfjs'), '', (name) => name.endsWith('.css'));
+  add(path.resolve(import.meta.dirname, 'packages/foliate-js/vendor/pdfjs'), '', (name) => /\.(css|mjs)$/.test(name));
   return files;
 }
 

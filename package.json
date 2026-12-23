@@ -50,7 +50,7 @@
     "d3-selection": "^3.0.1",
     "d3-zoom": "^3.0.1",
     "daisyui": "^5.8.3",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.2",
     "echarts": "6.1.0",
     "foliate-js": "workspace:*",
     "fuse.js": "^7.5.0",
