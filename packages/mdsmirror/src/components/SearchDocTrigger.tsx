@@ -1,4 +1,3 @@
-import { Plugin } from "prosemirror-state";
 import { InputRule } from "prosemirror-inputrules";
 import Extension from "../core/Extension";
 
@@ -9,17 +8,9 @@ export default class SearchDocTrigger extends Extension {
     return "search_doc";
   }
 
-  get plugins() {
-    return [
-      new Plugin({
-        props: {},
-      }),
-    ];
-  }
-
   inputRules() {
     return [
-      new InputRule(OPEN_REGEX, (state, match) => {
+      new InputRule(OPEN_REGEX, (_state, match) => {
         if (match) {
           this.options.onOpen(match[1] || "");
         }

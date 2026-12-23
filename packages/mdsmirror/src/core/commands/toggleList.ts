@@ -37,7 +37,7 @@ export default function toggleList(listType: NodeType, itemType: NodeType) {
           dispatch(tr);
         }
 
-        return false;
+        return true;
       }
     }
 

@@ -1,12 +1,11 @@
-import { NodeSpec, Node as ProsemirrorNode, Schema } from "prosemirror-model";
-import { EditorState, Plugin, TextSelection } from "prosemirror-state";
-import { Decoration, DecorationSet } from "prosemirror-view";
+import { NodeSpec, Node as ProsemirrorNode } from "prosemirror-model";
+import { EditorState, TextSelection } from "prosemirror-state";
 import { chainCommands } from "prosemirror-commands";
 import { InputRule } from "prosemirror-inputrules";
 import {
   addColumnAfter,
   addRowAfter,
-  columnResizing, // TODO
+  columnResizing,
   deleteColumn,
   deleteRow,
   deleteTable,

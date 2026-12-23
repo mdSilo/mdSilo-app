@@ -1,14 +1,11 @@
 import { Node } from "prosemirror-model";
 import { EditorState, Plugin, Transaction } from "prosemirror-state";
 import { TableMap } from "prosemirror-tables";
-import { getCellsInColumn } from "../core/queries/table";
 import { changedDescendants } from "../core/helper";
 
 /**
- * A ProseMirror plugin that fixes various ways that tables can end up in an incorrect state:
- *
- * - The last column in a table should fill the remaining width
- * - Header cells should only exist in the first row or column
+ * A ProseMirror plugin that fixes tables in an incorrect state: header cells
+ * should only exist in the first row or column
  */
 export class FixTablesPlugin extends Plugin {
   constructor() {
@@ -36,26 +33,7 @@ export class FixTablesPlugin extends Plugin {
     pos: number,
     tr: Transaction | undefined
   ): Transaction | undefined {
-    let fixed = false;
     const map = TableMap.get(table);
-    if (!tr) {
-      tr = state.tr;
-    }
-
-    // If the table has only one column, remove the colwidth attribute on all cells
-    if (map.width === 1) {
-      const cells = getCellsInColumn(0)(state);
-      cells.forEach((cellPos) => {
-        const node = state.doc.nodeAt(pos);
-        if (node?.attrs.colspan) {
-          fixed = true;
-          tr = tr!.setNodeMarkup(cellPos, undefined, {
-            ...node?.attrs,
-            colwidth: null,
-          });
-        }
-      });
-    }
 
     // If the table has header cells that are not in the first row or column
     // then convert them to regular cells
@@ -70,8 +48,7 @@ export class FixTablesPlugin extends Plugin {
       const cellPos = cellPositions[i];
       const cell = table.nodeAt(cellPos);
       if (cell && cell.type === state.schema.nodes.th) {
-        fixed = true;
-        tr = tr!.setNodeMarkup(
+        tr = (tr ?? state.tr).setNodeMarkup(
           cellPos + pos + 1,
           state.schema.nodes.td,
           cell.attrs
@@ -79,6 +56,7 @@ export class FixTablesPlugin extends Plugin {
       }
     }
 
-    return fixed ? tr : undefined;
+    // with what was fixed in the tables before this one
+    return tr;
   }
 }

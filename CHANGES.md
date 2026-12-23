@@ -4,6 +4,28 @@
 
 Unreleased
 
+- Performance: Faster typing in long notes: in one of 1800 blocks, a key press takes a third of the time
+- Performance: No more freeze on pasting a long text
+- Editor: Formulas pasted or clipped from web pages (KaTeX, Wikipedia, arXiv) are kept as math; copied as plain text, they keep their `$`
+- Editor: Code pasted or clipped from web pages keeps its language, and inline code stays inline
+- Editor: Diagrams are drawn by Mermaid 13: they look different, and `look: handDrawn` has no effect any more
+- Editor: No space in a superscript, so `x^2 + y^2` stays text; one written as `^a b^` before now shows as text, write it as `^a\ b^`
+- Editor: A line break outside of a table is saved as `<br>`, it was shown as `\n` when the note was opened again. Those saved before still show as `\n`, replace them by hand
+- Editor: Fewer backslashes: `-5`, `#tag` or `:smile:` at the start of a line is saved as typed, so an old note may change a little when saved
+- Fix: Lines of a bold, italic or other marked text were lost on saving, after a line ending with a space
+- Fix: `$$` not closed, or an empty formula, no longer takes the rest of the note as math; a formula not closed shows as text, add the `$$` to get it back
+- Fix: Text typed as it is, like `==a==`, `^b^`, `{{a}}`, `$a$`, `<br>`, `&amp;` or `1)`, no longer turns into formatting when the note is opened again; nor a link after a `!` into an image
+- Fix: Line breaks and paragraphs in table cells, titles of links and images, nested notices, and rules and notices in quotes are the same after saving
+- Fix: Opening a note ending with a code block no longer changes the file; redo works in it
+- Fix: Typing after prices like `$5, HK$6` no longer eats the text; no smart quotes, arrows or math in inline code
+- Fix: Pasting: an image alone from a web page was lost, text with a line break into a heading failed, fenced code was altered, and a link did not replace the selection in a code block
+- Fix: Tables sort numbers and dates right, with empty cells last; a row inserted above another goes to the right place
+- Fix: Enter to confirm a word of an input method (Chinese, Japanese...) no longer picks a command of the menu or closes the link editor
+- Fix: Highlighting and diagrams no longer vanish when a note is loaded again; attachments, cards and embeds follow the theme and read-only
+- Fix: PDF: the text layer was wider than the text in some files, so selections and highlights were off, mostly on Linux
+- Security: PDF.js 6.5: a malicious PDF could run scripts. macOS 11+ and iOS 16 are still supported
+- Security: Wiki links, attachments and cards with an unsafe address no longer open
+
 ## app-v0.8.4
 
 2026-12-20

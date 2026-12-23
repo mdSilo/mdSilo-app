@@ -20,7 +20,13 @@ export function isSafeHref(href: string | null | undefined): boolean {
 
 const LINK_INPUT_REGEX = /\[([^[]+)]\((\S+)\)$/;
 
-function isPlainURL(link: PmMark, parent: Node, index: number, side: -1 | 1) {
+/** Whether the link is written as `<url>`: `side` 1 at its start, -1 at its end */
+export function isPlainURL(
+  link: PmMark,
+  parent: Node,
+  index: number,
+  side: -1 | 1
+) {
   if (link.attrs.title || !/^\w+:/.test(link.attrs.href)) {
     return false;
   }
@@ -53,6 +59,9 @@ export default class Link extends Mark {
         href: {
           default: "",
         },
+        title: {
+          default: null,
+        },
       },
       inclusive: false,
       parseDOM: [
@@ -60,7 +69,10 @@ export default class Link extends Mark {
           tag: "a[href]",
           getAttrs: (dom: HTMLElement) => {
             const raw = dom.getAttribute("href") || "";
-            return { href: isSafeHref(raw) ? raw : "" };
+            return {
+              href: isSafeHref(raw) ? raw : "",
+              title: dom.getAttribute("title") || null,
+            };
           },
         },
       ],
@@ -82,18 +94,13 @@ export default class Link extends Mark {
   inputRules({ type }: { type: MarkType }) {
     return [
       new InputRule(LINK_INPUT_REGEX, (state, match, start, end) => {
-        const [okay, alt, href] = match;
-        const { tr } = state;
+        const [, alt, href] = match;
+        // left as typed
+        if (!isSafeHref(href)) return null;
 
-        if (okay && isSafeHref(href)) {
-          tr.replaceWith(start, end, this.editor.schema.text(alt)).addMark(
-            start,
-            start + alt.length,
-            type.create({ href })
-          );
-        }
-
-        return tr;
+        return state.tr
+          .replaceWith(start, end, this.editor.schema.text(alt))
+          .addMark(start, start + alt.length, type.create({ href }));
       }),
     ];
   }
@@ -241,7 +248,7 @@ export default class Link extends Mark {
           ? ">"
           : "](" +
               escapeHref(mark.attrs.href) +
-              (mark.attrs.title ? " " + quote(mark.attrs.title) : "") +
+              (mark.attrs.title ? " " + quoteTitle(mark.attrs.title) : "") +
               ")";
       },
     };
@@ -280,8 +287,9 @@ export function escapeHref(href = "") {
   return out;
 }
 
-function quote(str: string) {
-  const wrap =
-    str.indexOf('"') === -1 ? '""' : str.indexOf("'") === -1 ? "''" : "()";
-  return wrap[0] + str + wrap[1];
+/** A title of a link or an image, as written after its address */
+export function quoteTitle(title: string) {
+  // an empty line would end the paragraph
+  const text = title.replace(/\s*\n\s*/g, " ").replace(/[\\"]/g, "\\$&");
+  return `"${text}"`;
 }

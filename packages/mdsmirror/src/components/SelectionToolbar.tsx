@@ -1,6 +1,5 @@
 import copy from "copy-to-clipboard";
-import { some } from "lodash";
-import { NodeSelection, TextSelection } from "prosemirror-state";
+import { NodeSelection, Selection } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import { Slice, type Node as ProsemirrorNode } from "prosemirror-model";
 import { CellSelection } from "prosemirror-tables";
@@ -133,11 +132,8 @@ function isVisible(props: Props) {
     return false;
   }
 
-  const slice = selection.content();
-  const fragment = slice.content;
-  const nodes = (fragment as any).content;
-
-  return some(nodes, (n) => n.content.size);
+  const { content } = selection.content();
+  return content.content.some((node) => node.content.size > 0);
 }
 
 export default class SelectionToolbar extends React.Component<
@@ -200,9 +196,7 @@ export default class SelectionToolbar extends React.Component<
 
     const { dispatch } = view;
 
-    dispatch(
-      view.state.tr.setSelection(new TextSelection(view.state.doc.resolve(0)))
-    );
+    dispatch(view.state.tr.setSelection(Selection.atStart(view.state.doc)));
   };
 
   handleOnCreateLink = async (title: string): Promise<void> => {

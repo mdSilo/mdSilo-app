@@ -1,5 +1,5 @@
 import { Node } from "prosemirror-model";
-import textToSlug from "./textToSlug";
+import { uniqueIds } from "./textToSlug";
 
 export type Heading = {
   title: string;
@@ -8,38 +8,29 @@ export type Heading = {
 };
 
 /**
- * Iterates through the document to find all of the headings and their level.
+ * Iterates through the document to find the headings at the top level, not in
+ * a quote or a list, and their level. The ids are those of the anchors.
  *
  * @param doc Prosemirror document node
  * @returns Array<Heading>
  */
 export function getHeadings(doc: Node) {
   const headings: Heading[] = [];
-  const previouslySeen = {};
+  const idOf = uniqueIds();
 
-  doc.forEach((node) => {
+  doc.descendants((node, _pos, parent) => {
     if (node.type.name === "heading") {
-      // calculate the optimal slug
-      const slug = textToSlug(node.textContent);
-      let id = slug;
-
-      // check if we've already used it, and if so how many times?
-      // Make the new id based on that number ensuring that we have
-      // unique ID's even when headings are identical
-      if (previouslySeen[slug] > 0) {
-        id = textToSlug(node.textContent, previouslySeen[slug]);
+      // one in a quote, a list... has an anchor too: its id is taken
+      const id = idOf(node);
+      if (parent === doc) {
+        headings.push({
+          title: node.textContent,
+          level: node.attrs.level,
+          id,
+        });
       }
-
-      // record that we've seen this slug for the next loop
-      previouslySeen[slug] =
-        previouslySeen[slug] !== undefined ? previouslySeen[slug] + 1 : 1;
-
-      headings.push({
-        title: node.textContent,
-        level: node.attrs.level,
-        id,
-      });
     }
+    return !node.isTextblock;
   });
   return headings;
 }

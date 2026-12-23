@@ -1,7 +1,7 @@
 import { NodeSpec, NodeType } from "prosemirror-model";
 import { EditorState } from "prosemirror-state";
 import { isInTable } from "prosemirror-tables";
-import { MarkdownSerializerState } from "../core/mdSerializer";
+import { MarkdownSerializerState, TABLE_BREAK } from "../core/mdSerializer";
 import breakRule from "../core/rules/breaks";
 import { Dispatch } from "../types";
 import Node from "./Node";
@@ -47,7 +47,9 @@ export default class HardBreak extends Node {
   }
 
   toMarkdown(state: MarkdownSerializerState) {
-    state.write(" \\n ");
+    // read back by the rule of tables; the one of a paragraph, `\\` at the end
+    // of a line, would split it, see the rule of breaks
+    state.write(state.inTable ? TABLE_BREAK : "<br>");
   }
 
   parseMarkdown() {

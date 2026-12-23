@@ -2,6 +2,7 @@ import { Node } from "prosemirror-model";
 import { Plugin, PluginKey, Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
 import { refractor } from "refractor/core";
+import findCodeBlocks, { sameNodes } from "../core/queries/findCodeBlocks";
 
 export const LANGUAGES = {
   none: "None", // additional entry to disable highlighting
@@ -118,14 +119,15 @@ export function getDecorations({ doc, name, lineNumbers, cache }: DecorProps) {
   const names = Array.isArray(name) ? name : [name];
   const decorations: Decoration[] = [];
 
-  doc.descendants((node, pos) => {
-    if (!names.includes(node.type.name)) {
-      // no code blocks in inline content
-      return !node.isTextblock;
-    }
+  for (const { node, pos } of findCodeBlocks(doc)) {
     const language = node.attrs.language;
-    if (!language || language === "none" || !refractor.registered(language)) {
-      return false;
+    if (
+      !names.includes(node.type.name) ||
+      !language ||
+      language === "none" ||
+      !refractor.registered(language)
+    ) {
+      continue;
     }
 
     let block = cache.get(node);
@@ -154,8 +156,7 @@ export function getDecorations({ doc, name, lineNumbers, cache }: DecorProps) {
         )
       );
     }
-    return false;
-  });
+  }
 
   return DecorationSet.create(doc, decorations);
 }
@@ -167,27 +168,32 @@ export default function Prism({
   name: string | string[];
   lineNumbers?: boolean;
 }) {
-  const names = Array.isArray(name) ? name : [name];
   let highlighted = false;
   const cache = new WeakMap<Node, BlockHighlight>();
 
   return new Plugin({
     key: new PluginKey("prism"),
     state: {
-      init: (_, { doc }) => DecorationSet.create(doc, []),
-      apply: (transaction: Transaction, decorationSet, oldState, state) => {
-        const nodeName = state.selection.$head.parent.type.name;
-        const previousNodeName = oldState.selection.$head.parent.type.name;
+      init: () => {
+        // a new state, e.g. of a new value: highlighted after it is shown
+        highlighted = false;
+        return DecorationSet.empty;
+      },
+      apply: (transaction: Transaction, decorationSet, oldState) => {
+        // wherever the edit is from: typing, a paste, a command
         const codeBlockChanged =
           transaction.docChanged &&
-          (names.includes(nodeName) || names.includes(previousNodeName));
+          !sameNodes(
+            findCodeBlocks(oldState.doc),
+            findCodeBlocks(transaction.doc)
+          );
         const ySyncEdit = !!transaction.getMeta("y-sync$");
 
         if (!highlighted || codeBlockChanged || ySyncEdit) {
           highlighted = true;
           return getDecorations({
             doc: transaction.doc,
-            name: names,
+            name,
             lineNumbers,
             cache,
           });
@@ -205,7 +211,8 @@ export default function Prism({
         // by updating the plugins metadata
         timer = setTimeout(() => {
           timer = undefined;
-          if (!view.isDestroyed) {
+          // any transaction before has done it
+          if (!highlighted && !view.isDestroyed) {
             view.dispatch(view.state.tr.setMeta("prism", { loaded: true }));
           }
         }, 10);

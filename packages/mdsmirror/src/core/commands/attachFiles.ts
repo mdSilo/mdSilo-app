@@ -67,7 +67,7 @@ const attachFiles = function (
 };
 
 /** resolve when the image is loaded or fails: never lose the attached */
-function preload(src: string) {
+export function preload(src: string) {
   return new Promise<void>((resolve) => {
     const img = new Image();
     img.onload = () => resolve();

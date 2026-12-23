@@ -21,7 +21,7 @@ export default class Sup extends Mark {
   }
 
   get rulePlugins() {
-    return [markRule({ delim: "^", mark: "sup" })];
+    return [markRule({ delim: "^", mark: "sup", tight: true })];
   }
 
   inputRules({ type }: { type: MarkType }): InputRule[] {

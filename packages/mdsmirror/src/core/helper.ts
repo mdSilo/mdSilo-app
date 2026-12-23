@@ -15,8 +15,8 @@ export function chainTransactions(
       state = state.apply(tr);
       dispatch?.(tr);
     };
-    const last = commands.pop();
-    commands.map((command) => command?.(state, dispatcher));
+    const last = commands[commands.length - 1];
+    commands.slice(0, -1).forEach((command) => command?.(state, dispatcher));
     return last !== undefined && last(state, dispatch);
   };
 }

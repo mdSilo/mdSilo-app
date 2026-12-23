@@ -1,3 +1,5 @@
+import './vendor/pdfjs/polyfills.mjs'
+
 // where the app serves pdf.js files (worker, cmaps, fonts, wasm, css)
 const pdfjsPath = path => `${globalThis.FOLIATE_PDFJS_BASE ?? '/vendor/pdfjs/'}${path}`
 // The worker fetches decoder data itself and resolves a relative URL against its
@@ -13,7 +15,7 @@ const loadPDFJS = async () => {
             pdfjsLib = globalThis.pdfjsLib
             const workerSrc = pdfjsLib.GlobalWorkerOptions.workerSrc
             if (!workerSrc || workerSrc === './pdf.worker.mjs') {
-                pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsPath('pdf.worker.min.mjs')
+                pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsPath('worker.mjs')
             }
             return pdfjsLib
         })

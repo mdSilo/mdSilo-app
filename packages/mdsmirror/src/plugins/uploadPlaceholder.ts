@@ -36,9 +36,11 @@ const uploadPlaceholder = new Plugin({
           element.className = "image placeholder";
 
           const img = document.createElement("img");
-          img.src = action.add.file.src
-            ? action.add.file.src
-            : URL.createObjectURL(action.add.file);
+          const url = URL.createObjectURL(action.add.file);
+          const release = () => URL.revokeObjectURL(url);
+          img.onload = release;
+          img.onerror = release;
+          img.src = url;
 
           element.appendChild(img);
 

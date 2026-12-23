@@ -173,4 +173,27 @@ describe("Diagram drawn by a renderer given", () => {
     ).toBe("plantuml: No plugin draws plantuml");
     view.destroy();
   });
+
+  // the decoration of the one before was taken for its own
+  test("two diagrams side by side have their own drawings", async () => {
+    render.mockClear();
+    const view = new EditorView(document.createElement("div"), {
+      state: EditorState.create({
+        doc: parser.parse(
+          "```mermaid\ngraph TD; A-->B;\n```\n\n```mermaid\ngraph TD; C-->D;\n```"
+        ),
+        plugins: [
+          Diagram({ pluginKey: "mermaid", name: "code_block", dark: false }),
+        ],
+      }),
+    });
+    await settle();
+    inCode(view, 1);
+    view.dispatch(view.state.tr.insertText(" "));
+    await settle();
+    const ids = [...view.dom.querySelectorAll("svg")].map((svg) => svg.id);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
+    view.destroy();
+  });
 });

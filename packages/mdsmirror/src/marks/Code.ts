@@ -39,6 +39,8 @@ export default class Code extends Mark {
 
   get schema(): MarkSpec {
     return {
+      // no smart quotes, arrows, math... typed in it
+      code: true,
       // no formatting in inline code, but it can be the text of a link,
       // e.g. [`code`](url)
       excludes: [
@@ -55,7 +57,14 @@ export default class Code extends Mark {
         "wikilink",
         "escape",
       ].join(" "),
-      parseDOM: [{ tag: "code.inline", preserveWhitespace: true }],
+      parseDOM: [
+        {
+          tag: "code",
+          preserveWhitespace: true,
+          // in a `pre` it is the text of a block
+          getAttrs: (dom) => (dom.closest("pre") ? false : null),
+        },
+      ],
       toDOM: () => ["code", { class: "inline", spellCheck: "false" }],
     };
   }

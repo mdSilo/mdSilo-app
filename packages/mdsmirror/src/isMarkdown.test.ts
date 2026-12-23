@@ -69,3 +69,17 @@ test("returns true for relative image", () => {
 test("returns true for absolute image", () => {
   expect(isMarkdown(`![alt](https://www.google.com/coolimage.png)`)).toBe(true);
 });
+
+test("a link, over lines too", () => {
+  expect(isMarkdown("see [a](https://b.c)")).toBe(true);
+  expect(isMarkdown("see [a\nb](/c)")).toBe(true);
+  expect(isMarkdown("[](https://b.c)")).toBe(false);
+  expect(isMarkdown("a](https://b.c)")).toBe(false);
+});
+
+// it took the square of the time: seconds for this one
+test("a long text full of brackets", () => {
+  const start = performance.now();
+  expect(isMarkdown("[1, 2], ".repeat(40000))).toBe(false);
+  expect(performance.now() - start).toBeLessThan(1000);
+});

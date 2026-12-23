@@ -6,12 +6,10 @@ import { TbFilePlus } from "react-icons/tb";
 import Widget from "./Widget";
 import { MarkdownSerializerState } from "../../core/mdSerializer";
 import embedsRule from "../../core/rules/embedsRule";
-import { ComponentProps } from "../types";
+import { ComponentProps, EmbedDescriptor } from "../types";
 import { Dispatch } from "../../types";
 import Node from "../../nodes/Node";
 import { EmbedProps } from "../embeds/Frame";
-
-const cache = {};
 
 export default class Embed extends Node {
   get name() {
@@ -30,21 +28,12 @@ export default class Embed extends Node {
         {
           tag: "iframe.embed",
           getAttrs: (dom: HTMLIFrameElement) => {
-            const { embeds } = this.editor.props;
+            const embeds: EmbedDescriptor[] = this.options.embeds ?? [];
             const href = dom.getAttribute("src") || "";
-
-            if (embeds) {
-              for (const embed of embeds) {
-                const matches = embed.matcher(href);
-                if (matches) {
-                  return {
-                    href,
-                  };
-                }
-              }
-            }
-
-            return {};
+            // of another site: not one of ours
+            return embeds.some((embed) => embed.matcher(href))
+              ? { href }
+              : false;
           },
         },
         {
@@ -71,38 +60,28 @@ export default class Embed extends Node {
   component({ isEditable, isSelected, theme, node }: ComponentProps) {
     const { embeds = [], embedsDisabled } = this.editor.props;
 
-    // matches are cached in module state to avoid re running loops and regex
-    // here. Unfortunately this function is not compatible with React.memo or
-    // we would use that instead.
-    const hit = cache[node.attrs.href];
-    let Component = hit ? hit.Component : undefined;
-    let matches = hit ? hit.matches : undefined;
-    let embed = hit ? hit.embed : undefined;
-
-    if (!Component) {
-      for (const e of embeds) {
-        const m = e.matcher(node.attrs.href);
-        if (m) {
-          Component = e.component;
-          matches = m;
-          embed = e;
-          cache[node.attrs.href] = { Component, embed, matches };
-        }
-      }
+    let embed: EmbedDescriptor | undefined;
+    let matches: ReturnType<EmbedDescriptor["matcher"]> = false;
+    for (embed of embeds) {
+      matches = embed.matcher(node.attrs.href);
+      if (matches) break;
     }
 
-    if (!Component) {
+    if (!embed || !matches) {
       return null;
     }
+    const Component = embed.component as React.ElementType;
 
     if (embedsDisabled) {
       return (
         <DisabledEmbed
-          attrs={{ href: node.attrs.href, matches }}
+          attrs={{
+            href: node.attrs.href,
+            matches: matches as RegExpMatchArray,
+          }}
           embed={embed}
           isEditable={isEditable}
           isSelected={isSelected}
-          // theme={theme}
         />
       );
     }
@@ -156,7 +135,6 @@ export function DisabledEmbed(props: EmbedProps) {
       href={props.attrs.href}
       context={props.attrs.href.replace(/^https?:\/\//, "")}
       isSelected={props.isSelected}
-      //theme={props.theme}
     >
       <TbFilePlus color="currentColor" size={20} />
     </Widget>

@@ -1,51 +1,50 @@
 import { Plugin } from "prosemirror-state";
-import insertFiles from "../core/commands/insertFiles";
+import insertFiles, { Options } from "../core/commands/insertFiles";
 import getDataTransferFiles from "../core/queries/getDataTransferFiles";
 
-const uploadPlugin = (options: any) =>
+const isImage = (file: File) => file.type.startsWith("image/");
+
+/**
+ * Upload the images pasted or dropped, if there is an `uploadFile`.
+ * @param getOptions read on each paste and drop: the callbacks may change
+ */
+const uploadPlugin = (getOptions: () => Options) =>
   new Plugin({
     props: {
       handleDOMEvents: {
         paste(view, event: ClipboardEvent): boolean {
-          if (
-            (view.props.editable && !view.props.editable(view.state)) ||
-            !options.uploadImage
-          ) {
+          const options = getOptions();
+          const data = event.clipboardData;
+          if (!view.editable || !options.uploadFile || !data) {
             return false;
           }
 
-          if (!event.clipboardData) return false;
+          // cells of a spreadsheet, text of a word processor: they come with a
+          // picture of themselves, but are to paste as text. A copied image
+          // has no text, a copied file no html
+          if (data.getData("text/html") && data.getData("text/plain")) {
+            return false;
+          }
 
-          // check if we actually pasted any files
-          const files = Array.prototype.slice
-            .call(event.clipboardData.items)
-            .map((dt) => dt.getAsFile())
-            .filter((file) => file);
-
+          const files = Array.from(data.files).filter(isImage);
           if (files.length === 0) return false;
 
-          const { tr } = view.state;
-          if (!tr.selection.empty) {
-            tr.deleteSelection();
+          if (!view.state.selection.empty) {
+            view.dispatch(view.state.tr.deleteSelection());
           }
-          const pos = tr.selection.from;
 
-          insertFiles(view, event, pos, files, options);
+          insertFiles(view, event, view.state.selection.from, files, options);
           return true;
         },
 
         drop(view, event: DragEvent): boolean {
-          if (
-            (view.props.editable && !view.props.editable(view.state)) ||
-            !options.uploadImage
-          ) {
+          const options = getOptions();
+          // `dragging`: a node of the editor to move, an image has its file too
+          if (!view.editable || !options.uploadFile || view.dragging) {
             return false;
           }
 
-          // filter to only include image files
-          const files = getDataTransferFiles(event).filter((file) =>
-            /image/i.test(file.type)
-          );
+          const files = getDataTransferFiles(event).filter(isImage);
           if (files.length === 0) {
             return false;
           }

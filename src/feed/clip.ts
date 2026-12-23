@@ -1,21 +1,19 @@
 import { domToMarkdown } from "mdsmirror";
 import { store } from "@/state/store";
 import type { ArticleType } from "@/types/model";
-import { sanitizeHtml } from "@/lib/sanitize";
 import { fmtDatetime } from "@/lib/helper";
 import { joinPaths } from "@/workspace/util";
 import { writeFile } from "@/workspace/write";
 import { openFilePaths } from "@/workspace/open";
 import FileAPI from "@/workspace/files";
 import { CLIPS_DIR, readingRoot } from "@/workspace/layout";
+import { cleanArticle } from "./articleHtml";
 
 export { CLIPS_DIR };
 
 /** Markdown of HTML from outside: sanitized, then as the editor writes it. */
 export function htmlToMarkdown(html: string): string {
-  // an inert document: nothing loads or runs while parsing
-  const dom = new DOMParser().parseFromString(sanitizeHtml(html), "text/html");
-  return domToMarkdown(dom.body).trim();
+  return domToMarkdown(cleanArticle(html)).trim();
 }
 
 /** A file name of the title: no path separators or reserved characters. */

@@ -2,23 +2,7 @@ import * as React from "react";
 import { render, act } from "@testing-library/react";
 import { TextSelection } from "prosemirror-state";
 import MsEditor from "./index";
-
-// type the text char by char, as the key bindings and input rules see it
-const typeText = (view: MsEditor["view"], text: string) => {
-  for (const ch of text) {
-    const key = new KeyboardEvent("keydown", { key: ch });
-    if (view.someProp("handleKeyDown", (f) => f(view, key))) {
-      continue;
-    }
-    const { from, to } = view.state.selection;
-    const insert = () => view.state.tr.insertText(ch, from, to);
-    if (
-      !view.someProp("handleTextInput", (f) => f(view, from, to, ch, insert))
-    ) {
-      view.dispatch(insert());
-    }
-  }
-};
+import { renderEditor, select, typeText } from "./testUtils";
 
 const setup = (value: string) => {
   const ref = React.createRef<MsEditor>();
@@ -71,5 +55,71 @@ describe("typing in the editor", () => {
     expect(view.state.doc.child(0).type.name).toBe("comment");
     // the trailing node is an empty paragraph
     expect(ed.text().trim()).toBe("<!--my note-->");
+  });
+});
+
+describe("input rules", () => {
+  // the markdown after typing the text at the end of the first block
+  const typed = async (value: string, text: string) => {
+    const { ed, view } = renderEditor({ value });
+    await act(async () => {
+      view.focus();
+      select(view, view.state.doc.child(0).nodeSize - 1);
+      typeText(view, text);
+    });
+    return { md: ed.text().trim(), doc: view.state.doc };
+  };
+
+  test.each([
+    ["a", " $x+1$", "a $x+1$"],
+    // typing after two prices used to take them as math, again and again
+    ["a $5, HK$6", " or", "a $5, HK$6 or"],
+    ["a", " $ x $ b", "a $ x $ b"],
+  ])("math: %s%s", async (value, text, expected) => {
+    expect((await typed(value, text)).md).toBe(expected);
+  });
+
+  test("a formula is a node", async () => {
+    const { doc } = await typed("a", " $x$");
+    expect(doc.child(0).lastChild?.type.name).toBe("math_inline");
+  });
+
+  test("inline code is as typed", async () => {
+    const { ed, view } = renderEditor({ value: "`code`" });
+    const text = ` "a" -> b... $x$ [[c]]`;
+    await act(async () => {
+      view.focus();
+      select(view, 3);
+      typeText(view, text);
+    });
+    expect(ed.text().trim()).toBe(`\`co${text}de\``);
+  });
+
+  test("a hashtag is a word of its own, or closed by #", async () => {
+    const tags = async (text: string) => {
+      const { doc } = await typed("a", text);
+      const found: string[] = [];
+      doc.descendants((node) => {
+        if (node.marks.some((mark) => mark.type.name === "hashtag")) {
+          found.push(node.textContent);
+        }
+      });
+      return { found, text: doc.child(0).textContent };
+    };
+    expect((await tags(" #tag#")).found).toEqual(["tag"]);
+    expect((await tags(" #tag b")).found).toHaveLength(1);
+    // the `#` used to be lost
+    expect(await tags(" b.com/#part c")).toEqual({
+      found: [],
+      text: "a b.com/#part c",
+    });
+    expect((await tags(" #x|")).found).toEqual([]);
+  });
+
+  test("a link of an unsafe address is left as typed", async () => {
+    const { doc } = await typed("a", " [b](javascript:c) d");
+    expect(doc.child(0).textContent).toBe("a [b](javascript:c) d");
+    const link = await typed("a", " [b](https://c.d) e");
+    expect(link.md).toBe("a [b](https://c.d) e");
   });
 });

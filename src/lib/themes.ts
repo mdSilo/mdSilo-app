@@ -50,6 +50,14 @@ const mix = (name: string, percent: number) =>
 
 /** colors of the mdsmirror editor from the daisyUI theme, so any theme fits */
 export const EDITOR_THEME = {
+  // the active buttons of the toolbar: the primary color, half way to the one
+  // of its items to be legible on it, in the themes where both are close
+  primary:
+    "color-mix(in oklab, var(--color-primary) 50%, var(--color-neutral-content))",
+  // the lines to add a row or a column, as the cells selected. Not the accent
+  // of the theme: hardly seen on the page in the light ones
+  accent: v("primary"),
+  accentText: v("primary-content"),
   background: v("base-100"),
   text: v("base-content"),
   cursor: v("base-content"),
@@ -73,24 +81,19 @@ export const EDITOR_THEME = {
 
   blockToolbarBackground: v("base-100"),
   blockToolbarTrigger: mix("base-content", 40),
-  blockToolbarTriggerIcon: v("base-100"),
   blockToolbarItem: v("base-content"),
-  blockToolbarIconSelected: v("base-content"),
   blockToolbarText: v("base-content"),
   blockToolbarTextSelected: v("base-content"),
   blockToolbarSelectedBackground: v("base-300"),
   blockToolbarHoverBackground: v("base-200"),
   blockToolbarDivider: v("base-300"),
 
-  tableDivider: v("base-300"),
-  tableHeaderBackground: v("base-300"),
   tableSelected: v("primary"),
   tableSelectedBackground: mix("primary", 15),
 
   codeBackground: v("base-200"),
   codeBorder: v("base-300"),
   horizontalRule: v("base-300"),
-  imageErrorBackground: v("base-200"),
   scrollbarBackground: v("base-200"),
   scrollbarThumb: v("base-300"),
 

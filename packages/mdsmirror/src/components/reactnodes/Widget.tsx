@@ -1,5 +1,6 @@
 import * as React from "react";
 import styled, { css } from "styled-components";
+import { isSafeHref } from "../../marks/Link";
 
 type Props = {
   icon?: React.ReactNode;
@@ -26,7 +27,7 @@ export default function Widget(props: Props) {
       onClick={(e) => {
         e.stopPropagation();
         e.preventDefault();
-        if (!props.onClickAnchor) return;
+        if (!props.onClickAnchor || !isSafeHref(props.href)) return;
         props.onClickAnchor(props.href);
       }}
     >

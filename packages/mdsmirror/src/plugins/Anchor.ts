@@ -2,18 +2,7 @@ import { Node as PmNode } from "prosemirror-model";
 import { Plugin } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
 import copy from "copy-to-clipboard";
-import textToSlug from "../core/queries/textToSlug";
-
-/** Unique ids from the slugs of the text: `slug`, then `slug-1`... */
-const uniqueIds = (prefix?: string) => {
-  const seen: Record<string, number> = Object.create(null);
-  return (text: string) => {
-    const slug = textToSlug(text, 0, prefix);
-    const count = seen[slug] || 0;
-    seen[slug] = count + 1;
-    return count > 0 ? textToSlug(text, count, prefix) : slug;
-  };
-};
+import { uniqueIds } from "../core/queries/textToSlug";
 
 const anchorWidget = (pos: number, id: string, className: string) =>
   Decoration.widget(
@@ -37,7 +26,7 @@ const getNodeAnchors = (doc: PmNode, name: string, className: string) => {
       // no such node in inline content
       return !node.isTextblock;
     }
-    decorations.push(anchorWidget(pos, idOf(node.textContent), className));
+    decorations.push(anchorWidget(pos, idOf(node), className));
     return false;
   });
 
@@ -55,7 +44,7 @@ const getMarkAnchors = (doc: PmNode, name: string, className: string) => {
     }
     node.forEach((child) => {
       if (child.marks.some((mark) => mark.type.name === name)) {
-        decorations.push(anchorWidget(pos, idOf(child.textContent), className));
+        decorations.push(anchorWidget(pos, idOf(child), className));
       }
     });
     return false;

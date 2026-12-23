@@ -26,7 +26,11 @@ export default class Hashtag extends Mark {
   }
 
   inputRules({ type }: { type: MarkType }) {
-    return [markInputRule(/(?:#)([^#\s]+)(?:[#|\s])$/, type)];
+    return [
+      markInputRule(/(?:#)([^#\s]+)#$/, type),
+      // closed by a space: only a word of its own, not `a.com/#part` or `C#x`
+      markInputRule(/(?:^|\s)(#([^#\s]+)\s)$/, type),
+    ];
   }
 
   toMarkdown() {

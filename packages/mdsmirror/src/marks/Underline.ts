@@ -17,8 +17,8 @@ export default class Underline extends Mark {
           consuming: false,
           tag: ":not(a)",
           getAttrs: (node: HTMLElement) =>
-            node.style.textDecoration.includes("underline") ||
-            node.style.textDecorationLine.includes("underline")
+            node.style?.textDecoration.includes("underline") ||
+            node.style?.textDecorationLine.includes("underline")
               ? null
               : false,
         },

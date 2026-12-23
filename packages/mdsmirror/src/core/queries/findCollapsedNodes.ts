@@ -1,31 +1,26 @@
 import { Node } from "prosemirror-model";
-import { findBlockNodes, NodeWithPos } from "prosemirror-utils";
+import { NodeWithPos } from "prosemirror-utils";
 
+/** The blocks under the folded headings of the document */
 export default function findCollapsedNodes(doc: Node): NodeWithPos[] {
-  const blocks = findBlockNodes(doc);
   const nodes: NodeWithPos[] = [];
+  // the level of the folded heading we are under
+  let collapsedLevel: number | undefined;
 
-  let withinCollapsedHeading;
+  doc.descendants((node, pos) => {
+    if (!node.isBlock) return false;
 
-  for (const block of blocks) {
-    if (block.node.type.name === "heading") {
-      if (
-        !withinCollapsedHeading ||
-        block.node.attrs.level <= withinCollapsedHeading
-      ) {
-        if (block.node.attrs.collapsed) {
-          withinCollapsedHeading = block.node.attrs.level;
-        } else {
-          withinCollapsedHeading = undefined;
-        }
-        continue;
-      }
+    if (
+      node.type.name === "heading" &&
+      (!collapsedLevel || node.attrs.level <= collapsedLevel)
+    ) {
+      collapsedLevel = node.attrs.collapsed ? node.attrs.level : undefined;
+    } else if (collapsedLevel) {
+      nodes.push({ node, pos });
     }
-
-    if (withinCollapsedHeading) {
-      nodes.push(block);
-    }
-  }
+    // no blocks in inline content
+    return !node.isTextblock;
+  });
 
   return nodes;
 }

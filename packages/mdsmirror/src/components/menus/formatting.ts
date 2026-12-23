@@ -62,13 +62,13 @@ export default function formattingMenuItems(
     },
     {
       name: "em",
-      tooltip: dictionary.mark,
+      tooltip: dictionary.em,
       icon: TbItalic,
       active: isMarkActive(schema.marks.em),
     },
     {
       name: "underline",
-      tooltip: dictionary.mark,
+      tooltip: dictionary.underline,
       icon: TbUnderline,
       active: isMarkActive(schema.marks.underline),
     },

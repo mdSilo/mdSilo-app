@@ -1,9 +1,60 @@
-import type { MarkdownIt } from "markdown-it";
+import type { MarkdownIt, Token } from "markdown-it";
 import { Attrs, Node } from "prosemirror-model";
 import { MutableAttrs } from "prosemirror-tables";
 
-const BREAK_REGEX = /(?<=^|[^\\])\\n/;
-const BR_TAG_REGEX = /<br\s*\/?>/gi;
+const BR_TAG_REGEX = /<br\s*\/?>/i;
+
+/**
+ * Turn `<br>`, and in the cells of a table the ` \n ` they are written with,
+ * into breaks. Without the spaces it is of the text: `C:\new`, `\nabla`.
+ */
+function withBreaks(
+  children: Token[],
+  inCell: boolean,
+  create: (type: string, tag: string) => Token
+): Token[] {
+  const isText = (token?: Token): token is Token => token?.type === "text";
+  const isBreak = (token: Token, i: number) => {
+    if (token.type === "html_inline") return BR_TAG_REGEX.test(token.content);
+    if (!inCell || token.type !== "text_special" || token.content !== "\\n") {
+      return false;
+    }
+    const prev = children[i - 1];
+    const next = children[i + 1];
+    return (
+      (!prev || (isText(prev) && /(?:^|\s)$/.test(prev.content))) &&
+      (!next || (isText(next) && /^(?:\s|$)/.test(next.content)))
+    );
+  };
+
+  const out: Token[] = [];
+  // the spaces around a break are not of the text
+  const pushBreak = () => {
+    const last = out[out.length - 1];
+    if (isText(last)) last.content = last.content.trimEnd();
+    out.push(create("br", "br"));
+  };
+  children.forEach((child, i) => {
+    if (isBreak(child, i)) {
+      pushBreak();
+      return;
+    }
+    if (!isText(child)) {
+      out.push(child);
+      return;
+    }
+    child.content.split(BR_TAG_REGEX).forEach((part, k) => {
+      if (k > 0) pushBreak();
+      const token = k > 0 ? create("text", "") : child;
+      // the links are found by it: none in a link
+      token.level = child.level;
+      const afterBreak = out[out.length - 1]?.type === "br";
+      token.content = afterBreak ? part.trimStart() : part;
+      out.push(token);
+    });
+  });
+  return out;
+}
 
 export default function markdownTables(md: MarkdownIt) {
   // insert a new rule after the "inline" rules are parsed
@@ -16,50 +67,13 @@ export default function markdownTables(md: MarkdownIt) {
         tokens[i].level--;
       }
 
-      // convert unescaped \n and <br> tags in the text into real br tokens
-      if (
-        tokens[i].type === "inline" &&
-        (tokens[i].content.match(BREAK_REGEX) ||
-          tokens[i].content.match(BR_TAG_REGEX))
-      ) {
-        const existing = tokens[i].children || [];
-        tokens[i].children = [];
-
-        existing.forEach((child) => {
-          if (
-            child.type === "html_inline" &&
-            BR_TAG_REGEX.test(child.content)
-          ) {
-            const brToken = new state.Token("br", "br", 1);
-            tokens[i].children?.push(brToken);
-            return;
-          }
-          if (child.type !== "text") {
-            tokens[i].children?.push(child);
-            return;
-          }
-
-          let content = child.content;
-          if (content.match(BR_TAG_REGEX)) {
-            content = content.replace(BR_TAG_REGEX, "\\n");
-          }
-
-          const breakParts = content.split(BREAK_REGEX);
-          if (breakParts.length > 1) {
-            breakParts.forEach((part, index) => {
-              const token = new state.Token("text", "", 1);
-              token.content = part.trim();
-              tokens[i].children?.push(token);
-
-              if (index < breakParts.length - 1) {
-                const brToken = new state.Token("br", "br", 1);
-                tokens[i].children?.push(brToken);
-              }
-            });
-          } else {
-            tokens[i].children?.push(child);
-          }
-        });
+      if (tokens[i].type === "inline" && tokens[i].children) {
+        const inCell = ["th_open", "td_open"].includes(tokens[i - 1].type);
+        tokens[i].children = withBreaks(
+          tokens[i].children ?? [],
+          inCell,
+          (type, tag) => new state.Token(type, tag, 0)
+        );
       }
 
       // filter out incompatible tokens from markdown-it that we don't need

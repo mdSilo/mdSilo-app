@@ -86,3 +86,41 @@ describe("comic book pages in JPEG XL", () => {
     expect(decode).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("pdf.js on Safari before 17.4", () => {
+  const promise = Object.getOwnPropertyDescriptor(Promise, "withResolvers");
+  const buffer = Object.getOwnPropertyDescriptor(
+    ArrayBuffer.prototype,
+    "transferToFixedLength",
+  );
+  afterEach(() => {
+    if (promise) Object.defineProperty(Promise, "withResolvers", promise);
+    if (buffer)
+      Object.defineProperty(
+        ArrayBuffer.prototype,
+        "transferToFixedLength",
+        buffer,
+      );
+  });
+
+  it("has what it lacks", async () => {
+    Reflect.deleteProperty(Promise, "withResolvers");
+    Reflect.deleteProperty(ArrayBuffer.prototype, "transferToFixedLength");
+    vi.resetModules();
+    // it loads the polyfills
+    await import("foliate-js/pdf.js");
+
+    const { promise: done, resolve } = Promise.withResolvers<number>();
+    resolve(1);
+    expect(await done).toBe(1);
+
+    type Transfer = { transferToFixedLength(length?: number): ArrayBuffer };
+    const from = new Uint8Array([1, 2, 3]).buffer as ArrayBuffer & Transfer;
+    const bytes = (length?: number) => [
+      ...new Uint8Array(from.transferToFixedLength(length)),
+    ];
+    expect(bytes(2)).toEqual([1, 2]);
+    expect(bytes()).toEqual([1, 2, 3]);
+    expect(bytes(4)).toEqual([1, 2, 3, 0]);
+  });
+});

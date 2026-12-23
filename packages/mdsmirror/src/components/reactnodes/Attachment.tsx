@@ -8,6 +8,7 @@ import { MarkdownSerializerState } from "../../core/mdSerializer";
 import attachmentRule from "../../core/rules/attachment";
 import { ComponentProps } from "../types";
 import Node from "../../nodes/Node";
+import { escapeHref, isSafeHref } from "../../marks/Link";
 
 export default class Attachment extends Node {
   get name() {
@@ -50,9 +51,7 @@ export default class Attachment extends Node {
       toDOM: (node) => {
         const rawHref =
           typeof node.attrs.href === "string" ? node.attrs.href : "";
-        const safeHref = /^\s*(javascript|vbscript|data):/i.test(rawHref)
-          ? "#"
-          : rawHref;
+        const safeHref = isSafeHref(rawHref) ? rawHref : "#";
         return [
           "a",
           {
@@ -69,7 +68,7 @@ export default class Attachment extends Node {
     };
   }
 
-  component({ isSelected, theme, node }: ComponentProps) {
+  component({ isSelected, node }: ComponentProps) {
     return (
       <Widget
         icon={<TbPaperclip />}
@@ -77,7 +76,6 @@ export default class Attachment extends Node {
         title={node.attrs.title}
         context={node.attrs.href ? bytesToHumanReadable(node.attrs.size) : null}
         isSelected={isSelected}
-        //theme={theme}
         className="attachment-link"
         onClickAnchor={this.editor.props.onClickAttachment}
       >
@@ -93,7 +91,9 @@ export default class Attachment extends Node {
   toMarkdown(state: MarkdownSerializerState, node: ProsemirrorNode) {
     state.ensureNewLine();
     state.write(
-      `[${node.attrs.title} ${node.attrs.size}](${node.attrs.href})\n\n`
+      `[${node.attrs.title} ${node.attrs.size}](${escapeHref(
+        node.attrs.href ?? ""
+      )})\n\n`
     );
     state.ensureNewLine();
   }

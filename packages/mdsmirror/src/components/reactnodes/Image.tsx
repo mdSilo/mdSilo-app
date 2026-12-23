@@ -13,6 +13,7 @@ import uploadPlugin from "../../plugins/upload";
 import { ComponentProps } from "../types";
 import { Dispatch } from "../../types";
 import Node from "../../nodes/Node";
+import { escapeHref, quoteTitle } from "../../marks/Link";
 
 /**
  * Matches following attributes in Markdown-typed image: [, alt, src, class]
@@ -120,6 +121,7 @@ export default class Image extends Node {
   handleKeyDown =
     ({ node, getPos }: { node: ProsemirrorNode; getPos: () => number }) =>
     (event: React.KeyboardEvent<HTMLSpanElement>) => {
+      if (!this.editor.view.editable) return;
       // Pressing Enter in the caption field should move the cursor/selection
       // below the image
       if (event.key === "Enter") {
@@ -152,11 +154,11 @@ export default class Image extends Node {
       const alt = event.currentTarget.innerText;
       const { src, title, layoutClass } = node.attrs;
 
-      if (alt === node.attrs.alt) {
+      const { view } = this.editor;
+      if (!view.editable || alt === (node.attrs.alt ?? "")) {
         return;
       }
 
-      const { view } = this.editor;
       const { tr } = view.state;
 
       // update meta on object
@@ -212,7 +214,7 @@ export default class Image extends Node {
           className="caption"
           tabIndex={-1}
           role="textbox"
-          contentEditable
+          contentEditable={props.isEditable}
           suppressContentEditableWarning
           data-caption={this.options.dictionary.imageCaptionPlaceholder}
         >
@@ -228,11 +230,10 @@ export default class Image extends Node {
       "![" +
       state.esc((node.attrs.alt || "").replace(/\r?\n/g, " ") || "", false) +
       "](" +
-      state.esc(node.attrs.src || "", false);
-    if (node.attrs.layoutClass) {
-      markdown += ' "' + state.esc(node.attrs.layoutClass, false) + '"';
-    } else if (node.attrs.title) {
-      markdown += ' "' + state.esc(node.attrs.title, false) + '"';
+      escapeHref(node.attrs.src || "");
+    const title = node.attrs.layoutClass || node.attrs.title;
+    if (title) {
+      markdown += " " + quoteTitle(title);
     }
     markdown += ")";
     state.write(markdown);
@@ -280,6 +281,7 @@ export default class Image extends Node {
             const files = getDataTransferFiles(event);
             insertFiles(view, event, state.selection.from, files, {
               uploadFile,
+              handleSrc: this.editor.handleSrc,
               onFileUploadStart,
               onFileUploadStop,
               onShowToast,
@@ -387,7 +389,21 @@ export default class Image extends Node {
   }
 
   get plugins() {
-    return [uploadPlaceholderPlugin, uploadPlugin(this.options)];
+    return [
+      uploadPlaceholderPlugin,
+      uploadPlugin(() => {
+        const { uploadFile, onFileUploadStart, onFileUploadStop, onShowToast } =
+          this.editor.props;
+        return {
+          uploadFile,
+          onFileUploadStart,
+          onFileUploadStop,
+          onShowToast,
+          handleSrc: this.editor.handleSrc,
+          dictionary: this.options.dictionary,
+        };
+      }),
+    ];
   }
 }
 
@@ -400,11 +416,10 @@ const ImageComponent = (
     children: React.ReactNode;
   }
 ) => {
-  const { theme, isSelected, node, onSrc } = props;
+  const { isSelected, node, onSrc } = props;
   const { alt, src, layoutClass } = node.attrs;
   const newSrc = onSrc(src);
   const className = layoutClass ? `image image-${layoutClass}` : "image";
-  //const [width, setWidth] = React.useState(0);
 
   return (
     <div contentEditable={false} className={className}>

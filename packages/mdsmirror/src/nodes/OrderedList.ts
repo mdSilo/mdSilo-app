@@ -65,11 +65,11 @@ export default class OrderedList extends Node {
     const start = node.attrs.order !== undefined ? node.attrs.order : 1;
     const same = !!node.attrs.sameNumber;
     const maxW = `${same ? start : start + node.childCount - 1}`.length;
-    const space = state.repeat(" ", maxW + 2);
+    const space = " ".repeat(maxW + 2);
 
     state.renderList(node, space, (index: number) => {
       const nStr = `${same ? start : start + index}`;
-      return state.repeat(" ", maxW - nStr.length) + nStr + ". ";
+      return " ".repeat(maxW - nStr.length) + nStr + ". ";
     });
   }
 

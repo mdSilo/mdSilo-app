@@ -1,13 +1,55 @@
-// @ts-nocheck
+import { Mark, Node, NodeType } from "prosemirror-model";
+import { isTight, pairedChars } from "./pairing";
+
 // https://raw.githubusercontent.com/ProseMirror/prosemirror-markdown/master/src/to_markdown.js
 // forked for table support
 
-type Options = { tightLists?: boolean; softBreak?: boolean };
+/**
+ * Writes a node. The blocks of a document are kept once written, see
+ * `serialize`: one that also reads its `parent` or `index` must declare them.
+ */
+type NodeSerializer = (
+  state: MarkdownSerializerState,
+  node: Node,
+  parent: Node,
+  index: number
+) => void;
+
+type MarkString =
+  | string
+  | ((
+      state: MarkdownSerializerState,
+      mark: Mark,
+      parent: Node,
+      index: number
+    ) => string);
+
+type MarkSerializer = {
+  open: MarkString;
+  close: MarkString;
+  mixable?: boolean;
+  escape?: boolean;
+  expelEnclosingWhitespace?: boolean;
+};
+
+type NodeSerializers = Record<string, NodeSerializer>;
+type MarkSerializers = Record<string, () => MarkSerializer>;
+
+/** A line break in a cell of a table, which has to be on one line */
+export const TABLE_BREAK = " \\n ";
+
+/** What a block of a document is written as, after what, and what it leaves */
+type WrittenBlock = {
+  afterClosed: NodeType | false;
+  afterBlank: boolean;
+  text: string;
+  closed: Node | false;
+  blank: boolean;
+};
 
 // ::- A specification for serializing a ProseMirror document as
 // Markdown/CommonMark text.
 export class MarkdownSerializer {
-  // :: (Object<(state: MarkdownSerializerState, node: Node, parent: Node, index: number)>, Object)
   // Construct a serializer with the given configuration. The `nodes`
   // object should map node names in a given schema to function that
   // take a serializer state and such a node, and serialize the node.
@@ -40,21 +82,57 @@ export class MarkdownSerializer {
   // outside the marks. This is necessary for emphasis marks as
   // CommonMark does not permit enclosing whitespace inside emphasis
   // marks, see: http://spec.commonmark.org/0.26/#example-330
-  constructor(nodes, marks) {
-    // :: Object<(MarkdownSerializerState, Node)> The node serializer
-    // functions for this serializer.
-    this.nodes = nodes;
-    // :: Object The mark serializer info.
-    this.marks = marks;
-  }
+  constructor(
+    private nodes: NodeSerializers,
+    private marks: MarkSerializers
+  ) {}
 
-  // :: (Node, ?Object) → string
-  // Serialize the content of the given node to
-  // [CommonMark](http://commonmark.org/).
-  serialize(content, options?: Options): string {
-    const state = new MarkdownSerializerState(this.nodes, this.marks, options);
-    state.renderContent(content);
-    return state.out;
+  // by node: those not changed by an edit are the same objects
+  private written = new WeakMap<Node, WrittenBlock>();
+
+  /**
+   * Serialize the content of the given node to
+   * [CommonMark](http://commonmark.org/).
+   *
+   * Called on every edit, so what each block is written as is kept. Between
+   * the blocks, the state differs only by the block closed before, of which
+   * only the type matters, and by whether the output is at a new line: the
+   * delimiter, being in a list or in a table are all restored by a block.
+   */
+  serialize(content: Node): string {
+    const state = new MarkdownSerializerState(this.nodes, this.marks);
+    let out = "";
+
+    content.forEach((node, _, index) => {
+      const afterClosed = state.closed && state.closed.type;
+      const afterBlank = state.blank;
+      let block = this.written.get(node);
+      if (
+        !block ||
+        block.afterClosed !== afterClosed ||
+        block.afterBlank !== afterBlank
+      ) {
+        state.out = "";
+        state.render(node, content, index);
+        block = {
+          afterClosed,
+          afterBlank,
+          text: state.out,
+          closed: state.closed,
+          blank: state.blank,
+        };
+        // not if it depends on where it is: on its parent, its index
+        if (this.nodes[node.type.name].length <= 2) {
+          this.written.set(node, block);
+        }
+      } else {
+        state.closed = block.closed;
+        state.blank = block.blank;
+      }
+      out += block.text;
+    });
+
+    return out;
   }
 }
 
@@ -65,6 +143,7 @@ export class MarkdownSerializer {
  */
 function footnoteBrackets(str: string, startOfLine: boolean): Set<number> {
   const keep = new Set<number>();
+  if (!str.includes("[^")) return keep;
   const footnote = /\[\^[^\s[\]\\]+\](?![([])/g;
   let m: RegExpExecArray | null;
   while ((m = footnote.exec(str))) {
@@ -85,15 +164,29 @@ function footnoteBrackets(str: string, startOfLine: boolean): Set<number> {
 }
 
 /** Whether inline content is right before or after a text. */
-export type Around = { before?: boolean; after?: boolean };
+export type Around = {
+  before?: boolean;
+  after?: boolean;
+  /** the positions of what would be read as markup, see `pairedChars` */
+  paired?: ReadonlySet<number>;
+  /** no whitespace is allowed unless escaped, in `~a\ b~` */
+  tight?: boolean;
+};
 
 /** Whether the inline siblings of `parent.child(index)` may touch its text. */
 export function textAround(
-  parent: { childCount: number } | undefined,
+  parent: Node | undefined,
   index: number | undefined
 ): Around {
   if (!parent || index === undefined) return {};
-  return { before: index > 0, after: index < parent.childCount - 1 };
+  const tight = parent.child(index).marks.some(isTight);
+  return {
+    // a `~` in a subscript may pair with the ones of it
+    before: index > 0 || tight,
+    after: index < parent.childCount - 1 || tight,
+    paired: pairedChars(parent, index),
+    tight,
+  };
 }
 
 /**
@@ -108,12 +201,12 @@ function tildeMayPair(str: string, i: number, around: Around): boolean {
       if (around.before) return true;
       break;
     }
-    if (/\s/.test(str[j])) break;
+    if (/\s/.test(str[j]) && str[j - 1] !== "\\") break;
     if (str[j] === "~") return true;
   }
   for (let j = i + 1; ; j++) {
     if (j >= str.length) return !!around.after;
-    if (/\s/.test(str[j])) return false;
+    if (/\s/.test(str[j]) && str[j - 1] !== "\\") return false;
     if (str[j] === "~") return true;
   }
 }
@@ -125,38 +218,25 @@ export class MarkdownSerializerState {
   inTable = false;
   inList = false;
   inTightList = false;
-  closed = false;
+  /** the block just closed: what follows is written after an empty line */
+  closed: Node | false = false;
+  /** what each line starts with, e.g. in a blockquote */
   delim = "";
+  out = "";
   // the output is empty or ends with a newline
   blank = true;
-  options: Options;
+  // only the marker of a block, e.g. `- ` or `> `, is before on the line
+  private afterMarker = false;
 
-  constructor(nodes, marks, options) {
-    this.nodes = nodes;
-    this.marks = marks;
-    this.delim = this.out = "";
-    this.closed = false;
-    this.inTightList = false;
-    this.inTable = false;
-    // :: Object
-    // The options passed to the serializer.
-    //   tightLists:: ?bool
-    //   Whether to render lists in a tight style. This can be overridden
-    //   on a node level by specifying a tight attribute on the node.
-    //   Defaults to false.
-    this.options = options || {};
-    if (typeof this.options.tightLists === "undefined") {
-      this.options.tightLists = true;
-    }
-  }
+  constructor(
+    private nodes: NodeSerializers,
+    private marks: MarkSerializers
+  ) {}
 
-  flushClose(size) {
+  flushClose(size = 2) {
     if (this.closed) {
       if (!this.atBlank()) {
         this.append("\n");
-      }
-      if (size === null || size === undefined) {
-        size = 2;
       }
       if (size > 1) {
         let delimMin = this.delim;
@@ -172,27 +252,32 @@ export class MarkdownSerializerState {
     }
   }
 
-  // :: (string, ?string, Node, ())
   // Render a block, prefixing each line with `delim`, and the first
   // line in `firstDelim`. `node` should be the node that is closed at
   // the end of the block, and `f` is a function that renders the
   // content of the block.
-  wrapBlock(delim, firstDelim, node, f) {
+  wrapBlock(
+    delim: string,
+    firstDelim: string | undefined,
+    node: Node,
+    f: () => void
+  ) {
     const old = this.delim;
     this.write(firstDelim || delim);
+    this.afterMarker = true;
     this.delim += delim;
     f();
     this.delim = old;
     this.closeBlock(node);
   }
 
-  // :: (string)
   // Add to the output. Whether it ends with a newline is kept here: reading
   // the output, a rope of all the pieces, would flatten it on every check.
   append(text: string) {
     if (text) {
       this.out += text;
       this.blank = text.endsWith("\n");
+      this.afterMarker = false;
     }
   }
 
@@ -200,7 +285,11 @@ export class MarkdownSerializerState {
     return this.blank;
   }
 
-  // :: ()
+  /** Whether what is written next starts a line, of the block it is in */
+  atLineStart() {
+    return this.blank || !!this.closed || this.afterMarker;
+  }
+
   // Ensure the current content ends with a newline.
   ensureNewLine() {
     if (!this.atBlank()) {
@@ -208,11 +297,10 @@ export class MarkdownSerializerState {
     }
   }
 
-  // :: (?string)
   // Prepare the state for writing output (closing closed paragraphs,
   // adding delimiters, and so on), and then optionally add content
   // (unescaped) to the output.
-  write(content) {
+  write(content?: string) {
     this.flushClose();
     if (this.delim && this.atBlank()) {
       this.append(this.delim);
@@ -222,58 +310,69 @@ export class MarkdownSerializerState {
     }
   }
 
-  // :: (Node)
   // Close the block for the given node.
-  closeBlock(node) {
+  closeBlock(node: Node) {
     this.closed = node;
+    this.afterMarker = false;
   }
 
-  // :: (string, ?bool)
   // Add the given text to the document. When escape is not `false`,
   // it will be escaped.
   // `around` tells whether inline content is next to the text, see `esc`.
-  text(text, escape, around: Around = {}) {
-    const lines = text.split("\n");
+  // `offset` is where it starts in the text that `around` is of.
+  text(text: string, escape?: boolean, around: Around = {}, offset = 0) {
+    const { paired, tight } = around;
+    // of the same length: the positions of `paired` are kept
+    const lines = (tight ? text.replace(/\n/g, " ") : text).split("\n");
+    let start = offset;
     for (let i = 0; i < lines.length; i++) {
-      const startOfLine = this.atBlank() || this.closed;
+      const startOfLine = this.atLineStart();
       this.write();
       const lineAround = {
         before: i === 0 && around.before,
         after: i === lines.length - 1 && around.after,
+        paired,
+        tight,
       };
-      this.append(
-        escape !== false
-          ? this.esc(lines[i], startOfLine, lineAround)
-          : lines[i]
-      );
+      let line = lines[i];
+      if (escape !== false) {
+        if (startOfLine && i === 0) {
+          // not read, and indented so far, the block would be read as code
+          line = line.replace(/^[ \t]+/, "");
+        }
+        line = this.esc(
+          line,
+          startOfLine,
+          lineAround,
+          start + lines[i].length - line.length
+        );
+        // under a line of text, it would make a heading of it
+        if (i > 0 && /^=+\s*$/.test(line)) line = "\\" + line;
+      }
+      this.append(line);
+      start += lines[i].length + 1;
       if (i !== lines.length - 1) {
         this.append("\n");
       }
     }
   }
 
-  // :: (Node)
   // Render the given node as a block.
-  render(node, parent, index) {
-    if (typeof parent === "number") {
-      throw new Error("!");
-    }
+  render(node: Node, parent: Node, index: number) {
     this.nodes[node.type.name](this, node, parent, index);
   }
 
-  // :: (Node)
   // Render the contents of `parent` as block nodes.
-  renderContent(parent) {
+  renderContent(parent: Node) {
     parent.forEach((node, _, i) => this.render(node, parent, i));
   }
 
-  // :: (Node)
   // Render the contents of `parent` as inline content.
-  renderInline(parent) {
-    const active = [];
+  renderInline(parent: Node) {
+    const active: Mark[] = [];
     let trailing = "";
-    const progress = (node, _, index) => {
-      let marks = node ? node.marks : [];
+    const progress = (node: Node | null, _: unknown, index: number) => {
+      let marks: readonly Mark[] = node ? node.marks : [];
 
       // Remove marks from `hard_break` that are the last node inside
       // that mark to prevent parser edge cases with new lines just
@@ -287,7 +386,8 @@ export class MarkdownSerializerState {
           }
           const next = parent.child(index + 1);
           return (
-            m.isInSet(next.marks) && (!next.isText || /\S/.test(next.text))
+            m.isInSet(next.marks) &&
+            (!next.isText || /\S/.test(next.text ?? ""))
           );
         });
       }
@@ -304,11 +404,13 @@ export class MarkdownSerializerState {
           return info && info.expelEnclosingWhitespace;
         })
       ) {
-        const [, lead, inner, trail] = /^(\s*)(.*?)(\s*)$/m.exec(node.text);
+        const [, lead, inner, trail] = /^(\s*)([^]*?)(\s*)$/.exec(
+          node.text ?? ""
+        ) as RegExpExecArray;
         leading += lead;
         trailing = trail;
         if (lead || trail) {
-          node = inner ? node.withText(inner) : null;
+          node = inner ? node.type.schema.text(inner, node.marks) : null;
           if (!node) {
             marks = active;
           }
@@ -327,8 +429,8 @@ export class MarkdownSerializerState {
           .concat(marks[noEscIdx]);
       }
 
-      const inner = marks.length && marks[marks.length - 1],
-        noEsc = inner && this.marks[inner.type.name]().escape === false;
+      const inner = marks.length ? marks[marks.length - 1] : undefined,
+        noEsc = !!inner && this.marks[inner.type.name]().escape === false;
       const len = marks.length - (noEsc ? 1 : 0);
 
       // Try to reorder 'mixable' marks, such as em and strong, which
@@ -375,7 +477,12 @@ export class MarkdownSerializerState {
 
       // Close the marks that need to be closed
       while (keep < active.length) {
-        const close = this.markString(active.pop(), false, parent, index);
+        const close = this.markString(
+          active.pop() as Mark,
+          false,
+          parent,
+          index
+        );
         // nothing to write: keep the state, e.g. at the start of a line
         if (close) {
           this.text(close, false);
@@ -384,7 +491,8 @@ export class MarkdownSerializerState {
 
       // Output any previously expelled trailing whitespace outside the marks
       if (leading) {
-        this.text(leading);
+        const tight = active.some(isTight);
+        this.text(leading, undefined, { tight });
       }
 
       // Open the marks that need to be opened
@@ -401,9 +509,8 @@ export class MarkdownSerializerState {
         // Render the node. Special case code marks, since their content is not
         // escaped, apart from pipes in tables.
         if (noEsc && node.isText) {
-          const text = this.inTable
-            ? node.text.replace(/\|/gi, "\\$&")
-            : node.text;
+          const code = node.text ?? "";
+          const text = this.inTable ? code.replace(/\|/gi, "\\$&") : code;
 
           this.text(
             this.markString(inner, true, parent, index) +
@@ -417,15 +524,14 @@ export class MarkdownSerializerState {
       }
     };
     parent.forEach(progress);
-    progress(null, null, parent.childCount);
+    progress(null, undefined, parent.childCount);
   }
 
-  // :: (Node, string, (number) → string)
   // Render a node's content as a list. `delim` should be the extra
   // indentation added to all lines except the first in an item,
   // `firstDelim` is a function going from an item index to a
   // delimiter for the first line of the item.
-  renderList(node, delim, firstDelim) {
+  renderList(node: Node, delim: string, firstDelim: (index: number) => string) {
     if (this.closed && this.closed.type === node.type) {
       this.flushClose(3);
     } else if (this.inTightList) {
@@ -433,9 +539,7 @@ export class MarkdownSerializerState {
     }
 
     const isTight =
-      typeof node.attrs.tight !== "undefined"
-        ? node.attrs.tight
-        : this.options.tightLists;
+      typeof node.attrs.tight !== "undefined" ? node.attrs.tight : true;
     const prevTight = this.inTightList;
     const prevList = this.inList;
     this.inList = true;
@@ -452,7 +556,7 @@ export class MarkdownSerializerState {
     this.inTightList = prevTight;
   }
 
-  renderTable(node) {
+  renderTable(node: Node) {
     this.flushClose(1);
 
     let headerBuffer = "";
@@ -469,23 +573,7 @@ export class MarkdownSerializerState {
       // cols
       row.forEach((cell, _, j) => {
         this.append(j === 0 ? `${this.delim}| ` : " | ");
-
-        cell.forEach((cellNode) => {
-          // just padding the output so that empty cells take up the same space
-          // as headings.
-          // TODO: Ideally we'd calc the longest cell length and use that
-          // to pad all the others.
-          if (
-            cellNode.textContent === "" &&
-            cellNode.content.size === 0 &&
-            cellNode.type.name === "paragraph"
-          ) {
-            this.append("  ");
-          } else {
-            this.closed = false;
-            this.render(cellNode, row, j);
-          }
-        });
+        this.append(this.cellText(cell));
 
         if (i === 0) {
           if (cell.attrs.alignment === "center") {
@@ -504,26 +592,61 @@ export class MarkdownSerializerState {
 
       if (headerBuffer) {
         this.append(`${this.delim}${headerBuffer}|\n`);
-        headerBuffer = undefined;
+        headerBuffer = "";
       }
     });
 
     this.inTable = prevTable;
   }
 
-  // :: (string, ?bool) → string
+  // The content of a cell, on one line: the row ends with it. The blocks and
+  // the lines in it are apart by the break of `HardBreak`.
+  private cellText(cell: Node): string {
+    const { out, delim } = this;
+    const blocks: string[] = [];
+    this.delim = "";
+    cell.forEach((node, _, i) => {
+      this.out = "";
+      this.blank = false;
+      this.closed = false;
+      this.render(node, cell, i);
+      blocks.push(this.out);
+    });
+    this.out = out;
+    this.blank = false;
+    this.closed = false;
+    this.delim = delim;
+    // padding, so that empty cells take up the same space as headings.
+    // TODO: Ideally we'd calc the longest cell length and use that
+    // to pad all the others.
+    if (blocks.every((text) => !text)) return "  ";
+    return blocks
+      .map((text) =>
+        text.includes("\n")
+          ? text.trim().replace(/\s*\n\s*/g, TABLE_BREAK)
+          : text
+      )
+      .join(TABLE_BREAK);
+  }
+
   // Escape the given string so that it can safely appear in Markdown
   // content. If `startOfLine` is true, also escape characters that
   // has special meaning only at the start of the line.
   // `around` tells whether other inline content (a link, bold text...) is
   // right before or after the string, so a `~` there may pair with one in it.
-  esc(str = "", startOfLine, around: Around = {}) {
+  // `offset` is where `str` starts in the text that `around` is of.
+  esc(str = "", startOfLine = false, around: Around = {}, offset = 0) {
     const keep = footnoteBrackets(str, startOfLine);
     str = str.replace(
       // `\` escapes only an ASCII punctuation, e.g. `\eqref` is as is;
       // escape it at the end too, as what follows is unknown here
-      /\\(?=[!-/:-@[-`{-~]|$)|[`*~[\]_]/g,
+      // `&amp;` as text is not an entity, `<br>`, `<!--` or `<a:b>` not a tag,
+      // a comment or a link
+      /\\(?=[!-/:-@[-`{-~]|\s|$)|[`*~[\]_=!#^{$]|&(?=#?\w+;)|<(?=!--.*-->|br\s*\/?>|[a-z][\w.+-]*[:@])/gi,
       (m, i) =>
+        // read as markup only with another one
+        (/[=!#^{$]/.test(m) && !around.paired?.has(offset + i)) ||
+        (m === "\\" && !around.tight && /^\s+\S/.test(str.slice(i + 1))) ||
         (m === "~" && !tildeMayPair(str, i, around)) ||
         // keep intra-word `_` as is, e.g. snake_case, it is not emphasis
         (m === "_" &&
@@ -535,8 +658,15 @@ export class MarkdownSerializerState {
           ? m
           : "\\" + m
     );
+    if (around.tight) str = str.replace(/\s/g, "\\ ");
     if (startOfLine) {
-      str = str.replace(/^[:#\-*+]/, "\\$&").replace(/^(\d+)\./, "$1\\.");
+      // only what starts a block, not `-5`, `#tag`, `:)` or `3.14`
+      str = str
+        .replace(
+          /^(?:>|[-+](?=\s|$)|-(?=[-:|\s]*$)|#(?=#{0,5}(?:\s|$)|[^#\s](?:[^#]*[^#\s])?#)|:(?=::|[-:|\s]*$))/,
+          "\\$&"
+        )
+        .replace(/^(\d+)([.)])(?=\s|$)/, "$1\\$2");
     }
 
     if (this.inTable) {
@@ -546,38 +676,10 @@ export class MarkdownSerializerState {
     return str;
   }
 
-  quote(str) {
-    const wrap =
-      str.indexOf('"') === -1 ? '""' : str.indexOf("'") === -1 ? "''" : "()";
-    return wrap[0] + str + wrap[1];
-  }
-
-  // :: (string, number) → string
-  // Repeat the given string `n` times.
-  repeat(str, n) {
-    let out = "";
-    for (let i = 0; i < n; i++) {
-      out += str;
-    }
-    return out;
-  }
-
-  // : (Mark, bool, string?) → string
   // Get the markdown string for a given opening or closing mark.
-  markString(mark, open, parent, index) {
+  markString(mark: Mark, open: boolean, parent: Node, index: number) {
     const info = this.marks[mark.type.name]();
     const value = open ? info.open : info.close;
     return typeof value === "string" ? value : value(this, mark, parent, index);
-  }
-
-  // :: (string) → { leading: ?string, trailing: ?string }
-  // Get leading and trailing whitespace from a string. Values of
-  // leading or trailing property of the return object will be undefined
-  // if there is no match.
-  getEnclosingWhitespace(text) {
-    return {
-      leading: (text.match(/^(\s+)/) || [])[0],
-      trailing: (text.match(/(\s+)$/) || [])[0],
-    };
   }
 }

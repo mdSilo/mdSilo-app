@@ -87,17 +87,9 @@ export function getCellsInRow(index: number) {
     const rect = selectedRect(state);
     const cells: number[] = [];
 
-    let previous;
+    // one per column: a merged cell is there for each column it spans
     for (let i = 0; i < rect.map.width; i += 1) {
-      const cell = rect.tableStart + rect.map.map[index * rect.map.width + i];
-      cells.push(cell);
-
-      // Ensure we don't add the same cell multiple times, this can happen
-      // if the row is selected and the table column has merged cells.
-      if (previous === cell) {
-        continue;
-      }
-      previous = cell;
+      cells.push(rect.tableStart + rect.map.map[index * rect.map.width + i]);
     }
 
     return cells;

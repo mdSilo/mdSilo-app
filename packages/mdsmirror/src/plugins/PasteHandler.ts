@@ -1,10 +1,12 @@
 import { toggleMark } from "prosemirror-commands";
+import { Node, Slice } from "prosemirror-model";
 import { Plugin } from "prosemirror-state";
 import { isInTable } from "prosemirror-tables";
 import Extension from "../core/Extension";
 import isMarkdown from "../core/queries/isMarkdown";
 import isUrl from "../core/queries/isUrl";
 import selectionIsInCode from "../core/queries/isInCode";
+import { hasMath } from "../math/math-from-html";
 import { LANGUAGES } from "./Prism";
 
 function isDropboxPaper(html: string): boolean {
@@ -13,22 +15,62 @@ function isDropboxPaper(html: string): boolean {
   return html?.includes("usually-unique-id");
 }
 
+// a fenced block of code, to the end if it is not closed, or a block of math
+const VERBATIM =
+  /^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*(?:(`{3,}|~{3,})[^\n`]*$(?:[^]*?\n[ \t>]*\1[ \t]*$|[^]*)|\$\$[ \t]*$[^]*?\$\$[ \t]*$)/gm;
+
 /**
  * Add support for additional syntax that users paste even though it isn't
  * supported by the markdown parser directly by massaging the text content.
  *
  * @param text The incoming pasted plain text
  */
-function normalizePastedMarkdown(text: string): string {
+export function normalizePastedMarkdown(text: string): string {
   const CHECKBOX_REGEX = /^\s?(\[(X|\s|_|-)\]\s(.*)?)/gim;
 
-  // find checkboxes not contained in a list and wrap them in list items
-  text = text.replace(CHECKBOX_REGEX, (match) => `- ${match.trim()}`);
+  const normalize = (part: string) =>
+    part
+      // find checkboxes not contained in a list and wrap them in list items
+      .replace(CHECKBOX_REGEX, (match) => `- ${match.trim()}`)
+      // find multiple newlines and insert a hard break to ensure they are respected
+      .replace(/\n{2,}/g, "\n\n\\\n");
 
-  // find multiple newlines and insert a hard break to ensure they are respected
-  text = text.replace(/\n{2,}/g, "\n\n\\\n");
+  let out = "";
+  let end = 0;
+  // code and math are kept as they are
+  for (const block of text.matchAll(VERBATIM)) {
+    out += normalize(text.slice(end, block.index)) + block[0];
+    end = block.index + block[0].length;
+  }
+  return out + normalize(text.slice(end));
+}
 
-  return text;
+/**
+ * What is pasted is open at its ends, to join the text around. Not into math
+ * nor an image, which would leave only the text in it: they are kept whole.
+ */
+export function closeWholeNodes(slice: Slice): Slice {
+  const depth = (
+    open: number,
+    first: Node | null,
+    next: (node: Node) => Node | null
+  ) => {
+    let depth = 0;
+    for (
+      let node = first;
+      node && depth < open && !node.isInline && !node.type.spec.atom;
+      node = next(node)
+    ) {
+      depth++;
+    }
+    return depth;
+  };
+  const { content, openStart, openEnd } = slice;
+  const start = depth(openStart, content.firstChild, (node) => node.firstChild);
+  const end = depth(openEnd, content.lastChild, (node) => node.lastChild);
+  return start === openStart && end === openEnd
+    ? slice
+    : new Slice(content, start, end);
 }
 
 export default class PasteHandler extends Extension {
@@ -47,6 +89,7 @@ export default class PasteHandler extends Extension {
             }
             return html;
           },
+          transformPasted: closeWholeNodes,
           handlePaste: (view, event: ClipboardEvent) => {
             if (view.props.editable && !view.props.editable(view.state)) {
               return false;
@@ -60,7 +103,16 @@ export default class PasteHandler extends Extension {
             const vscode = event.clipboardData.getData("vscode-editor-data");
             const { state, dispatch } = view;
 
-            // first check if the clipboard contents can be parsed as a single
+            // If the users selection is currently in a code block then paste
+            // as plain text, ignore all formatting and HTML content.
+            if (selectionIsInCode(view.state)) {
+              event.preventDefault();
+
+              view.dispatch(view.state.tr.insertText(text));
+              return true;
+            }
+
+            // then check if the clipboard contents can be parsed as a single
             // url, this is mainly for allowing pasted urls to become embeds
             if (isUrl(text)) {
               // just paste the link mark directly onto the selected text
@@ -100,15 +152,6 @@ export default class PasteHandler extends Extension {
               return true;
             }
 
-            // If the users selection is currently in a code block then paste
-            // as plain text, ignore all formatting and HTML content.
-            if (selectionIsInCode(view.state)) {
-              event.preventDefault();
-
-              view.dispatch(view.state.tr.insertText(text));
-              return true;
-            }
-
             // Because VSCode is an especially popular editor that places metadata
             // on the clipboard, we can parse it to find out what kind of content
             // was pasted.
@@ -144,6 +187,12 @@ export default class PasteHandler extends Extension {
             // compatability is to just use the HTML parser, regardless of
             // whether it "looks" like Markdown, see: outline/outline#2416
             if (html?.includes("data-pm-slice")) {
+              return false;
+            }
+
+            // The text of math shown on a web page is only its symbols, often
+            // one a line, which may look like Markdown: the HTML has it all
+            if (pasteCodeLanguage !== "markdown" && hasMath(html)) {
               return false;
             }
 

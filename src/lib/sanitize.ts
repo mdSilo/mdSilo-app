@@ -7,6 +7,8 @@ import DOMPurify, { type Config } from "dompurify";
 */
 const EXTERNAL_HTML: Config = {
   USE_PROFILES: { html: true },
+  // the TeX of math as text, by `markMath`: MathML itself is not kept
+  ADD_TAGS: ["math-inline", "math-display"],
   FORBID_TAGS: [
     "style",
     "form",

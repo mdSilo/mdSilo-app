@@ -5,6 +5,7 @@ import uploadPlaceholderPlugin, {
 } from "../../plugins/uploadPlaceholder";
 import { ToastType } from "../../types";
 import findAttachmentById from "../queries/findAttachmentById";
+import { preload } from "./attachFiles";
 
 export type Options = {
   dictionary: any;
@@ -12,10 +13,15 @@ export type Options = {
   replaceExisting?: boolean;
   isAttachment?: boolean;
   uploadFile?: (file: File) => Promise<string>;
+  /** the url to show the uploaded from */
+  handleSrc?: (src: string) => string;
   onFileUploadStart?: () => void;
   onFileUploadStop?: () => void;
   onShowToast?: (message: string, code: string) => void;
 };
+
+// several files are inserted at once: the time is not unique
+let uploads = 0;
 
 const insertFiles = function (
   view: EditorView,
@@ -27,6 +33,7 @@ const insertFiles = function (
   const {
     dictionary,
     uploadFile,
+    handleSrc,
     onFileUploadStart,
     onFileUploadStop,
     onShowToast,
@@ -55,7 +62,7 @@ const insertFiles = function (
 
   // the user might have dropped multiple files at once, we need to loop
   for (const file of files) {
-    const id = `upload-${new Date().toISOString()}`;
+    const id = `upload-${Date.now()}-${uploads++}`;
     const isImage = file.type.startsWith("image/");
     const { tr } = view.state;
 
@@ -85,42 +92,39 @@ const insertFiles = function (
     // to allow all placeholders to be entered at once with the uploads
     // happening in the background in parallel.
     uploadFile(file)
-      .then((src) => {
-        if (isImage) {
-          const newImg = new Image();
-          newImg.src = src;
-          newImg.onload = () => {
-            const result = findPlaceholder(view.state, id);
-            // if the content around the placeholder has been deleted
-            // then forget about inserting this file
-            if (result === null) return;
+      .then(async (src) => {
+        if (isImage && !isAttachment) {
+          // shown at once when inserted; inserted even if it does not load:
+          // never lose the uploaded
+          await preload(handleSrc?.(src) || src);
+          if (view.isDestroyed) return;
 
-            const [from, to] = result;
+          const result = findPlaceholder(view.state, id);
+          // if the content around the placeholder has been deleted
+          // then forget about inserting this file
+          if (result === null) return;
+
+          const [from, to] = result;
+          view.dispatch(
+            view.state.tr
+              .replaceWith(from, to || from, schema.nodes.image.create({ src }))
+              .setMeta(uploadPlaceholderPlugin, { remove: { id } })
+          );
+          // If the users selection is still at the file then make sure to select
+          // the entire node once done. Otherwise, if the selection has moved
+          // elsewhere then we don't want to modify it
+          if (
+            view.state.selection.from === from &&
+            view.state.doc.nodeAt(from)?.type === schema.nodes.image
+          ) {
             view.dispatch(
-              view.state.tr
-                .replaceWith(
-                  from,
-                  to || from,
-                  schema.nodes.image.create({ src })
-                )
-                .setMeta(uploadPlaceholderPlugin, { remove: { id } })
+              view.state.tr.setSelection(
+                NodeSelection.create(view.state.doc, from)
+              )
             );
-            // If the users selection is still at the file then make sure to select
-            // the entire node once done. Otherwise, if the selection has moved
-            // elsewhere then we don't want to modify it
-            if (view.state.selection.from === from) {
-              view.dispatch(
-                view.state.tr.setSelection(
-                  new NodeSelection(view.state.doc.resolve(from))
-                )
-              );
-            }
-          };
-
-          newImg.onerror = (error) => {
-            throw error;
-          };
+          }
         } else {
+          if (view.isDestroyed) return;
           const result = findAttachmentById(view.state, id);
 
           // if the attachment has been deleted then forget about updating it
@@ -152,8 +156,9 @@ const insertFiles = function (
         }
       })
       .catch((error) => {
+        if (view.isDestroyed) return;
         // cleanup the placeholder if there is a failure
-        if (isImage) {
+        if (isImage && !isAttachment) {
           view.dispatch(
             view.state.tr.setMeta(uploadPlaceholderPlugin, { remove: { id } })
           );

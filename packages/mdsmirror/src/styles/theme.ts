@@ -1,3 +1,4 @@
+// the palette of the themes below, not a part of them
 const themeColors = {
   almostBlack: "#181A1B",
   lightBlack: "#2F3336",
@@ -5,7 +6,6 @@ const themeColors = {
   white: "#FFF",
   white10: "rgba(255, 255, 255, 0.1)",
   slate: "#9BA6B2",
-  slateLight: "#DAE1E9",
   black: "#000",
   black10: "rgba(0, 0, 0, 0.1)",
   primary: "#00BFD8",
@@ -13,18 +13,13 @@ const themeColors = {
   greyLight: "#F4F7FA",
   grey: "#E8EBED",
   greyMid: "#C5CCD3",
-  greyDark: "#DAE1E9",
   accent: "#0366d6",
-  yellow: "#EDBA07",
-  warmGrey: "#EDF2F7",
-  danger: "#ed2651",
-  warning: "#f08a24",
-  success: "#2f3336",
-  info: "#a0d3e8",
 };
 
 export const baseTheme = {
-  ...themeColors,
+  primary: themeColors.primary,
+  accent: themeColors.accent,
+  accentText: themeColors.white,
   fontFamily:
     "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Oxygen, Ubuntu,Cantarell,'Open Sans','Helvetica Neue',sans-serif",
   fontFamilyMono:
@@ -58,16 +53,12 @@ export const baseTheme = {
   secondaryBackground: themeColors.slate,
   blockToolbarBackground: themeColors.white,
   blockToolbarTrigger: themeColors.greyMid,
-  blockToolbarTriggerIcon: themeColors.white,
   blockToolbarItem: themeColors.almostBlack,
-  blockToolbarIcon: undefined,
-  blockToolbarIconSelected: themeColors.black,
   blockToolbarText: themeColors.almostBlack,
   blockToolbarTextSelected: themeColors.black,
   blockToolbarSelectedBackground: themeColors.greyMid,
   blockToolbarHoverBackground: themeColors.greyLight,
   blockToolbarDivider: themeColors.greyMid,
-  tableHeaderBackground: themeColors.greyMid,
   noticeInfoBackground: "#4285F4",
   noticeInfoText: themeColors.white,
   noticeTipBackground: "#9EC667",
@@ -90,7 +81,6 @@ export const lightTheme = {
   toolbarInput: themeColors.white10,
   toolbarItem: themeColors.white,
 
-  tableDivider: themeColors.greyMid,
   tableSelected: themeColors.primary,
   tableSelectedBackground: "#E5F7FF",
 
@@ -98,7 +88,6 @@ export const lightTheme = {
   codeBackground: themeColors.greyLight,
   codeBorder: themeColors.grey,
   horizontalRule: themeColors.greyMid,
-  imageErrorBackground: themeColors.greyLight,
 
   scrollbarBackground: themeColors.greyLight,
   scrollbarThumb: themeColors.greyMid,
@@ -119,7 +108,6 @@ export const darkTheme = {
   toolbarInput: themeColors.black10,
   toolbarItem: themeColors.lightBlack,
 
-  tableDivider: themeColors.lightBlack,
   tableSelected: themeColors.primary,
   tableSelectedBackground: "#002333",
 
@@ -128,7 +116,6 @@ export const darkTheme = {
   codeBorder: themeColors.lightBlack,
   codeString: "#3d8fd1",
   horizontalRule: themeColors.lightBlack,
-  imageErrorBackground: "rgba(0, 0, 0, 0.5)",
 
   scrollbarBackground: themeColors.black,
   scrollbarThumb: themeColors.lightBlack,
