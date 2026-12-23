@@ -89,6 +89,91 @@ describe("useOpen (tauri)", () => {
     expect(s.isLoaded).toBe(false);
   });
 
+  describe("the note open", () => {
+    let closed: string[];
+    let stop: () => void;
+    beforeEach(async () => {
+      closed = [];
+      stop = (await import("./noteReloads")).onNoteClosed((id) =>
+        closed.push(id),
+      );
+    });
+    afterEach(() => stop());
+
+    const show = async (id: string) => {
+      const note = makeNote({ id });
+      store.getState().setNotes(NoteMap.from({ [id]: note }));
+      store.getState().setCurrentNote({ [id]: note });
+      const { viewEffects } = await import("@/state/viewReducer");
+      viewEffects({ view: "md", params: { noteId: id } });
+      return viewEffects;
+    };
+
+    test("is left when not among the files or in the folder opened", async () => {
+      for (const open of ["onOpenFile", "onOpenDir", "onListDir"] as const) {
+        await show("/picked-not/x.md");
+        closed = [];
+        dialog.open.mockResolvedValueOnce(
+          open === "onOpenFile" ? ["/picked/a.md"] : "/picked",
+        );
+        await useOpen[open]();
+        expect(closed, open).toEqual(["/picked-not/x.md"]);
+        expect(store.getState().currentNoteId, open).toBe("");
+      }
+    });
+
+    test("stays when opened again", async () => {
+      for (const open of ["onOpenFile", "onOpenDir", "onListDir"] as const) {
+        await show("/picked/a.md");
+        dialog.open.mockResolvedValueOnce(
+          open === "onOpenFile" ? ["/picked/b.md", "/picked/a.md"] : "/picked",
+        );
+        await useOpen[open]();
+        expect(closed, open).toEqual([]);
+        const s = store.getState();
+        expect(s.currentNoteId, open).toBe("/picked/a.md");
+        expect(s.notes.has("/picked/a.md"), open).toBe(true);
+      }
+      await useOpen.reopenWorkspace("/picked");
+      expect(store.getState().currentNoteId).toBe("/picked/a.md");
+      expect(closed).toEqual([]);
+    });
+
+    test("stays when in a folder inside, not listed yet", async () => {
+      const id = "/picked/sub/c.md";
+      metaByPath[id] = makeFileMeta({ file_path: id, file_name: "c.md" });
+      await show(id);
+      dialog.open.mockResolvedValueOnce("/picked");
+      await useOpen.onOpenDir();
+      expect(store.getState().notes.has(id)).toBe(true);
+      expect(store.getState().currentNoteId).toBe(id);
+      delete metaByPath[id];
+    });
+
+    test("is not shown again over a view gone to meanwhile", async () => {
+      const viewEffects = await show("/picked/a.md");
+      dialog.open.mockResolvedValueOnce("/picked");
+      // as soon as the store is cleaned
+      const stopWatching = store.subscribe((s) => {
+        if (s.currentNoteId) return;
+        stopWatching();
+        viewEffects({ view: "feed" });
+      });
+      await useOpen.onOpenDir();
+      expect(store.getState().currentNoteId).toBe("");
+      expect(closed).toEqual([]);
+    });
+
+    test("is left when another folder is opened before it shows again", async () => {
+      await show("/picked/a.md");
+      const first = useOpen.reopenWorkspace("/picked");
+      const second = useOpen.reopenWorkspace("/other");
+      await Promise.allSettled([first, second]);
+      expect(closed).toEqual(["/picked/a.md"]);
+      expect(store.getState().currentNoteId).toBe("");
+    });
+  });
+
   test("onOpenFile accepts a single path and ignores cancel", async () => {
     dialog.open.mockResolvedValueOnce("/picked/a.md");
     await useOpen.onOpenFile();

@@ -181,6 +181,28 @@ function Note(props: Props) {
   const [titleRev, setTitleRev] = useState(0);
   // get note and properties: title,  content value....
   const thisNote: NoteType = useStore((state) => state.currentNote[noteId]);
+  // no record of it, e.g. its folder opened again: read from its file, what was
+  // typed saved first. Without one nothing would be saved, see `notePath`.
+  const isRead = Boolean(thisNote);
+  const [isUnreadable, setIsUnreadable] = useState(false);
+  useEffect(() => {
+    if (!isNoteExists || isRead) return;
+    let gone = false;
+    setIsUnreadable(false);
+    const read = async () => {
+      await flushSave(noteId);
+      if (gone) return;
+      const note = await openFilePath(noteId, true);
+      if (!gone && !note) setIsUnreadable(true);
+    };
+    void read().catch((e) => {
+      console.error(`Failed to read ${noteId}`, e);
+      if (!gone) setIsUnreadable(true);
+    });
+    return () => {
+      gone = true;
+    };
+  }, [noteId, isNoteExists, isRead]);
   const isDaily = thisNote?.is_daily ?? false;
   const title = thisNote?.title || "";
   const mdContent = thisNote?.content || " "; // show ' ' if null
@@ -460,8 +482,12 @@ function Note(props: Props) {
     },
     [notesRoot],
   );
+  // only errors: a dialog on each copy ("Copied") would stop the writing
   const onEditorMessage = useCallback(
-    (msg: string) => void invoke("msg_dialog", { title: t("Error"), msg }),
+    (msg: string, code: string) => {
+      if (code === "error")
+        void invoke("msg_dialog", { title: t("Error"), msg });
+    },
     [t],
   );
 
@@ -562,7 +588,7 @@ function Note(props: Props) {
   const noteContainerClassName = "flex flex-col w-full bg-base-100";
   const errorContainerClassName = `${noteContainerClassName} items-center justify-center h-full p-4`;
 
-  if (!isNoteExists) {
+  if (!isNoteExists || (!isRead && isUnreadable)) {
     return (
       <div className={errorContainerClassName}>
         <p>
@@ -571,6 +597,8 @@ function Note(props: Props) {
       </div>
     );
   }
+  // being read: no editor yet, nothing typed in it would be saved
+  if (!isRead) return <div className={noteContainerClassName} />;
 
   return (
     <ErrorBoundary

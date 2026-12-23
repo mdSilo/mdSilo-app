@@ -8,6 +8,7 @@ import { Spinner } from "@/ui/ui";
 import useNoteTaskSync from "@/issue/useNoteTaskSync";
 import { useCurrentViewContext } from "@/state/useCurrentView";
 import useStartupView from "@/state/useStartupView";
+import useFollowClosed from "@/state/useFollowClosed";
 import useFollowRenames from "@/state/useFollowRenames";
 import { useViewsOfBookWindows } from "@/shell/windows";
 import NotePage from "@/writer/MdView";
@@ -61,6 +62,8 @@ export default function MainView() {
   useViewsOfBookWindows(dispatch);
   // the note or book shown renamed or moved, in the app or not
   useFollowRenames(state, dispatch);
+  // ... or closed, by opening another folder
+  useFollowClosed(state, dispatch);
   // ... and the note beside, if any
   useEffect(() => followBesideRenames(), []);
   // the pictures of drawings shown again once saved

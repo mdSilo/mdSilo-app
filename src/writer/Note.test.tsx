@@ -141,6 +141,69 @@ function setup({ withInitDir = true } = {}) {
 }
 
 describe("Note", () => {
+  test("reads the note again when its record is gone, no empty editor", async () => {
+    setup();
+    expect(screen.getByTestId("ms-editor")).toHaveTextContent("body");
+    // what opening its folder again does (cleanStore)
+    act(() => {
+      store.setState({ currentNote: {} });
+    });
+    // an empty editor here would save nothing of what is typed
+    expect(screen.queryByTestId("ms-editor")).toBeNull();
+    expect(await screen.findByTestId("ms-editor")).toHaveTextContent(
+      "disk content",
+    );
+    vi.mocked(writeFile).mockClear();
+    await callEditor("onChange", "disk content typed");
+    await waitFor(
+      () =>
+        expect(writeFile).toHaveBeenCalledWith(note.id, "disk content typed\n"),
+      { timeout: SAVE_DELAY_MS + 1000 },
+    );
+  });
+
+  test("saves what was typed before the note is read again", async () => {
+    setup();
+    vi.mocked(writeFile).mockClear();
+    await callEditor("onChange", "typed just before");
+    vi.mocked(invoke).mockClear();
+    let readAfterSave: boolean | undefined;
+    const answer = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation((cmd, args, options) => {
+      if (cmd === "get_file_meta")
+        readAfterSave ??= vi.mocked(writeFile).mock.calls.length > 0;
+      return answer(cmd, args, options);
+    });
+    act(() => {
+      store.setState({ currentNote: {} });
+    });
+    await screen.findByTestId("ms-editor");
+    expect(writeFile).toHaveBeenCalledWith(note.id, "typed just before\n");
+    expect(readAfterSave).toBe(true);
+  });
+
+  test("tells when the note without a record can not be read", async () => {
+    setup();
+    mockInvoke(invoke, { file_exist: false });
+    act(() => {
+      store.setState({ currentNote: {} });
+    });
+    expect(
+      await screen.findByText(`The note does not exist: ${note.id}`),
+    ).toBeInTheDocument();
+  });
+
+  test("a dialog for the errors of the editor only, not for Copied", async () => {
+    setup();
+    await callEditor("onShowToast", "Copied", "info");
+    expect(invoke).not.toHaveBeenCalledWith("msg_dialog", expect.anything());
+    await callEditor("onShowToast", "no space", "error");
+    expect(invoke).toHaveBeenCalledWith("msg_dialog", {
+      title: "Error",
+      msg: "no space",
+    });
+  });
+
   test("shows a message for unknown notes", () => {
     render(
       <ProvideCurrentView>

@@ -1,9 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { NoteMap, store, type Store } from "@/state/store";
+import { shownViewType } from "@/state/viewReducer";
 import {
   openDirDilog,
   openDir,
   listDir,
+  openFilePath,
   openFilePaths,
   openFileDilog,
   saveDilog,
@@ -20,6 +22,7 @@ import {
 } from "@/workspace/util";
 import DirectoryAPI from "@/workspace/directory";
 import { flushSave } from "@/workspace/pendingSaves";
+import { noteClosed } from "@/workspace/noteReloads";
 import { writeAllFile, writeFile } from "@/workspace/write";
 import { rmFileNameExt } from "@/workspace/process";
 import { READING_DIR, WRITING_DIR, resolveLayout } from "@/workspace/layout";
@@ -34,15 +37,21 @@ const openFiles = async (multi = true) => {
     const onePath = openPaths[0];
     const parentDir = await getDirPath(onePath);
     // console.log("dir path", parentDir);
-    cleanStore();
-    store.getState().setCurrentDir(parentDir);
-    store.getState().upsertRecentDir(parentDir);
-    // these files alone are shown: their dirs are not listed, and files are
-    // only added to a listed one (addToListedDir)
-    for (const path of openPaths) {
-      store.getState().upsertTree(await getParentDir(path), []);
-    }
-    await openFilePaths(openPaths);
+    const opened = openPaths.map(normalizeSlash);
+    await keepOpenNote(
+      (id) => opened.includes(id),
+      async () => {
+        cleanStore();
+        store.getState().setCurrentDir(parentDir);
+        store.getState().upsertRecentDir(parentDir);
+        // these files alone are shown: their dirs are not listed, and files
+        // are only added to a listed one (addToListedDir)
+        for (const path of openPaths) {
+          store.getState().upsertTree(await getParentDir(path), []);
+        }
+        await openFilePaths(openPaths);
+      },
+    );
   }
 };
 
@@ -52,14 +61,16 @@ export const onOpenDir = async () => {
   const dirPath = await openDirDilog();
   // console.log("dir path", dirPath);
   if (dirPath && typeof dirPath === "string") {
-    cleanStore();
-    const normalizedDir = await getDirPath(dirPath);
-    await setWorkspace(normalizedDir);
-    store.getState().setCurrentDir(normalizedDir);
-    store.getState().upsertRecentDir(normalizedDir);
-    // console.log("rencent dir path", store.getState().recentDir);
-    await openDir(normalizedDir);
-    await expandLayoutRoots(normalizedDir);
+    await keepOpenNote(isIn(dirPath), async () => {
+      cleanStore();
+      const normalizedDir = await getDirPath(dirPath);
+      await setWorkspace(normalizedDir);
+      store.getState().setCurrentDir(normalizedDir);
+      store.getState().upsertRecentDir(normalizedDir);
+      // console.log("rencent dir path", store.getState().recentDir);
+      await openDir(normalizedDir);
+      await expandLayoutRoots(normalizedDir);
+    });
   }
 };
 
@@ -89,10 +100,12 @@ export const onListDir = async () => {
   const dirPath = await openDirDilog();
   // console.log("dir path", dirPath);
   if (dirPath && typeof dirPath === "string") {
-    cleanStore();
-    const normalizedDir = await getDirPath(dirPath);
-    // console.log("rencent dir path", store.getState().recentDir);
-    await listInitDir(normalizedDir);
+    await keepOpenNote(isIn(dirPath), async () => {
+      cleanStore();
+      const normalizedDir = await getDirPath(dirPath);
+      // console.log("rencent dir path", store.getState().recentDir);
+      await listInitDir(normalizedDir);
+    });
   }
 };
 
@@ -237,8 +250,10 @@ const listInitDirNow = async (dirPath: string) => {
 
 /** Open the workspace again from scratch, e.g. once its layout changed. */
 export const reopenWorkspace = async (dirPath: string) => {
-  cleanStore();
-  await listInitDir(dirPath);
+  await keepOpenNote(isIn(dirPath), async () => {
+    cleanStore();
+    await listInitDir(dirPath);
+  });
 };
 
 /** The folder to open on startup as the setting says, '' for none. */
@@ -377,6 +392,53 @@ export const onSave = async () => {
   await writeAllFile(normalizedDir, notesObj);
   store.getState().setCurrentDir(normalizedDir);
 };
+
+/** if a path, with `/`, is in the dir */
+const isIn = (dir: string) => {
+  const root = normalizeSlash(dir);
+  return (id: string) => id.startsWith(root === "/" ? "/" : `${root}/`);
+};
+
+// the note to show again once what is being opened is
+let reopening: { id: string } | undefined;
+
+/**
+ * Open other files or another folder by `open`, which cleans the store. The
+ * note open is shown again, from its file, if it is among them; its view is
+ * left otherwise: there is no record of it any more to edit and save it by.
+ */
+async function keepOpenNote(
+  isOpened: (noteId: string) => boolean,
+  open: () => Promise<void>,
+) {
+  // still being opened again by the opening before: this one takes over
+  const id = store.getState().currentNoteId || reopening?.id || "";
+  const mine = id && isOpened(normalizeSlash(id)) ? { id } : undefined;
+  reopening = mine;
+  if (id && !mine) noteClosed(id);
+  try {
+    await open();
+  } finally {
+    if (mine && reopening === mine) {
+      await showAgain(id);
+      if (reopening === mine) reopening = undefined;
+    }
+  }
+}
+
+async function showAgain(id: string) {
+  // gone to another note or view meanwhile
+  const isLeft = () =>
+    shownViewType() !== "md" || store.getState().currentNoteId !== "";
+  if (isLeft()) return;
+  // a note of a folder inside is not listed yet
+  const known =
+    store.getState().notes.has(id) || (await openFilePath(id, false));
+  if (isLeft()) return;
+  // the editor is made again by the view of the note (writer/Note)
+  if (known) store.getState().setCurrentNoteId(id);
+  else noteClosed(id);
+}
 
 function cleanStore() {
   initDirSeq++;

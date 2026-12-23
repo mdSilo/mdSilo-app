@@ -14,6 +14,7 @@ Unreleased
 - Editor: Fewer backslashes: `-5`, `#tag` or `:smile:` at the start of a line is saved as typed, so an old note may change a little when saved
 - Editor: Paste an image, or drop image files into a note: saved in `assets/`
 - Fix: Open File showed an empty sidebar, without the files opened
+- Fix: Opening again the file or folder of the note open showed an empty editor, where nothing typed was saved. The note is shown again; opening another folder leaves it
 - Fix: Files dropped where they can't be used are no longer opened by the browser in a new tab (web version)
 - Editor: A click in the empty space below the text puts the cursor at its end
 - Fix: Marks were lost on saving when two marked words with a space between them are in another mark, as `**a *b* ==c==**`
