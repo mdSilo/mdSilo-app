@@ -150,10 +150,34 @@ export function indexBookText(
     if (sections.length > 0)
       await invoke("index_book", { hash, title, sections });
   };
-  // one book at a time
+  return inTurn(run);
+}
+
+/** One book, or one batch of them, at a time. */
+function inTurn(run: () => Promise<void>): Promise<void> {
   const next = (running ?? Promise.resolve()).then(run, run).catch((e) => {
     console.warn("Failed to index the text of the book", e);
   });
   running = next;
   return next;
+}
+
+/** The books indexed by a call: each is committed to the index at once. */
+const INDEX_AT_ONCE = 50;
+
+/**
+ * Index the texts of the books of the library, of their files, those Rust
+ * reads and not indexed yet: in batches, until `stopped`.
+ */
+export async function indexBookFiles(
+  books: { hash: string; title: string; path: string }[],
+  stopped: () => boolean,
+): Promise<void> {
+  const todo = books.filter((book) => readsInRust(book.path));
+  for (let i = 0; i < todo.length && !stopped(); i += INDEX_AT_ONCE) {
+    const batch = todo
+      .slice(i, i + INDEX_AT_ONCE)
+      .map(({ hash, title, path }) => ({ hash, title, filePath: path }));
+    await inTurn(() => invoke("books_index_text", { books: batch }));
+  }
 }

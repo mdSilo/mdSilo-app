@@ -160,6 +160,30 @@ export async function exists(path: string): Promise<boolean> {
   return hasKey(FILES, normalize(path));
 }
 
+/** Those of the paths which exist: by the keys of their dirs, for many. */
+export async function existing(paths: string[]): Promise<Set<string>> {
+  const wanted = new Set(paths.map(normalize));
+  const dirs = new Set([...wanted].map(parent));
+  const listed = await Promise.all([...dirs].map(listPaths));
+  return new Set(listed.flat().filter((path) => wanted.has(path)));
+}
+
+/** The texts of the files which exist, by their paths, read at once. */
+export async function readTexts(paths: string[]): Promise<Map<string, string>> {
+  await initFs();
+  const entries = await getMany<FsEntry>(FILES, paths.map(normalize));
+  return new Map(
+    await Promise.all(
+      entries
+        .filter((e) => !e.is_dir)
+        .map(async ({ path, data = "" }) => {
+          const text = typeof data === "string" ? data : await data.text();
+          return [path, text] as const;
+        }),
+    ),
+  );
+}
+
 export async function isDir(path: string): Promise<boolean> {
   return Boolean((await stat(path))?.is_dir);
 }

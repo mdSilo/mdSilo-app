@@ -161,20 +161,20 @@ impl IndexDb {
       .is_ok_and(|c| c.n > 0)
   }
 
-  pub fn set_book_indexed(
-    &mut self,
-    hash: &str,
-    indexed: bool,
-  ) -> Result<(), String> {
-    let sql = if indexed {
-      "INSERT OR REPLACE INTO books (hash, indexed) VALUES (?, strftime('%s','now'))"
-    } else {
-      "DELETE FROM books WHERE hash = ?"
-    };
-    diesel::sql_query(sql)
-      .bind::<Text, _>(hash)
-      .execute(&mut self.conn)
-      .map(|_| ())
+  /// The texts of the books are in the search index: written at once.
+  pub fn set_books_indexed(&mut self, hashes: &[&str]) -> Result<(), String> {
+    self
+      .conn
+      .transaction(|conn| {
+        for hash in hashes {
+          diesel::sql_query(
+            "INSERT OR REPLACE INTO books (hash, indexed) VALUES (?, strftime('%s','now'))",
+          )
+          .bind::<Text, _>(hash)
+          .execute(conn)?;
+        }
+        Ok::<_, diesel::result::Error>(())
+      })
       .map_err(|e| e.to_string())
   }
 
@@ -244,8 +244,10 @@ mod tests {
     paths.sort();
     assert_eq!(paths, ["a.md", "subway.md", "笔记本.md"]);
     assert!(!db.book_indexed("h"));
-    db.set_book_indexed("h", true).unwrap();
+    db.set_books_indexed(&["h"]).unwrap();
     assert!(db.book_indexed("h"));
+    db.set_books_indexed(&["h", "i"]).unwrap();
+    assert!(db.book_indexed("i"));
     db.clear_books().unwrap();
     assert!(!db.book_indexed("h"));
     drop(db);

@@ -6,7 +6,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import {
   DndContext,
   PointerSensor,
@@ -43,7 +42,7 @@ import { IconButton, Spinner } from "@/ui/ui";
 import { useCurrentViewContext } from "@/state/useCurrentView";
 import { readBook } from "@/shell/windows";
 import { listDir, openFileDilog } from "@/workspace/open";
-import { fromWorkspacePath, joinPath } from "@/workspace/util";
+import { joinPath } from "@/workspace/util";
 import { useStore } from "@/state/store";
 import { onAnnounce } from "@/state/windowSync";
 import { READING_DIR } from "@/workspace/layout";
@@ -77,6 +76,7 @@ import {
   type FolderImportOptions,
 } from "./folderImport";
 import BookDetails from "./BookDetails";
+import { useCoverUrl } from "./covers";
 import GroupDialog from "./GroupDialog";
 import Shelf, { VIRTUAL_FROM } from "./ShelfView";
 import ShelfItemView from "./ShelfItem";
@@ -95,8 +95,8 @@ import {
   IMPORT_EXTS,
   importBookData,
   importBookFile,
-  readBookState,
   readLibrary,
+  readShelfBooks,
   refreshLibrary,
   setBooksGroup,
   setBooksSynced,
@@ -163,26 +163,21 @@ export default function Library() {
   }, []);
   useScrolling(scroller);
 
-  const covers = useCovers(initDir, rows, version, (hash, patch) => {
+  const covers = useCovers(initDir, rows, version, (entries) => {
     setRows((list) =>
-      list?.map((r) => (r.hash === hash ? { ...r, ...patch } : r)),
+      list?.map((r) =>
+        entries.has(r.hash) ? { ...r, ...entries.get(r.hash) } : r,
+      ),
     );
   });
+
+  const detailsBook = rows?.find((r) => r.hash === details);
+  const detailsCover = useCoverUrl(covers, detailsBook);
 
   const load = useCallback(async () => {
     if (!initDir || layout !== "workspace") return;
     const lib = await refreshLibrary(initDir);
-    const list = await Promise.all(
-      Object.values(lib.books).map(async (entry) => {
-        const path = fromWorkspacePath(initDir, entry.file);
-        const [here, state] = await Promise.all([
-          invoke<boolean>("file_exist", { filePath: path }),
-          readBookState(initDir, entry.hash),
-        ]);
-        return { ...entry, path, here: Boolean(here), state };
-      }),
-    );
-    setRows(list);
+    setRows(await readShelfBooks(initDir, Object.values(lib.books)));
   }, [initDir, layout]);
 
   useEffect(() => {
@@ -499,7 +494,6 @@ export default function Library() {
     );
   }
 
-  const detailsBook = rows?.find((r) => r.hash === details);
   const count = countBooks(items);
   // the books shown, those in groups too
   const shownHashes = [
@@ -813,7 +807,7 @@ export default function Library() {
           ws={initDir}
           book={detailsBook}
           books={rows ?? []}
-          cover={covers[detailsBook.hash]}
+          cover={detailsCover}
           onClose={() => setDetails(undefined)}
           onChanged={() => void changed()}
         />

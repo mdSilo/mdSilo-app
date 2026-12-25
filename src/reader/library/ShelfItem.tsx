@@ -28,6 +28,7 @@ import {
   type ViewMode,
 } from "./shelf";
 import BookCover, { EDGE } from "./BookCover";
+import { useCoverUrl, type Covers } from "./covers";
 
 /** The ids of the items to drag and drop: `book:<hash>`, `group:<key>`. */
 export const dndIdOf = (item: ShelfItem) =>
@@ -36,7 +37,7 @@ export const dndIdOf = (item: ShelfItem) =>
 type Props = {
   item: ShelfItem;
   mode: ViewMode;
-  covers: Record<string, string>;
+  covers: Covers;
   onOpen: (item: ShelfItem) => void;
   onDetails: (book: ShelfBook) => void;
   /** the files of the books synced, or not */
@@ -225,6 +226,21 @@ function SyncButton({
   );
 }
 
+/** The cover of a book, read as it shows. */
+function ShelfCover({
+  book,
+  covers,
+  small,
+}: {
+  book: ShelfBook;
+  covers: Covers;
+  small?: boolean;
+}) {
+  return (
+    <BookCover book={book} url={useCoverUrl(covers, book)} small={small} />
+  );
+}
+
 function BookItem({
   book,
   mode,
@@ -258,7 +274,7 @@ function BookItem({
   );
   const cover = (
     <div className="aspect-28/41 w-full">
-      <BookCover book={book} url={covers[book.hash]} />
+      <ShelfCover book={book} covers={covers} />
     </div>
   );
   const title = book.here
@@ -333,12 +349,7 @@ function GroupItem({
           className={`grid grid-cols-2 grid-rows-2 gap-1 p-1.5 rounded-sm aspect-28/41 bg-base-200 ${EDGE}`}
         >
           {group.books.slice(0, 4).map((book) => (
-            <BookCover
-              key={book.hash}
-              book={book}
-              url={covers[book.hash]}
-              small
-            />
+            <ShelfCover key={book.hash} book={book} covers={covers} small />
           ))}
         </div>
         <div className="text-xs font-semibold truncate">{group.name}</div>
@@ -358,29 +369,32 @@ function GroupItem({
   );
 }
 
+/** The covers of a row drawn at first, then added near its end. */
+const ROW_STEP = 20;
+
 /**
  * The covers of a group in a row, scrolled; by arrows too:
- * each shown when there is more on its side, half a row a click.
+ * each shown when there is more on its side, half a row a click. A long row
+ * is drawn as it is scrolled.
  */
-function CoverRow({
-  group,
-  covers,
-}: {
-  group: ShelfGroup;
-  covers: Record<string, string>;
-}) {
+function CoverRow({ group, covers }: { group: ShelfGroup; covers: Covers }) {
   const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   const [more, setMore] = useState({ left: false, right: false });
+  const total = group.books.length;
+  const [drawn, setDrawn] = useState(ROW_STEP);
   const check = useCallback(() => {
     const el = ref.current;
     if (!el) return;
     const max = el.scrollWidth - el.clientWidth;
+    // near the end of those drawn: more of them
+    if (max - el.scrollLeft <= el.clientWidth)
+      setDrawn((n) => (n < total ? n + ROW_STEP : n));
     setMore({
       left: max > 5 && el.scrollLeft > 5,
       right: max > 5 && el.scrollLeft < max - 5,
     });
-  }, []);
+  }, [total]);
   useEffect(() => {
     check();
     const el = ref.current;
@@ -388,7 +402,7 @@ function CoverRow({
     const observer = new ResizeObserver(check);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [check, group.books.length]);
+  }, [check, drawn]);
   const scroll = (dir: 1 | -1) => {
     const el = ref.current;
     el?.scrollBy({ left: dir * el.clientWidth * 0.5, behavior: "smooth" });
@@ -420,9 +434,9 @@ function CoverRow({
         style={{ scrollbarWidth: "none" }}
         onScroll={check}
       >
-        {group.books.map((book) => (
+        {group.books.slice(0, drawn).map((book) => (
           <div key={book.hash} className="h-full aspect-28/41 shrink-0">
-            <BookCover book={book} url={covers[book.hash]} small />
+            <ShelfCover book={book} covers={covers} small />
           </div>
         ))}
       </div>

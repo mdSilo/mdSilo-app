@@ -17,6 +17,8 @@ use serde::Serialize;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The metadata of a book, as BookMeta of src/reader/library/library.ts.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -385,6 +387,71 @@ pub async fn book_index_text(
   })
   .await
   .unwrap_or(false)
+}
+
+/// A book file, its text to index.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookToIndex {
+  file_path: String,
+  hash: String,
+  title: String,
+}
+
+/// The books read at once, for their text.
+const READ_AT_ONCE: usize = 4;
+
+fn index_texts(books: &[BookToIndex]) -> Result<(), String> {
+  let hashes: Vec<&str> = books.iter().map(|b| b.hash.as_str()).collect();
+  let indexed = index::books_are_indexed(&hashes)?;
+  let todo: Vec<&BookToIndex> = books
+    .iter()
+    .zip(indexed)
+    .filter_map(|(book, done)| (!done).then_some(book))
+    .collect();
+  if todo.is_empty() {
+    return Ok(());
+  }
+  // read out of the lock of the index
+  let next = AtomicUsize::new(0);
+  let read = Mutex::new(Vec::with_capacity(todo.len()));
+  std::thread::scope(|scope| {
+    for _ in 0..READ_AT_ONCE.min(todo.len()) {
+      scope.spawn(|| {
+        while let Some(book) = todo.get(next.fetch_add(1, Ordering::Relaxed)) {
+          match text_sections(Path::new(&book.file_path)) {
+            // none, e.g. of fixed layout: indexed too, not to be read again
+            Ok(sections) => read
+              .lock()
+              .unwrap_or_else(|e| e.into_inner())
+              .push((*book, sections)),
+            Err(e) => log_error(format!(
+              "Error on [books_index_text, {}]: {e}",
+              book.file_path
+            )),
+          }
+        }
+      });
+    }
+  });
+  let read = read.into_inner().unwrap_or_else(|e| e.into_inner());
+  let texts: Vec<(&str, &str, &[index::BookSection])> = read
+    .iter()
+    .map(|(book, sections)| {
+      (book.hash.as_str(), book.title.as_str(), sections.as_slice())
+    })
+    .collect();
+  index::index_books_sections(&texts)
+}
+
+/// Index the texts of some book files for the search, those not indexed yet:
+/// as book_index_text, many at once. A book failing is left out.
+#[tauri::command]
+pub async fn books_index_text(books: Vec<BookToIndex>) -> Result<(), String> {
+  tauri::async_runtime::spawn_blocking(move || index_texts(&books))
+    .await
+    .map_err(|e| e.to_string())?
+    .inspect_err(|e| log_error(format!("Error on [books_index_text]: {e}")))
 }
 
 #[cfg(test)]

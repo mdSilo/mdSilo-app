@@ -30,6 +30,7 @@ import { convertToBook } from "../convert";
 import type { WritingMode } from "../settings";
 import type { ShelfBook } from "./shelf";
 import { setLibraryBooks } from "./books";
+import { coverPathOf } from "./covers";
 
 /**
  * The books of a workspace, by their id: the partial MD5 of the file, so a
@@ -145,7 +146,10 @@ type FoliateMetadata = BookDoc["metadata"] & {
 };
 
 /** The metadata of a book, as the book file says; title by the file name if none. */
-export function bookMetaOf(book: BookDoc, path: string): BookMeta {
+export function bookMetaOf(
+  book: Pick<BookDoc, "metadata">,
+  path: string,
+): BookMeta {
   const meta = (book.metadata ?? {}) as FoliateMetadata;
   const series = [meta.belongsTo?.series ?? []].flat()[0];
   const index = Number.parseFloat(String(series?.position ?? ""));
@@ -258,6 +262,33 @@ export async function readBookState(
   hash: string,
 ): Promise<BookState | undefined> {
   return readJson<BookState>(statePath(ws, hash));
+}
+
+/**
+ * The books with what the shelf shows of them: if their file is here, their
+ * reading state, if their cover is cached. Read in one call, see books_state (src-tauri/src/books.rs).
+ */
+export async function readShelfBooks(
+  ws: string,
+  entries: BookEntry[],
+): Promise<ShelfBook[]> {
+  const paths = entries.map((entry) => fromWorkspacePath(ws, entry.file));
+  const states = await invoke<
+    { here: boolean; state?: BookState | null; cover: boolean }[]
+  >("books_state", {
+    books: entries.map((e, i) => [
+      paths[i],
+      statePath(ws, e.hash),
+      coverPathOf(ws, e.hash),
+    ]),
+  });
+  return entries.map((entry, i) => ({
+    ...entry,
+    path: paths[i],
+    here: Boolean(states[i]?.here),
+    state: states[i]?.state ?? undefined,
+    coverCached: Boolean(states[i]?.cover),
+  }));
 }
 
 export async function writeBookState(
@@ -434,6 +465,34 @@ async function saveEntry(
   if (old && JSON.stringify(old) === JSON.stringify(entry)) return;
   lib.books[patch.hash] = entry;
   await writeLibrary(ws, lib);
+}
+
+/**
+ * The metadata read of some book files, by their ids, written at once: the
+ * library is read and written whole. On the entries as they are now: one
+ * edited meanwhile stays as edited, one deleted is not back.
+ * @returns the entries of the books, as they are now
+ */
+export function saveBookMetas(
+  ws: string,
+  metas: Map<string, BookMeta>,
+): Promise<Map<string, BookEntry>> {
+  return changeLibrary(async () => {
+    const lib = await readLibrary(ws);
+    const entries = new Map<string, BookEntry>();
+    let changed = false;
+    for (const [hash, meta] of metas) {
+      const old = lib.books[hash];
+      if (!old) continue;
+      const entry = withBookMeta(old, meta);
+      entries.set(hash, entry);
+      if (JSON.stringify(old) === JSON.stringify(entry)) continue;
+      lib.books[hash] = entry;
+      changed = true;
+    }
+    if (changed) await writeLibrary(ws, lib);
+    return entries;
+  });
 }
 
 /**

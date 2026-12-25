@@ -6,6 +6,10 @@ Unreleased
 
 - Performance: Faster typing in long notes: in one of 1800 blocks, a key press takes a third of the time
 - Performance: No more freeze on pasting a long text
+- Performance: A big library opens faster, is sorted and searched faster, and the books added to it are read and indexed much faster; only the covers shown are in memory
+- Performance: PDFs added to the library are read faster; a big library opens faster in the web version
+- Fix: The books added were found by their file names in the search, not their titles
+- Fix: A library of thousands of books sometimes never showed
 - Editor: Formulas pasted or clipped from web pages (KaTeX, Wikipedia, arXiv) are kept as math; copied as plain text, they keep their `$`
 - Editor: Code pasted or clipped from web pages keeps its language, and inline code stays inline
 - Editor: Diagrams are drawn by Mermaid 13: they look different, and `look: handDrawn` has no effect any more

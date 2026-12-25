@@ -51,6 +51,23 @@ async function getDirpath(path: string): Promise<string> {
   return entry.is_dir ? entry.path : entry.parent;
 }
 
+/** As books_state of src-tauri/src/books.rs: by a few reads, not some per book. */
+async function booksState(books: [string, string, string][]) {
+  const found = await fs.existing(books.flat());
+  const has = (path: string) => found.has(normalize(path));
+  const texts = await fs.readTexts(books.map(([, state]) => state).filter(has));
+  return books.map(([file, state, cover]) => {
+    let read: unknown = null;
+    try {
+      const text = texts.get(normalize(state));
+      if (text?.trim()) read = JSON.parse(text);
+    } catch {
+      // not valid JSON: as none
+    }
+    return { here: has(file), state: read, cover: has(cover) };
+  });
+}
+
 async function sameContent(a: string, b: string): Promise<boolean> {
   const [blobA, blobB] = await Promise.all([fs.readBlob(a), fs.readBlob(b)]);
   if (blobA.size !== blobB.size) return false;
@@ -245,6 +262,7 @@ export const commands: Record<string, Command> = {
       .readBlob(filePath)
       .then(partialMd5)
       .catch(() => ""),
+  books_state: ({ books }) => booksState(books ?? []),
   read_file_bytes: async ({ filePath }) =>
     (await fs.readBlob(filePath)).arrayBuffer(),
   // web only: the file as stored, read by parts as asked (a big book), see reader/readerStore.ts

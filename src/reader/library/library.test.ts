@@ -10,9 +10,11 @@ import {
   importBookFile,
   readBookState,
   readLibrary,
+  readShelfBooks,
   refreshLibrary,
   renameGroup,
   saveBookEntry,
+  saveBookMetas,
   setBookSynced,
   setBooksGroup,
   setBooksSynced,
@@ -124,6 +126,61 @@ describe("library", () => {
       fraction: 0.5,
       updatedAt: "x",
     });
+  });
+
+  test("the metadata of books saved at once, not over edits", async () => {
+    for (const name of ["A", "B", "C"])
+      await write(`${WS}/reading/${name}.epub`, name);
+    const books = Object.values((await refreshLibrary(WS)).books);
+    const of = (title: string) => books.find((b) => b.title === title)!.hash;
+    const [a, b] = [of("A"), of("B")];
+    await saveBookEntry(WS, { hash: b, title: "Mine", edited: true });
+    const meta = (title: string) => ({ title, author: "Jane" });
+    const saved = await saveBookMetas(
+      WS,
+      new Map([
+        [a, meta("Real A")],
+        [b, meta("Real B")],
+        ["f".repeat(32), meta("Deleted")],
+      ]),
+    );
+    expect([...saved.keys()]).toEqual([a, b]);
+    const lib = (await readLibrary(WS)).books;
+    expect(Object.keys(lib)).toHaveLength(3);
+    expect(lib[a]).toMatchObject({ title: "Real A", metaRead: true });
+    expect(lib[b]).toMatchObject({ title: "Mine", metaRead: true });
+    expect(lib[of("C")].metaRead).toBeUndefined();
+  });
+
+  test("the books of the shelf: here or not, read or not, in order", async () => {
+    await write(`${WS}/reading/Here.epub`, "epub bytes");
+    const entry = (c: string, file: string): BookEntry => ({
+      hash: c.repeat(32),
+      file,
+      title: c,
+      author: "",
+      format: "EPUB",
+      addedAt: "x",
+    });
+    const gone = entry("a", "reading/Gone.epub");
+    const here = entry("b", "reading/Here.epub");
+    const state = { fraction: 0.5, updatedAt: "x" };
+    await writeBookState(WS, gone.hash, state);
+    expect(await readShelfBooks(WS, [gone, here])).toEqual([
+      {
+        ...gone,
+        path: `${WS}/reading/Gone.epub`,
+        here: false,
+        state,
+        coverCached: false,
+      },
+      {
+        ...here,
+        path: `${WS}/reading/Here.epub`,
+        here: true,
+        coverCached: false,
+      },
+    ]);
   });
 });
 

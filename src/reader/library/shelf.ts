@@ -11,6 +11,8 @@ export type ShelfBook = BookEntry & {
   /** the book file is here, not only synced from elsewhere */
   here: boolean;
   state?: BookState;
+  /** the cover of the book file is cached on this device, see covers.ts */
+  coverCached?: boolean;
 };
 
 export type ShelfGroup = {
@@ -55,11 +57,26 @@ export const STATUSES = ["Todo", "Doing", "Done"];
 
 export const isGroup = (item: ShelfItem): item is ShelfGroup => "books" in item;
 
+// the texts of the HTML seen: a search reads those of all the books on each key
+const plainTexts = new Map<string, string>();
+const MAX_PLAIN_TEXTS = 50_000;
+// one document for all, made on first use: a DOMParser makes one per text,
+// slow for thousands. Not shown: nothing in it runs or loads
+let inert: Document | undefined;
+
 /** The text of some HTML, e.g. a description. */
 export function plainText(html = "") {
   if (!html.includes("<") && !html.includes("&")) return html.trim();
-  const doc = new DOMParser().parseFromString(html, "text/html");
-  return (doc.body.textContent ?? "").replace(/\s+/g, " ").trim();
+  const known = plainTexts.get(html);
+  if (known !== undefined) return known;
+  inert ??= document.implementation.createHTMLDocument("");
+  // as a whole document: a style or title first is in its head, not the text
+  inert.documentElement.innerHTML = html;
+  const text = (inert.body.textContent ?? "").replace(/\s+/g, " ").trim();
+  inert.documentElement.innerHTML = "";
+  if (plainTexts.size >= MAX_PLAIN_TEXTS) plainTexts.clear();
+  plainTexts.set(html, text);
+  return text;
 }
 
 /** `Jane Doe, John Roe & Kim` as the names. */
@@ -214,13 +231,17 @@ function groupValue(
   return group.name;
 }
 
+// one for all: localeCompare with options makes one per call, slow for
+// thousands of books
+const collator = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: "base",
+});
+
 const compare = (a: SortValue, b: SortValue) =>
   typeof a === "number" && typeof b === "number"
     ? a - b
-    : String(a).localeCompare(String(b), undefined, {
-        numeric: true,
-        sensitivity: "base",
-      });
+    : collator.compare(String(a), String(b));
 
 /** By the series index, those without one after; else 0. */
 const bySeriesIndex = (a: ShelfBook, b: ShelfBook) =>

@@ -33,6 +33,24 @@ const book = (title: string, more: Partial<ShelfBook> = {}): ShelfBook => ({
 const names = (items: ShelfItem[]) =>
   items.map((i) => (isGroup(i) ? `[${i.name}]` : i.title));
 
+test("the text of HTML, as a document has it", () => {
+  for (const html of [
+    "<p>A &amp; <b>B</b></p>",
+    "<style>p { color: red }</style><p>A</p>",
+    "<html><head><title>T</title></head><body>A\n <i>B</i></body></html>",
+    "<!-- c --><p>A<br>B <p>open",
+    "A &lt;b&gt; &nbsp;B",
+    "<script>x()</script>A",
+    "</p>a < b",
+  ]) {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const text = doc.body.textContent.replace(/\s+/g, " ").trim();
+    expect(plainText(html)).toBe(text);
+    // known now
+    expect(plainText(html)).toBe(text);
+  }
+});
+
 describe("shelf", () => {
   test("filters by a regular expression or the words", () => {
     const books = [

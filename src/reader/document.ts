@@ -311,7 +311,7 @@ export function scrubTagAttrs(tag: string): string {
 }
 
 const BOOK_CSP_META =
-  '<meta http-equiv="Content-Security-Policy" content="script-src \'none\'; object-src \'none\'; base-uri \'none\';" />';
+  "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'; object-src 'none'; base-uri 'none';\" />";
 
 /**
  * Strip active content (scripts, nested frames/objects, inline event handlers,
@@ -334,7 +334,10 @@ export function sanitizeBookMarkup(markup: string): string {
   if (/<head\b[^>]*>/i.test(out)) {
     out = out.replace(/<head\b[^>]*>/i, (m) => `${m}${BOOK_CSP_META}`);
   } else if (/<html\b[^>]*>/i.test(out)) {
-    out = out.replace(/<html\b[^>]*>/i, (m) => `${m}<head>${BOOK_CSP_META}</head>`);
+    out = out.replace(
+      /<html\b[^>]*>/i,
+      (m) => `${m}<head>${BOOK_CSP_META}</head>`,
+    );
   }
   return out;
 }
@@ -348,7 +351,9 @@ function quietMediaOf(book: BookDoc) {
     detail.data = Promise.resolve(detail.data).then((data) => {
       if (typeof data !== "string") return data;
       const clean = sanitizeBookMarkup(data);
-      return /html/i.test(String(detail.type ?? "")) ? quietMedia(clean) : clean;
+      return /html/i.test(String(detail.type ?? ""))
+        ? quietMedia(clean)
+        : clean;
     });
   });
 }
@@ -381,6 +386,30 @@ export async function openBook(
     const opened = await openOf(file);
     quietMediaOf(opened.book);
     return { ...opened, book: closingWith(opened.book, file) };
+  } catch (e) {
+    if (!(file instanceof Blob)) await file.close();
+    throw e;
+  }
+}
+
+/** What the library shows of a book. */
+export type BriefBook = Pick<BookDoc, "metadata" | "getCover" | "destroy">;
+
+/**
+ * Open a book file for its metadata and cover only: of a PDF nothing else is
+ * read, the others as openBook.
+ */
+export async function openBookBrief(
+  file: File | RangeBook,
+  coverHeight: number,
+): Promise<BriefBook> {
+  if (!file.size || !(await isPDF(bytesOf(file))))
+    return (await openBook(file)).book;
+  try {
+    const { makeBriefPDF } = await import("foliate-js/pdf.js");
+    const parts = file instanceof Blob ? file : sliceable(file);
+    const book = (await makeBriefPDF(parts, coverHeight)) as BriefBook;
+    return closingWith(book, file);
   } catch (e) {
     if (!(file instanceof Blob)) await file.close();
     throw e;

@@ -236,6 +236,61 @@ pub async fn write_file_raw(
   Ok(LocalFs.write_atomic(Path::new(path.as_ref()), data).is_ok())
 }
 
+/// What the shelf shows of a book, besides its entry in the library.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct ShelfState {
+  /// the book file is on this device
+  here: bool,
+  /// the reading state; none if never read
+  state: Option<serde_json::Value>,
+  /// its cover is cached on this device
+  cover: bool,
+}
+
+/// A reading state: none yet is not an error, most books of a big library
+/// have none, and each error logged writes the whole log again.
+fn read_state(path: &str) -> Option<serde_json::Value> {
+  let text = match LocalFs.read_to_string(Path::new(path)) {
+    Ok(text) => text,
+    Err(e) => {
+      if e.kind() != std::io::ErrorKind::NotFound {
+        log_error(format!("Error on [books_state, {path}]: {e}"));
+      }
+      return None;
+    }
+  };
+  if text.trim().is_empty() {
+    return None;
+  }
+  serde_json::from_str(&text)
+    .inspect_err(|e| log_error(format!("Error on [books_state, {path}]: {e}")))
+    .ok()
+}
+
+fn shelf_states(books: &[(String, String, String)]) -> Vec<ShelfState> {
+  books
+    .iter()
+    .map(|(file, state, cover)| ShelfState {
+      here: Path::new(file).exists(),
+      state: read_state(state),
+      cover: Path::new(cover).exists(),
+    })
+    .collect()
+}
+
+/// Of each book, as (its file, the file of its reading state, of its cover):
+/// if it is here, its state, if it has a cover, in the same order. All in one call: thousands of calls at
+/// once are slow, and Tauri may lose the answer of one (its random callback
+/// ids can clash), then waited for forever.
+#[tauri::command]
+pub async fn books_state(
+  books: Vec<(String, String, String)>,
+) -> Result<Vec<ShelfState>, String> {
+  tauri::async_runtime::spawn_blocking(move || shelf_states(&books))
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -268,6 +323,33 @@ mod tests {
     );
 
     assert!(partial_md5(&LocalFs, &dir.join("missing")).is_err());
+    fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
+  fn reads_the_states_of_books_in_order() {
+    let dir = std::env::temp_dir()
+      .join(format!("mdsilo-books-state-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_string_lossy().to_string();
+    fs::write(path("a.epub"), b"a").unwrap();
+    fs::write(path("a.json"), r#"{"fraction":0.5}"#).unwrap();
+    fs::write(path("empty.json"), "\n").unwrap();
+    let books = [
+      (path("none.epub"), path("none.json"), path("none.jpg")),
+      (path("a.epub"), path("a.json"), path("a.jpg")),
+      (path("a.epub"), path("empty.json"), path("none.jpg")),
+    ];
+    fs::write(path("a.jpg"), b"jpg").unwrap();
+    let of = |here, state, cover| ShelfState { here, state, cover };
+    assert_eq!(
+      shelf_states(&books),
+      [
+        of(false, None, false),
+        of(true, Some(serde_json::json!({ "fraction": 0.5 })), true),
+        of(true, None, false),
+      ]
+    );
     fs::remove_dir_all(&dir).unwrap();
   }
 }

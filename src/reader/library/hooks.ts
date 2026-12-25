@@ -1,17 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { isTauri } from "@/workspace/util";
-import { indexBookText, readsInRust } from "../bookIndex";
-import { openBook } from "../document";
+import { isTauri, isWeb } from "@/workspace/util";
+import { indexBookFiles, readsInRust } from "../bookIndex";
+import { openBookBrief } from "../document";
 import { readBookFile } from "../readerStore";
-import { cacheCover, coverPathOf, coverUrl } from "./covers";
+import { cacheCover, COVER_HEIGHT, coverPathOf, Covers } from "./covers";
 import type { ShelfBook } from "./shelf";
 import {
   bookMetaOf,
   isImportable,
-  META_FIELDS,
-  saveBookEntry,
-  withBookMeta,
+  saveBookMetas,
   type BookEntry,
   type BookMeta,
 } from "./library";
@@ -34,7 +32,11 @@ export async function readBook(
     ).catch(() => null);
     if (info) return { made: !book.cover && info.cover, meta: info.meta };
   }
-  const { book: doc } = await openBook(await readBookFile(book.path));
+  // drawn at twice the size kept: smoother once made smaller
+  const doc = await openBookBrief(
+    await readBookFile(book.path),
+    COVER_HEIGHT * 2,
+  );
   try {
     const made = !book.cover && (await cacheCover(ws, book.hash, doc));
     return { made, meta: bookMetaOf(doc, book.path) };
@@ -43,13 +45,24 @@ export async function readBook(
   }
 }
 
+/** The books Rust reads at once, off the main thread. */
+const READ_AT_ONCE = 4;
+/**
+ * The books opened here at once. On the desktop, two are hardly faster than
+ * one (PDFs, drawn on the main thread); on the web, all the books are.
+ */
+const OPEN_AT_ONCE = isWeb ? 2 : 1;
+/** The books read are saved and shown after this, then less and less often. */
+const FIRST_BATCH_MS = 1000;
+const MAX_BATCH_MS = 10_000;
+
 // the books opened for a cover they have not: not again in this session,
 // opening one is slow (parsed whole, on the main thread)
 const coverless = new Set<string>();
 
 /**
- * The covers of the books: chosen, or cached; the missing ones made one book
- * at a time, the books here only. On the way, the metadata of the books
+ * The covers of the books, read as they show: chosen, or cached; the missing
+ * ones made, of the books here only. On the way, the metadata of the books
  * never read: written unless edited.
  * @param version changed to show the covers again, e.g. one chosen
  */
@@ -57,92 +70,101 @@ export function useCovers(
   ws: string | undefined,
   books: ShelfBook[] | undefined,
   version: number,
-  onMeta: (hash: string, patch: Partial<BookEntry>) => void,
-) {
+  onMeta: (entries: Map<string, BookEntry>) => void,
+): Covers {
   const onMetaRef = useRef(onMeta);
   onMetaRef.current = onMeta;
   // once per book and cover, not per change of the books
   const key = books?.map((b) => `${b.hash}:${b.cover ?? ""}`).join(",");
-  const [covers, setCovers] = useState<Record<string, string>>({});
+  const covers = useMemo(() => new Covers(ws), [ws]);
+  useEffect(() => () => covers.clear(), [covers]);
+  const versionRef = useRef(version);
+  useEffect(() => {
+    if (versionRef.current === version) return;
+    versionRef.current = version;
+    covers.refresh();
+  }, [covers, version]);
   useEffect(() => {
     if (!ws || !books) return;
     let cancelled = false;
-    const urls: string[] = [];
-    const show = (hash: string, url: string | undefined) => {
-      if (cancelled) {
-        if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
-        return;
-      }
-      if (url) urls.push(url);
-      setCovers((c) => {
-        const { [hash]: _old, ...rest } = c;
-        return url ? { ...rest, [hash]: url } : rest;
-      });
-    };
     (async () => {
-      // all at once: the shelf drawn once, not once a book
-      const found = await Promise.all(
-        books.map((book) => coverUrl(ws, book).catch(() => undefined)),
-      );
-      if (cancelled) {
-        found.forEach(
-          (url) => url?.startsWith("blob:") && URL.revokeObjectURL(url),
-        );
-        return;
-      }
-      found.forEach((url) => url && urls.push(url));
-      setCovers(
-        Object.fromEntries(
-          books.flatMap((book, i) => (found[i] ? [[book.hash, found[i]]] : [])),
-        ),
-      );
       const todo = books.filter(
-        (book, i) =>
+        (book) =>
           book.here &&
           (!book.metaRead ||
-            (!found[i] && !book.cover && !coverless.has(`${ws}:${book.hash}`))),
+            (!book.coverCached &&
+              !book.cover &&
+              !coverless.has(`${ws}:${book.hash}`))),
       );
-      for (const book of todo) {
+      const titles = new Map(books.map((b) => [b.hash, b.title]));
+      // read some at a time, saved and shown by batches: each save writes the
+      // whole library, each change shown sorts and draws the whole shelf
+      const metas = new Map<string, BookMeta>();
+      const made: ShelfBook[] = [];
+      let wait = FIRST_BATCH_MS;
+      let last = Date.now();
+      let saving: Promise<void> | undefined;
+      const save = async () => {
+        const batch = new Map(metas);
+        const drawn = made.splice(0);
+        metas.clear();
+        const entries = await saveBookMetas(ws, batch).catch((e: unknown) => {
+          console.warn("The metadata of the books was not saved", e);
+          return new Map<string, BookEntry>();
+        });
+        for (const [hash, entry] of entries) titles.set(hash, entry.title);
         if (cancelled) return;
+        if (entries.size) onMetaRef.current(entries);
+        if (drawn.length) covers.refresh(drawn.map((book) => book.hash));
+      };
+      const read = async (book: ShelfBook) => {
         try {
-          const { made, meta } = await readBook(ws, book);
-          const next = withBookMeta(book, meta);
-          const keys = [...META_FIELDS, "metaRead"] as const;
-          const patch = Object.fromEntries(
-            keys
-              .filter(
-                (k) => JSON.stringify(next[k]) !== JSON.stringify(book[k]),
-              )
-              .map((k) => [k, next[k]]),
-          );
-          if (Object.keys(patch).length) {
-            await saveBookEntry(ws, { hash: book.hash, ...patch });
-            if (!cancelled) onMetaRef.current(book.hash, patch);
-          }
-          if (made) show(book.hash, await coverUrl(ws, book.hash));
+          const info = await readBook(ws, book);
+          metas.set(book.hash, info.meta);
+          if (info.made) made.push(book);
           else if (!book.cover) coverless.add(`${ws}:${book.hash}`);
         } catch {
           // no cover, no metadata of a book failing to open
           coverless.add(`${ws}:${book.hash}`);
         }
-      }
+        if (!saving && metas.size && Date.now() - last >= wait) {
+          wait = Math.min(wait * 2, MAX_BATCH_MS);
+          saving = save().finally(() => {
+            saving = undefined;
+            last = Date.now();
+          });
+        }
+      };
+      const each = async (list: ShelfBook[], atOnce: number) => {
+        let next = 0;
+        const work = async () => {
+          while (!cancelled && next < list.length) await read(list[next++]);
+        };
+        await Promise.all(Array.from({ length: atOnce }, work));
+      };
+      await each(
+        todo.filter((b) => readsInRust(b.path)),
+        READ_AT_ONCE,
+      );
+      // opened here, on the main thread
+      await each(
+        todo.filter((b) => !readsInRust(b.path)),
+        OPEN_AT_ONCE,
+      );
+      await saving;
+      // the rest, those read before the library was left too
+      if (metas.size) await save();
       // their text for the search, of the files read in Rust: the books
       // found without being opened; the ones indexed already skipped
-      for (const book of books) {
-        if (cancelled) return;
-        if (book.here && readsInRust(book.path))
-          await indexBookText(
-            book.hash,
-            book.title,
-            undefined,
-            false,
-            book.path,
-          );
-      }
+      await indexBookFiles(
+        books
+          .filter((book) => book.here)
+          .map((b) => ({ ...b, title: titles.get(b.hash) ?? b.title })),
+        () => cancelled,
+      );
     })();
     return () => {
       cancelled = true;
-      urls.forEach((url) => URL.revokeObjectURL(url));
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ws, key, version]);

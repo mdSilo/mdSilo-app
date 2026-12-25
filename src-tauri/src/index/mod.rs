@@ -363,22 +363,34 @@ impl WorkspaceIndex {
     title: &str,
     sections: &[BookSection],
   ) -> Result<(), String> {
+    self.index_books(&[(hash, title, sections)])
+  }
+
+  /// Index the texts of some books, as (id, title, sections), committed once:
+  /// a commit takes longer than the text of a book.
+  pub fn index_books(
+    &mut self,
+    books: &[(&str, &str, &[BookSection])],
+  ) -> Result<(), String> {
     let Some(search) = self.search.as_mut() else {
       return Err("search is not available".into());
     };
-    search.delete_prefix(&format!("book:{hash}#"))?;
-    for section in sections {
-      let id = format!("book:{hash}#{}", section.cfi);
-      search.put(Doc {
-        id: &id,
-        kind: "book",
-        title,
-        label: &section.label,
-        body: &section.text,
-      })?;
+    for (hash, title, sections) in books {
+      search.delete_prefix(&format!("book:{hash}#"))?;
+      for section in *sections {
+        let id = format!("book:{hash}#{}", section.cfi);
+        search.put(Doc {
+          id: &id,
+          kind: "book",
+          title,
+          label: &section.label,
+          body: &section.text,
+        })?;
+      }
     }
     search.commit()?;
-    self.db.set_book_indexed(hash, true)
+    let hashes: Vec<&str> = books.iter().map(|(hash, ..)| *hash).collect();
+    self.db.set_books_indexed(&hashes)
   }
 
   pub fn book_indexed(&mut self, hash: &str) -> bool {
@@ -604,6 +616,18 @@ pub(crate) fn index_book_sections(
   sections: &[BookSection],
 ) -> Result<(), String> {
   with_index(|index| index.index_book(hash, title, sections))
+}
+
+/// Index the texts of some books, as (id, title, sections), at once.
+pub(crate) fn index_books_sections(
+  books: &[(&str, &str, &[BookSection])],
+) -> Result<(), String> {
+  with_index(|index| index.index_books(books))
+}
+
+/// If each of the books is indexed, in the same order.
+pub(crate) fn books_are_indexed(hashes: &[&str]) -> Result<Vec<bool>, String> {
+  with_index(|index| Ok(hashes.iter().map(|h| index.book_indexed(h)).collect()))
 }
 
 pub(crate) fn book_is_indexed(hash: &str) -> bool {

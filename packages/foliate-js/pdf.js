@@ -805,8 +805,10 @@ const render = async (page, doc, zoom, pageColors) => {
     })
 }
 
-const renderPage = async (page, getImageBlob) => {
-    const viewport = page.getViewport({ scale: 1 })
+const renderPage = async (page, getImageBlob, maxHeight = Infinity, type = 'image/png') => {
+    let viewport = page.getViewport({ scale: 1 })
+    if (viewport.height > maxHeight)
+        viewport = page.getViewport({ scale: maxHeight / viewport.height })
     if (getImageBlob) {
         const canvas = document.createElement('canvas')
         canvas.height = viewport.height
@@ -818,7 +820,7 @@ const renderPage = async (page, getImageBlob) => {
             canvas.width = 0
             canvas.height = 0
             resolve(blob)
-        }))
+        }, type, 0.92))
     }
     // https://github.com/mozilla/pdf.js/blob/642b9a5ae67ef642b9a8808fd9efd447e8c350e2/web/text_layer_builder.css
     if (textLayerBuilderCSS == null) {
@@ -893,7 +895,8 @@ const MAX_CACHED_PAGES = 16
 // WebView's heap, crashing on 50 MB+ PDFs ( #3470). Throttle here.
 const MAX_CONCURRENT_RANGES = 6
 
-export const makePDF = async file => {
+/** Open a PDF, its bytes read by ranges as asked. */
+const loadPDF = async (file, options) => {
     await loadPDFJS()
     const transport = new pdfjsLib.PDFDataRangeTransport(file.size, [])
     // Bound the concurrent range reads instead of dispatching them all at once.
@@ -926,6 +929,7 @@ export const makePDF = async file => {
         cMapUrl: pdfjsURL('cmaps/'),
         standardFontDataUrl: pdfjsURL('standard_fonts/'),
         isEvalSupported: false,
+        ...options,
         // pdf.js draws image masks, soft masks and groups on scratch canvases
         // from its canvas factory, which are `willReadFrequently` (CPU-backed)
         // unless this is set. A scanned book is one full-page 1-bit mask per
@@ -940,7 +944,73 @@ export const makePDF = async file => {
             ? { canvasMaxAreaInBytes: MAX_IMAGE_BYTES, useWorkerFetch: false }
             : {}),
     })
-    const pdf = await loadingTask.promise
+    const close = () => {
+        destroyed = true
+        queue.length = 0
+        return loadingTask.destroy()
+    }
+    try {
+        return { pdf: await loadingTask.promise, close }
+    } catch (e) {
+        close()
+        throw e
+    }
+}
+
+// The worker of the PDFs read in brief, one for all: starting one for each
+// takes longer than reading it. Stopped once unused for a while. The PDFs
+// opened to read have their own, not slowed down by these.
+const WORKER_IDLE_MS = 10_000
+let briefWorker
+let briefUsers = 0
+let briefTimer
+const useBriefWorker = async () => {
+    await loadPDFJS()
+    clearTimeout(briefTimer)
+    briefUsers++
+    if (!briefWorker || briefWorker.destroyed) briefWorker = new pdfjsLib.PDFWorker()
+    const worker = briefWorker
+    let released = false
+    const release = () => {
+        if (released) return
+        released = true
+        if (--briefUsers) return
+        briefTimer = setTimeout(() => {
+            worker.destroy()
+            if (briefWorker === worker) briefWorker = undefined
+        }, WORKER_IDLE_MS)
+    }
+    return { worker, release }
+}
+
+/**
+ * The metadata and the cover of a PDF only, for a library of many: not its
+ * outline, page labels and pages as makePDF.
+ * @param coverHeight of the cover drawn, in pixels, at most that of the page
+ */
+export const makeBriefPDF = async (file, coverHeight) => {
+    const { worker, release } = await useBriefWorker()
+    try {
+        const { pdf, close } = await loadPDF(file, { worker })
+        const { metadata, info } = await pdf.getMetadata().catch(() => null) ?? {}
+        return {
+            metadata: parsePDFMetadata({ info, xmp: metadata?.getRaw?.() }),
+            // a JPEG: WebKit makes a PNG on the main thread, slowly
+            getCover: async () =>
+                renderPage(await pdf.getPage(1), true, coverHeight, 'image/jpeg'),
+            destroy: async () => {
+                await close().catch(() => {})
+                release()
+            },
+        }
+    } catch (e) {
+        release()
+        throw e
+    }
+}
+
+export const makePDF = async file => {
+    const { pdf, close } = await loadPDF(file)
 
     // Get viewport dimensions from first page for fixed-layout rendering
     const firstPage = await pdf.getPage(1)
@@ -1119,8 +1189,6 @@ export const makePDF = async file => {
         }, 'image/jpeg', 0.8))
     }
     book.destroy = () => {
-        destroyed = true
-        queue.length = 0
         // Clean up all cached canvases and revoke blob URLs
         for (const [, entry] of cache) {
             if (entry?.src) URL.revokeObjectURL(entry.src)
@@ -1130,7 +1198,7 @@ export const makePDF = async file => {
             page?.cleanup()
         }
         pageCache.clear()
-        loadingTask.destroy()
+        close()
     }
     return book
 }

@@ -6,11 +6,7 @@ import { isDir, resetFsInit } from "./fs";
 import { invoke, convertFileSrc } from "./core";
 import { getCurrentWindow } from "./window";
 import { normalize, join, parent, basename, isWithin } from "./path";
-import {
-  parseFeed,
-  proxiedUrl,
-  getCorsProxy,
-} from "./feed";
+import { parseFeed, proxiedUrl, getCorsProxy } from "./feed";
 import {
   buildBackup,
   backupFileName,
@@ -60,6 +56,26 @@ describe("web invoke: files", () => {
       await invoke("read_file", { filePath: "/mdSilo/writing/Welcome.md" }),
     ).toContain("web version");
     expect(await invoke("create_mdsilo_dir")).toBe("/mdSilo");
+  });
+
+  it("tells the states of books, in order", async () => {
+    await invoke("write_file", { filePath: "/w/r/a.epub", text: "a" });
+    await invoke("write_file", { filePath: "/w/s/a.json", text: '{"n":1}' });
+    await invoke("write_file", { filePath: "/w/s/b.json", text: "{" });
+    await invoke("write_file", { filePath: "/w/c/b.jpg", text: "b" });
+    expect(
+      await invoke("books_state", {
+        books: [
+          ["/w/r/b.epub", "/w/s/b.json", "/w/c/b.jpg"],
+          ["/w/r/a.epub", "/w/s/a.json", "/w/c/a.jpg"],
+          ["/w/r/a.epub", "/w/s/none.json", "/w/none/a.jpg"],
+        ],
+      }),
+    ).toEqual([
+      { here: false, state: null, cover: true },
+      { here: true, state: { n: 1 }, cover: false },
+      { here: true, state: null, cover: false },
+    ]);
   });
 
   it("writes, reads and lists files", async () => {

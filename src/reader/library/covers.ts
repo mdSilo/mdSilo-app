@@ -1,3 +1,4 @@
+import { useCallback, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { joinPath } from "@/workspace/util";
 import { DATA_DIR, localDirOf } from "@/workspace/layout";
@@ -40,7 +41,7 @@ async function thumbnail(blob: Blob): Promise<Blob | undefined> {
 export async function cacheCover(
   ws: string,
   hash: string,
-  book: BookDoc,
+  book: Pick<BookDoc, "getCover">,
 ): Promise<boolean> {
   const path = coverPathOf(ws, hash);
   if (await invoke<boolean>("file_exist", { filePath: path })) return true;
@@ -104,4 +105,151 @@ export async function coverUrl(
   });
   const bytes = data instanceof ArrayBuffer ? data : new Uint8Array(data);
   return URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
+}
+
+/** The covers read at once: many calls in flight may lose one, see books_state. */
+const COVERS_AT_ONCE = 16;
+/** The covers kept once not shown any more, e.g. to scroll back. */
+const COVERS_KEPT = 200;
+
+type CoverBook = Pick<BookEntry, "hash" | "cover">;
+type CoverEntry = {
+  book: CoverBook;
+  url?: string;
+  /** read, there or not; else to read (again) */
+  loaded: boolean;
+  /** the last read of it: an earlier one done later is dropped */
+  turn: number;
+  /** told once it is read: the components showing it */
+  users: Set<() => void>;
+};
+
+/**
+ * The covers of the books shown, read as they show and dropped a while after:
+ * not those of the whole library in memory.
+ */
+export class Covers {
+  // in the order last shown: the first ones dropped first
+  private entries = new Map<string, CoverEntry>();
+  private queue: CoverEntry[] = [];
+  private loading = 0;
+
+  constructor(private ws: string | undefined) {}
+
+  private key = (book: CoverBook) => `${book.hash}:${book.cover ?? ""}`;
+
+  /** The URL of the cover, if read and there is one. */
+  url(book: CoverBook): string | undefined {
+    return this.entries.get(this.key(book))?.url;
+  }
+
+  /** Read the cover, kept while in use. @returns to stop using it */
+  use(book: CoverBook, onChange: () => void): () => void {
+    const key = this.key(book);
+    const entry = this.entries.get(key) ?? {
+      book: { hash: book.hash, cover: book.cover },
+      loaded: false,
+      turn: 0,
+      users: new Set(),
+    };
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    entry.users.add(onChange);
+    if (!entry.loaded) this.load(entry);
+    return () => {
+      entry.users.delete(onChange);
+      this.trim();
+    };
+  }
+
+  /** Read the covers again, those of the books given or all: they changed. */
+  refresh(hashes?: Iterable<string>) {
+    const only = hashes && new Set(hashes);
+    for (const [key, entry] of [...this.entries]) {
+      if (only && !only.has(entry.book.hash)) continue;
+      if (entry.users.size === 0) this.drop(key, entry);
+      else {
+        // the old one shown meanwhile
+        entry.loaded = false;
+        this.load(entry);
+      }
+    }
+  }
+
+  /** Drop all of them. */
+  clear() {
+    for (const [key, entry] of [...this.entries]) this.drop(key, entry);
+    this.queue = [];
+  }
+
+  private drop(key: string, entry: CoverEntry) {
+    this.entries.delete(key);
+    if (entry.url) URL.revokeObjectURL(entry.url);
+    entry.url = undefined;
+    entry.loaded = false;
+  }
+
+  private trim() {
+    let over = -COVERS_KEPT;
+    for (const entry of this.entries.values()) if (!entry.users.size) over++;
+    for (const [key, entry] of this.entries) {
+      if (over <= 0) return;
+      if (entry.users.size) continue;
+      this.drop(key, entry);
+      over--;
+    }
+  }
+
+  private load(entry: CoverEntry) {
+    if (!this.queue.includes(entry)) this.queue.push(entry);
+    this.next();
+  }
+
+  private next() {
+    while (this.ws && this.loading < COVERS_AT_ONCE && this.queue.length) {
+      const entry = this.queue.shift()!;
+      // scrolled away already, or read meanwhile
+      if (entry.loaded || entry.users.size === 0) continue;
+      entry.loaded = true;
+      const turn = ++entry.turn;
+      this.loading++;
+      void coverUrl(this.ws, entry.book)
+        .catch(() => undefined)
+        .then((url) => {
+          this.loading--;
+          if (
+            this.entries.get(this.key(entry.book)) !== entry ||
+            entry.turn !== turn
+          ) {
+            // dropped, or read again, meanwhile
+            if (url) URL.revokeObjectURL(url);
+          } else {
+            const old = entry.url;
+            entry.url = url;
+            entry.users.forEach((tell) => tell());
+            if (old) URL.revokeObjectURL(old);
+          }
+          this.next();
+        });
+    }
+  }
+}
+
+const noCover = () => () => {};
+
+/** The URL of the cover of a book, once read; read while it is shown. */
+export function useCoverUrl(
+  covers: Covers,
+  book: CoverBook | undefined,
+): string | undefined {
+  const hash = book?.hash;
+  const cover = book?.cover;
+  const subscribe = useCallback(
+    (tell: () => void) =>
+      hash ? covers.use({ hash, cover }, tell) : noCover(),
+    [covers, hash, cover],
+  );
+  return useSyncExternalStore(subscribe, () =>
+    hash ? covers.url({ hash, cover }) : undefined,
+  );
 }
