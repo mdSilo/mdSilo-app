@@ -231,7 +231,7 @@ fn headers_of(provider: &Provider) -> Vec<(&'static str, String)> {
 fn client() -> Result<&'static reqwest::Client> {
   static CLIENT: LazyLock<std::result::Result<reqwest::Client, String>> =
     LazyLock::new(|| {
-      reqwest::Client::builder()
+      crate::http::client_builder()
         .user_agent(concat!("mdsilo/", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15))

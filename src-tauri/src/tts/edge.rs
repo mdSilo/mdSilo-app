@@ -137,6 +137,7 @@ trait Stream: Read + Write {}
 impl<T: Read + Write> Stream for T {}
 
 fn tls(tcp: TcpStream) -> Result<Box<dyn Stream>> {
+  #[cfg(not(target_os = "android"))]
   use rustls_platform_verifier::BuilderVerifierExt;
   // the provider named: two are built in the app, none is the default;
   // aws-lc-rs, as reqwest, with post-quantum key exchange (ring's is
@@ -144,10 +145,19 @@ fn tls(tcp: TcpStream) -> Result<Box<dyn Stream>> {
   let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
   let config = rustls::ClientConfig::builder_with_provider(provider)
     .with_safe_default_protocol_versions()
-    .map_err(|e| e.to_string())?
-    .with_platform_verifier()
-    .map_err(|e| e.to_string())?
-    .with_no_client_auth();
+    .map_err(|e| e.to_string())?;
+  #[cfg(not(target_os = "android"))]
+  let config = config.with_platform_verifier().map_err(|e| e.to_string())?;
+  // see http.rs
+  #[cfg(target_os = "android")]
+  let config = {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add_parsable_certificates(
+      webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().cloned(),
+    );
+    config.with_root_certificates(roots)
+  };
+  let config = config.with_no_client_auth();
   let name =
     rustls::pki_types::ServerName::try_from(HOST).map_err(|e| e.to_string())?;
   let conn = rustls::ClientConnection::new(Arc::new(config), name)

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- the files HostPlugin may share with another app, each one when it is opened -->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+  <external-path name="shared" path="." />
+  <external-files-path name="workspace" path="." />
+  <!-- an SD card -->
+  <root-path name="storage" path="storage/" />
+  <cache-path name="update" path="update/" />
+</paths>

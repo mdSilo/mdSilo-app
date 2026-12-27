@@ -134,7 +134,7 @@ struct HttpStream {
 fn client() -> io::Result<&'static reqwest::blocking::Client> {
   static CLIENT: LazyLock<Result<reqwest::blocking::Client, String>> =
     LazyLock::new(|| {
-      reqwest::blocking::Client::builder()
+      crate::http::blocking_client_builder()
         .user_agent(concat!("git/2.0 (mdsilo ", env!("CARGO_PKG_VERSION"), ")"))
         .connect_timeout(Duration::from_secs(30))
         .timeout(Duration::from_secs(300))

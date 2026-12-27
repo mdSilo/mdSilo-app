@@ -19,8 +19,15 @@ import {
   getBaseName,
   joinPaths,
   isInDir,
+  isAndroid,
   isWeb,
 } from "@/workspace/util";
+import {
+  androidStartupDir,
+  androidWorkspace,
+  bringIn,
+  isCopy,
+} from "@/host/android/storage";
 import DirectoryAPI from "@/workspace/directory";
 import { flushSave } from "@/workspace/pendingSaves";
 import { noteClosed } from "@/workspace/noteReloads";
@@ -34,6 +41,16 @@ const openFiles = async (multi = true) => {
   const filePaths = await openFileDilog(["md"], multi);
   // console.log("file path", filePaths);
   const openPaths = typeof filePaths === "string" ? [filePaths] : filePaths;
+  if (openPaths?.some(isCopy)) {
+    // Android, files not on the device: copied into the folder open, which
+    // stays open, shown in the explorer
+    const brought = await bringIn(openPaths);
+    const { initDir } = store.getState();
+    if (initDir) await listDir(initDir, false);
+    await openFilePaths(brought);
+    store.getState().setIsSidebarOpen(true);
+    return;
+  }
   if (openPaths && openPaths.length > 0) {
     const onePath = openPaths[0];
     const parentDir = await getDirPath(onePath);
@@ -53,6 +70,8 @@ const openFiles = async (multi = true) => {
         await openFilePaths(openPaths);
       },
     );
+    // a phone has it closed, and the files are only shown there
+    if (isAndroid) store.getState().setIsSidebarOpen(true);
   }
 };
 
@@ -274,9 +293,9 @@ const OPEN_ATTEMPTS = 3;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
- * Web: notes live in IndexedDB, there is always a folder to work in. Open the
- * folder of the setting (previous or pinned), the pinned folder, or the
- * default workspace `/mdSilo`, so the views depending on a folder (issues,
+ * Web, Android: there is always a folder to work in, notes live in IndexedDB or
+ * in Documents/mdSilo. Open the folder of the setting (previous or pinned), the
+ * pinned folder, or the default workspace `mdSilo`, so the views depending on a folder (issues,
  * chronicle, graph...) are available on startup. A failure (e.g. the browser
  * closed the database meanwhile) is tried again.
  */
@@ -309,6 +328,11 @@ async function openWebWorkspaceOnce(): Promise<string | undefined> {
   const candidates = [startupDir(state), state.pinnedDir].filter(
     (d): d is string => Boolean(d),
   );
+  if (isAndroid) {
+    const dir = await androidStartupDir(candidates.map(normalizeSlash));
+    if (!store.getState().currentDir) await listInitDir(dir);
+    return dir;
+  }
   for (const dir of candidates) {
     let isDir = false;
     try {
@@ -359,17 +383,21 @@ export const openJsonFile = async () => {
     // console.log('json data: ', jsonData);
     if (jsonData) {
       // 1- build a folder to save markdown files
-      const parentDir = await getDirPath(onePath);
+      // Android: it may be a copy in the cache, no place for notes
+      const parentDir = isCopy(onePath)
+        ? await androidWorkspace()
+        : await getDirPath(onePath);
       const jsonName = (await getBaseName(onePath))[0];
       const dirName = await joinPaths(parentDir, [rmFileNameExt(jsonName)]);
       // 2- json to markdown files and save
       const notes = Object.values(jsonData.notesobj);
       const usedNames = new Set<string>();
       for (const note of notes) {
-        const rawTitle = String(note.title ?? "Untitled")
-          .replace(/[\\/:*?"<>|\0]+/g, "_")
-          .replace(/^\.+/, "")
-          .trim() || "Untitled";
+        const rawTitle =
+          String(note.title ?? "Untitled")
+            .replace(/[\\/:*?"<>|\0]+/g, "_")
+            .replace(/^\.+/, "")
+            .trim() || "Untitled";
         let name = rawTitle;
         for (let i = 1; usedNames.has(name.toLowerCase()); i++)
           name = `${rawTitle}-${i}`;

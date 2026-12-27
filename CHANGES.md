@@ -4,6 +4,7 @@
 
 Unreleased
 
+- Android: A first version of the app, see Development in the README. Any folder or file of the device is opened in place, once the access to files is given; notes and books are in Documents/mdSilo and stay when the app is uninstalled. Reads aloud with the voices of the device, offline. Updates itself from the GitHub releases
 - Performance: Faster typing in long notes: in one of 1800 blocks, a key press takes a third of the time
 - Performance: No more freeze on pasting a long text
 - Performance: A big library opens faster, is sorted and searched faster, and the books added to it are read and indexed much faster; only the covers shown are in memory

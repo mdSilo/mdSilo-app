@@ -52,6 +52,19 @@ describe("platformsOf", () => {
     );
   });
 
+  it("names the APKs of Android", () => {
+    const platforms = platformsOf(
+      sign("mdsilo_0.8.6_android_arm64.apk", "mdsilo_0.8.6_android_x86_64.apk"),
+      url,
+    );
+    expect(platforms["android-aarch64"].url).toBe(
+      "https://dl/mdsilo_0.8.6_android_arm64.apk",
+    );
+    expect(platforms["android-x86_64"].url).toBe(
+      "https://dl/mdsilo_0.8.6_android_x86_64.apk",
+    );
+  });
+
   it("gives the universal macOS build to an arch without its own", () => {
     const platforms = platformsOf(
       sign(

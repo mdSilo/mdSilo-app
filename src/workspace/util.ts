@@ -1,9 +1,9 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { store, NotesData } from "@/state/store";
-import { isTauri, isWeb, hasFs } from "./env";
+import { isAndroid, isDesktop, isTauri, isWeb, hasFs } from "./env";
 
-export { isTauri, isWeb, hasFs };
+export { isAndroid, isDesktop, isTauri, isWeb, hasFs };
 
 /**
  * URL prefix to load local assets, e.g. `${protocol}${dir}/assets/a.png`
@@ -16,6 +16,7 @@ export const getAssetProtocol = (): string => {
       "",
     );
   }
+  if (isAndroid) return "http://asset.localhost/";
   return navigator.platform.startsWith("Win")
     ? "https://asset.localhost/"
     : "asset://";

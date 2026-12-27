@@ -2,7 +2,7 @@ import { getVersion, getTauriVersion } from "@tauri-apps/api/app";
 import { useState, useEffect } from "react";
 import { openUrl } from "@/workspace/open";
 import { getLog, clearLog } from "@/state/storage";
-import { isTauri, isWeb } from "@/workspace/util";
+import { isAndroid, isTauri, isWeb } from "@/workspace/util";
 import { BaseModal } from "@/ui/BaseModal";
 import { useT } from "@/i18n";
 import {
@@ -45,7 +45,13 @@ export default function AboutModal({ isOpen, handleClose }: Props) {
   return (
     <BaseModal title={t("About")} isOpen={isOpen} handleClose={handleClose}>
       <div className="flex flex-col justify-center px-6">
-        <h1>{isWeb ? t("mdSilo Web") : t("mdSilo Desktop")}</h1>
+        <h1>
+          {isWeb
+            ? t("mdSilo Web")
+            : isAndroid
+              ? t("mdSilo for Android")
+              : t("mdSilo Desktop")}
+        </h1>
         <p className="mt-4 font-bold">
           {t("App Version: {version}", { version: appVersion })}
         </p>

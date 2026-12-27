@@ -1,6 +1,6 @@
 //! The speech of the system, in the app: speech-dispatcher on Linux (see
 //! speechd.rs), AVSpeechSynthesizer on macOS (avspeech.rs), WinRT's speech on
-//! Windows (winrt.rs).
+//! Windows (winrt.rs), TextToSpeech on Android (android.rs).
 //!
 //! And by a program, the other choice on macOS and Windows: `say`, and
 //! System.Speech by PowerShell (its older SAPI voices).
@@ -27,7 +27,17 @@ pub fn engine() -> Box<dyn Engine> {
   Box::new(super::winrt::WinRt)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "android")]
+pub fn engine() -> Box<dyn Engine> {
+  Box::new(super::android::Android)
+}
+
+#[cfg(not(any(
+  target_os = "linux",
+  target_os = "macos",
+  target_os = "windows",
+  target_os = "android"
+)))]
 pub fn engine() -> Box<dyn Engine> {
   Box::new(System)
 }
@@ -83,6 +93,7 @@ pub(super) fn audio_of(
 }
 
 #[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(target_os = "android", allow(dead_code))]
 struct System;
 
 // macOS: say
@@ -278,9 +289,14 @@ impl Engine for System {
   }
 }
 
-// elsewhere (mobile): none yet
+// elsewhere (iOS): none yet
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(
+  target_os = "linux",
+  target_os = "macos",
+  target_os = "windows",
+  target_os = "android"
+)))]
 impl Engine for System {
   fn info(&self) -> EngineInfo {
     EngineInfo {

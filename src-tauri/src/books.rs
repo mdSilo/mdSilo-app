@@ -210,7 +210,7 @@ pub async fn shrink_book_images(file_path: String) -> Result<usize, String> {
 #[tauri::command]
 pub async fn write_file_bytes(file_path: String, data: Vec<u8>) -> bool {
   tauri::async_runtime::spawn_blocking(move || {
-    LocalFs.write_atomic(Path::new(&file_path), &data).is_ok()
+    crate::files::write_out(&file_path, &data)
   })
   .await
   .unwrap_or(false)
@@ -233,7 +233,7 @@ pub async fn write_file_raw(
   let path = percent_encoding::percent_decode_str(path)
     .decode_utf8()
     .map_err(|e| e.to_string())?;
-  Ok(LocalFs.write_atomic(Path::new(path.as_ref()), data).is_ok())
+  Ok(crate::files::write_out(path.as_ref(), data))
 }
 
 /// What the shelf shows of a book, besides its entry in the library.

@@ -33,7 +33,7 @@ import { store, useStore, onStoreHydrated, SidebarTab } from "@/state/store";
 import { hasWindows, shareSettings } from "@/state/windowSync";
 import { flushAll, flushBeforeExit } from "@/shell/flushAll";
 import { keepConflicts } from "@/workspace/outsideChanges";
-import { isTauri, isWeb } from "@/workspace/util";
+import { isAndroid, isTauri, isWeb } from "@/workspace/util";
 import { openWebWorkspace, reportSlowSettings } from "@/workspace/useOpen";
 import FindOrCreateModal from "@/writer/NoteNewModal";
 import SideMenu from "@/shell/SideMenu";
@@ -122,10 +122,10 @@ const App = () => {
   );
   useHotkeys(hotkeys);
 
-  // web: always work in a folder in IndexedDB, open it once settings
-  // (recent / pinned folder) are loaded from storage
+  // web, Android: always work in a folder, in IndexedDB or Documents: open it
+  // once settings (recent / pinned folder) are loaded from storage
   useEffect(() => {
-    if (!isWeb) return;
+    if (!isWeb && !isAndroid) return;
     // the settings may not load: the folder is not opened then, say why
     const slow = reportSlowSettings();
     const open = () => {

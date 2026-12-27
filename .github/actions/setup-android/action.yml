@@ -1,0 +1,39 @@
+name: Setup Android
+description: Node, pnpm, Rust, the Android SDK and NDK to build the app for Android
+
+inputs:
+  targets:
+    description: the Rust targets, comma separated
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v6
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 24
+        cache: pnpm
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: ${{ inputs.targets }}
+    - uses: swatinem/rust-cache@v2
+      with:
+        workspaces: './src-tauri -> target'
+        key: android-${{ inputs.targets }}
+    - uses: actions/setup-java@v5
+      with:
+        distribution: temurin
+        java-version: 17
+        cache: gradle
+    - name: Android SDK packages
+      shell: bash
+      env:
+        NDK: 28.2.13676358
+      run: |
+        sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+        (yes || true) | "$sdk" --licenses > /dev/null
+        "$sdk" "platforms;android-37.0" "build-tools;37.0.0" "ndk;$NDK" > /dev/null
+        echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK" >> "$GITHUB_ENV"
+    - shell: bash
+      run: pnpm install --frozen-lockfile

@@ -42,6 +42,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn(async () => null),
   save: vi.fn(async () => null),
   ask: vi.fn(async () => false),
+  message: vi.fn(async () => undefined),
 }));
 
 // jsdom lacks ResizeObserver, which headlessui and others rely on

@@ -27,6 +27,7 @@ vi.mock("@/workspace/util", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/workspace/util")>()),
   isTauri: true,
   isWeb: false,
+  isDesktop: true,
 }));
 vi.mock("@/workspace/open", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/workspace/open")>()),

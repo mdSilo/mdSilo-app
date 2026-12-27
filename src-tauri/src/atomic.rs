@@ -82,7 +82,11 @@ fn write_atomic_inner(path: &Path, data: &[u8], private: bool) -> io::Result<()>
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
       } else if let Some(perms) = existing_perms {
-        fs::set_permissions(&tmp, perms)?;
+        let kept = fs::set_permissions(&tmp, perms);
+        // the shared storage of Android has no permissions to set
+        if !cfg!(target_os = "android") {
+          kept?;
+        }
       }
       #[cfg(not(unix))]
       let restore_perms = existing_perms;

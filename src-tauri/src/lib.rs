@@ -4,6 +4,8 @@
 )]
 
 mod ai;
+#[cfg(target_os = "android")]
+mod android;
 mod atomic;
 mod book_images;
 mod books;
@@ -12,6 +14,7 @@ mod db;
 mod ebook;
 mod feed;
 mod files;
+mod http;
 mod index;
 #[cfg(target_os = "linux")]
 mod input_method;
@@ -25,8 +28,12 @@ mod storage;
 mod sync;
 mod system_fonts;
 mod tests;
+#[cfg(desktop)]
 mod tray;
 mod tts;
+#[cfg(any(target_os = "android", test))]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod update_apk;
 mod updater;
 mod window;
 mod wsfs;
@@ -54,6 +61,9 @@ pub fn run() {
   // before GTK init
   #[cfg(target_os = "linux")]
   input_method::use_system_im_modules();
+  // before anything looks for the data dir
+  #[cfg(target_os = "android")]
+  android::init_dirs();
 
   let mut connection = db::establish_connection();
   connection
@@ -64,6 +74,10 @@ pub fn run() {
   // the self updater, see updater.rs
   #[cfg(desktop)]
   let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+  #[cfg(target_os = "android")]
+  let builder = android::plugins()
+    .into_iter()
+    .fold(builder, |builder, plugin| builder.plugin(plugin));
   builder
     .plugin(tauri_plugin_dialog::init())
     .manage(updater::PendingUpdate::default())
@@ -75,6 +89,16 @@ pub fn run() {
       updater::update_check,
       updater::update_install,
       close_splashscreen,
+      #[cfg(target_os = "android")]
+      android::android_picked,
+      #[cfg(target_os = "android")]
+      android::android_storage,
+      #[cfg(target_os = "android")]
+      android::android_request_storage,
+      #[cfg(target_os = "android")]
+      android::android_workspace,
+      #[cfg(target_os = "android")]
+      android::android_bar_color,
       window::msg_dialog,
       window::print_page,
       feed::fetch_feed,
@@ -207,7 +231,7 @@ pub fn run() {
     ])
     // the main window gone, the app quits, other windows too
     .on_window_event(|window, event| {
-      if window.label() == tray::MAIN_WIN
+      if window.label() == window::MAIN_WIN
         && matches!(event, tauri::WindowEvent::Destroyed)
       {
         window.state::<p2p::P2p>().shutdown_blocking();
@@ -215,6 +239,7 @@ pub fn run() {
       }
     })
     .setup(|app| {
+      #[cfg(desktop)]
       tray::setup(app)?;
       if let Ok(cache) = tts::cache_dir() {
         let _ = app.asset_protocol_scope().allow_directory(&cache, true);

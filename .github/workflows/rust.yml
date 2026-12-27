@@ -28,3 +28,13 @@ jobs:
       - name: Run tests
         shell: bash
         run: mkdir -p dist && cd src-tauri && cargo test
+
+  # the Android app builds: its Rust and Kotlin
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-android
+        with:
+          targets: x86_64-linux-android
+      - run: pnpm tauri android build --debug --apk --target x86_64 --ci

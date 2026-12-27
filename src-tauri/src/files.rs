@@ -459,14 +459,24 @@ pub async fn read_file(file_path: String) -> String {
 // write to a file
 #[tauri::command]
 pub async fn write_file(file_path: String, text: String) -> bool {
-  LocalFs
-    .write_atomic(Path::new(&file_path), text.as_bytes())
-    .is_ok()
+  write_out(&file_path, text.as_bytes())
+}
+
+/// Write the file of the path; on Android it may be the URI of a file created
+/// in the save dialog.
+pub fn write_out(file_path: &str, data: &[u8]) -> bool {
+  #[cfg(target_os = "android")]
+  if crate::android::is_content_uri(file_path) {
+    return crate::android::write_uri(file_path, data)
+      .map_err(|e| log_error(format!("Error on [write_out]: {e}")))
+      .is_ok();
+  }
+  LocalFs.write_atomic(Path::new(file_path), data).is_ok()
 }
 
 #[tauri::command]
 pub async fn download_file(file_path: String, blob: Vec<u8>) -> bool {
-  LocalFs.write_atomic(Path::new(&file_path), &blob).is_ok()
+  write_out(&file_path, &blob)
 }
 
 // rename the file
@@ -585,7 +595,12 @@ pub async fn copy_file_to_assets(
 // note: will not delete dir if any file in dir on Linux
 #[tauri::command]
 pub async fn delete_files(paths: Vec<String>) -> bool {
-  trash::delete_all(paths).is_ok()
+  // no trash on mobile: gone for good
+  #[cfg(mobile)]
+  let deleted = paths.iter().all(|p| LocalFs.remove(Path::new(p)).is_ok());
+  #[cfg(desktop)]
+  let deleted = trash::delete_all(paths).is_ok();
+  deleted
 }
 
 #[tauri::command]
@@ -615,11 +630,57 @@ fn is_too_broad(dir: &Path) -> bool {
   if !dir.is_absolute() || named == 0 {
     return true;
   }
+  #[cfg(target_os = "android")]
+  if crate::android::is_shared_root(dir) {
+    return true;
+  }
   dirs::home_dir().is_some_and(|home| {
     let a = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
     let b = home.canonicalize().unwrap_or(home);
     a == b || b.starts_with(&a)
   })
+}
+
+/// Copy a folder out to `to`, or beside it (`to-1`...) if that exists; the
+/// folder is then left renamed, as a copy not to be taken again. A folder
+/// without files is nothing to copy.
+/// @returns the folder to use: `to`, or the one copied to
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn move_out(from: &Path, to: &Path) -> std::io::Result<PathBuf> {
+  fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+      let entry = entry?;
+      let target = to.join(entry.file_name());
+      if entry.file_type()?.is_dir() {
+        copy(&entry.path(), &target)?;
+      } else {
+        fs::copy(entry.path(), target)?;
+      }
+    }
+    Ok(())
+  }
+  // hidden ones are not walked: the app makes those itself
+  if !LocalFs.walk(from).iter().any(|e| !e.is_dir) {
+    return Ok(to.to_path_buf());
+  }
+  let numbered = |path: &Path, n: usize| match n {
+    0 => path.to_path_buf(),
+    n => {
+      let name = path.file_name().unwrap_or_default().to_string_lossy();
+      path.with_file_name(format!("{name}-{n}"))
+    }
+  };
+  let free = |path: &Path| (0..).map(|n| numbered(path, n)).find(|p| !p.exists());
+  let target = free(to).unwrap_or_else(|| to.to_path_buf());
+  // whole or not at all: stopped halfway, it is copied again
+  let part = target.with_extension("part");
+  let _ = fs::remove_dir_all(&part);
+  copy(from, &part)?;
+  fs::rename(&part, &target)?;
+  let done = free(&from.with_extension("moved"));
+  fs::rename(from, done.unwrap_or_else(|| from.with_extension("moved")))?;
+  Ok(target)
 }
 
 /// Let the webview load the files of the workspace by `asset:` URLs; never a
@@ -986,7 +1047,7 @@ pub fn open_url(url: String) -> bool {
     log_error(format!("Blocked unsafe open_url target: {url}"));
     return false;
   }
-  open::that(url).is_ok()
+  open_in_system(&url)
 }
 
 #[tauri::command]
@@ -995,7 +1056,17 @@ pub fn open_link(_app: AppHandle, url: String) {
     log_error(format!("Blocked unsafe open_link URL: {url}"));
     return;
   }
-  open::that(url).unwrap_or(());
+  open_in_system(&url);
+}
+
+fn open_in_system(target: &str) -> bool {
+  #[cfg(target_os = "android")]
+  let opened = crate::android::open(target)
+    .map_err(|e| log_error(format!("Error on opening: {e}")))
+    .is_ok();
+  #[cfg(not(target_os = "android"))]
+  let opened = open::that(target).is_ok();
+  opened
 }
 
 /// watch event as a bridge from injected script to frontend via invoke()
@@ -1189,6 +1260,29 @@ mod tests {
       Path::new("/home/me/.notes/ws/writing/a.md")
     ));
     assert!(!is_hidden_in(dir, Path::new("/elsewhere/.x")));
+  }
+
+  #[test]
+  fn moves_a_folder_out_beside_another() {
+    let dir = temp_dir("move-out");
+    let (from, to) = (dir.join("app"), dir.join("docs/ws"));
+    fs::create_dir_all(from.join("writing")).unwrap();
+    fs::create_dir_all(from.join(".mdsilo")).unwrap();
+    fs::write(from.join(".mdsilo/workspace.json"), "{}").unwrap();
+    // nothing of the user in it
+    assert_eq!(move_out(&from, &to).unwrap(), to);
+    assert!(from.exists() && !to.exists());
+
+    fs::write(from.join("writing/a.md"), "a").unwrap();
+    fs::create_dir_all(&to).unwrap();
+    let out = move_out(&from, &to).unwrap();
+    assert_eq!(out, dir.join("docs/ws-1"));
+    assert_eq!(fs::read_to_string(out.join("writing/a.md")).unwrap(), "a");
+    assert!(out.join(".mdsilo/workspace.json").exists());
+    // not again
+    assert!(!from.exists() && dir.join("app.moved").exists());
+    assert_eq!(move_out(&from, &to).unwrap(), to);
+    let _ = fs::remove_dir_all(dir);
   }
 
   #[test]

@@ -12,6 +12,7 @@ vi.mock("@/workspace/util", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/workspace/util")>()),
   isTauri: true,
   isWeb: false,
+  isDesktop: true,
 }));
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({ label: "main", setTitle: async () => undefined }),

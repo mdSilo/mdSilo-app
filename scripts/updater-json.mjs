@@ -29,10 +29,13 @@ const ASSETS = [
   [/_(x64|x86_64)\.app\.tar\.gz$/, "darwin", "x86_64", "app"],
   [/_(aarch64)\.app\.tar\.gz$/, "darwin", "aarch64", "app"],
   [/_(universal)\.app\.tar\.gz$/, "darwin", "universal", "app"],
+  // `{os}-{arch}` is what src-tauri/src/update_apk.rs looks up
+  [/_android_(arm64)\.apk$/, "android", "aarch64", "apk"],
+  [/_android_(x86_64)\.apk$/, "android", "x86_64", "apk"],
 ];
 
 /** which installer answers the plain `{os}-{arch}` key, first found wins */
-const PLAIN = ["appimage", "nsis", "app", "msi", "deb", "rpm"];
+const PLAIN = ["appimage", "nsis", "app", "msi", "deb", "rpm", "apk"];
 
 /**
  * The platforms of the manifest, from the signed assets of the release.

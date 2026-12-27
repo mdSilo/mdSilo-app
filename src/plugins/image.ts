@@ -1,4 +1,4 @@
-import * as dialog from "@tauri-apps/plugin-dialog";
+import * as dialog from "@/host/dialog";
 import { writeBytes } from "@/reader/library/library";
 import { writingRoot } from "@/workspace/layout";
 import { saveToAssets } from "@/writer/assets";

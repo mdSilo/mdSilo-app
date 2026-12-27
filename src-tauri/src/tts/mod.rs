@@ -9,6 +9,8 @@
 //! The settings of an engine (a key, a region) are kept in the app's data
 //! dir, never in the workspace, as the tokens of sync.
 
+#[cfg(target_os = "android")]
+mod android;
 #[cfg(target_os = "macos")]
 mod avspeech;
 mod edge;

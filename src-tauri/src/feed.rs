@@ -52,7 +52,7 @@ fn parse_feed(
 /// A client shared by the fetches: its connections kept and reused, no
 /// new handshake for each page or image of a site.
 static HTTP: LazyLock<reqwest::Result<reqwest::Client>> = LazyLock::new(|| {
-  reqwest::Client::builder()
+  crate::http::client_builder()
     .connect_timeout(Duration::from_secs(15))
     .pool_idle_timeout(Duration::from_secs(60))
     .build()
@@ -66,7 +66,7 @@ static HTTP: LazyLock<reqwest::Result<reqwest::Client>> = LazyLock::new(|| {
 fn http_public(
   pinned: Option<(&str, &[std::net::SocketAddr])>,
 ) -> Result<reqwest::Client, String> {
-  let builder = reqwest::Client::builder()
+  let builder = crate::http::client_builder()
     .connect_timeout(Duration::from_secs(15))
     .redirect(reqwest::redirect::Policy::none());
   let builder = match pinned {

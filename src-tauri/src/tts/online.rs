@@ -13,7 +13,7 @@ use super::{
 pub(super) fn client() -> Result<&'static reqwest::blocking::Client> {
   static CLIENT: LazyLock<std::result::Result<reqwest::blocking::Client, String>> =
     LazyLock::new(|| {
-      reqwest::blocking::Client::builder()
+      crate::http::blocking_client_builder()
         .user_agent(concat!("mdsilo/", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))

@@ -166,6 +166,24 @@ You can get the app on [release page](https://github.com/mdSilo/mdSilo-app/relea
 
 Then you can find the app installers in `./src-tauri/target/release/bundle`.
 
+### Android
+
+Besides the above, it needs a JDK 17 or later, and the Android SDK with its NDK: https://v2.tauri.app/start/prerequisites/#android (set `JAVA_HOME`, `ANDROID_HOME` and `NDK_HOME`, add the Rust targets).
+
+- `pnpm tauri android dev`: run on an emulator or a device
+- `pnpm tauri android build --apk --split-per-abi --target aarch64`: build to `./src-tauri/gen/android/app/build/outputs/apk`. A release build is signed if `src-tauri/gen/android/keystore.properties` names a key (`storeFile`, `storePassword`), else sign it with `apksigner` to install it
+
+On the first start mdSilo asks for the access to all files. With it notes and books are plain files in `Documents/mdSilo`, kept when the app is uninstalled, and any folder or file of the device is opened in place, as on desktop; only files from a cloud are copied into the folder open. Without it they are in the folder of the app, `Android/data/com.mdsilo.app`, which Android deletes with the app; they are copied to `Documents/mdSilo` once the access is given.
+
+Reading aloud uses the voices installed on the device (offline), or the online ones. The app updates itself from the GitHub releases: Android asks before it installs. Not there: more windows.
+
+The release workflow signs the APKs with the key in the repository secrets `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD`, and makes the release without them if they are not set. Android installs an update only over an app signed with the same key, so keep a backup of it:
+
+```sh
+keytool -genkeypair -keystore mdsilo.p12 -storetype PKCS12 -alias mdsilo -keyalg RSA -keysize 4096 -validity 36500
+base64 -w0 mdsilo.p12  # the value of ANDROID_KEYSTORE_BASE64
+```
+
 ### Web version
 
 The web version shares the frontend code in `./src` with the desktop app, files are stored in the browser (IndexedDB) instead of the disk. No Rust is needed: 

@@ -3,7 +3,7 @@ import { TbPin as IconPin, TbTrash as IconTrash } from "react-icons/tb";
 import { useStore } from "@/state/store";
 import { Tooltip } from "@/ui/ui";
 import { listInitDir, startupDir } from "@/workspace/useOpen";
-import { isWeb } from "@/workspace/util";
+import { isAndroid, isWeb } from "@/workspace/util";
 import { useT } from "@/i18n";
 
 type Props = {
@@ -37,8 +37,8 @@ function SidebarHistory(props: Props) {
   // would otherwise re-run this effect forever while the history is mounted
   const isOpened = useRef(false);
   useEffect(() => {
-    // web: the workspace is opened on startup, see openWebWorkspace
-    if (isWeb || isOpened.current) return;
+    // web, Android: the workspace is opened on startup, see openWebWorkspace
+    if (isWeb || isAndroid || isOpened.current) return;
     const dir = startupDir({ openOnStartup, recentDir: history, pinnedDir });
     if (!dir) return;
     isOpened.current = true;

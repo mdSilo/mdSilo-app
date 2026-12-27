@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { ask, open } from "@tauri-apps/plugin-dialog";
+import { ask } from "@tauri-apps/plugin-dialog";
 import { TbRefresh as IconRefresh, TbTrash as IconTrash } from "react-icons/tb";
+import { open } from "@/host/dialog";
 import { useStore } from "@/state/store";
 import { BaseModal } from "@/ui/BaseModal";
 import { isTauri } from "@/workspace/util";

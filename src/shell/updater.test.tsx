@@ -117,6 +117,21 @@ describe("the self updater", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
+  test("Android: the installer of the system refused, offered again", async () => {
+    store.setState({ checkForUpdates: false });
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "update_check" ? UPDATE : undefined,
+    );
+    render(<UpdatePrompt />);
+    await act(async () => {
+      await checkForUpdate();
+    });
+    await userEvent.click(screen.getByText("Update and Restart"));
+    expect(await screen.findByText("Update and Restart")).toBeInTheDocument();
+    expect(invoke).toHaveBeenCalledWith("update_install");
+    expect(useUpdater.getState().status).toBe("available");
+  });
+
   test("a failed check says nothing in the prompt", async () => {
     store.setState({ checkForUpdates: false });
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {

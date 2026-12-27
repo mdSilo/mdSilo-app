@@ -24,9 +24,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 tauri = { version = "2.13.1", features = ["tray-icon", "protocol-asset"] }
 tauri-plugin-dialog = "2.9.0"
 dirs = "7.0.0"
-trash = "5.4.2"
 notify = "9.0.1"
-open = "5.4.5"
 bincode = { version = "2.0.1", features = ["serde"] }
 chrono = "0.4.46"
 whatlang = "0.18.0"
@@ -89,6 +87,18 @@ git2 = { version = "0.22.0", default-features = false, features = ["vendored-lib
 # GitHub releases (latest.json, made by tauri-action in release.yml)
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2.14.1"
+# no trash on mobile; links are opened by the system there, see files.rs
+trash = "5.4.2"
+open = "5.4.5"
+
+# see android.rs; jni as tao has it. The roots of TLS: see http.rs
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"
+webpki-root-certs = "1"
+# the self updater, see update_apk.rs; both as tauri-plugin-updater has them
+minisign-verify = "0.3"
+semver = "1"
 
 # read aloud, in process: WinRT speech on Windows, AVSpeechSynthesizer on
 # macOS, see tts/winrt.rs, tts/avspeech.rs
@@ -103,6 +113,8 @@ block2 = "0.6.2"
 dispatch2 = "0.3.1"
 
 [dev-dependencies]
+minisign-verify = "0.3"
+semver = "1"
 tokio = { version = "1.54.1", features = ["full"] }
 
 [features]

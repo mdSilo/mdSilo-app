@@ -1,5 +1,5 @@
-import * as dialog from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
+import * as dialog from "@/host/dialog";
 import { NoteMap, Notes, store } from "@/state/store";
 import { defaultNote, Note } from "@/types/model";
 import type { Parsed } from "@/lib/parseNote";

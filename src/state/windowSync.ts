@@ -1,10 +1,10 @@
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { isTauri, isWeb } from "@/workspace/util";
+import { isDesktop } from "@/workspace/util";
 import { store, type Store } from "./store";
 
 /** more windows than the main one: books in their own windows, on desktop */
-export const hasWindows = isTauri && !isWeb;
+export const hasWindows = isDesktop;
 
 const SETTINGS_EVENT = "mdsilo://settings";
 const DATA_EVENT = "mdsilo://data";

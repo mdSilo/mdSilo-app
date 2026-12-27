@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { flushBeforeExit } from "@/shell/flushAll";
 
 /**
- * The self updater of the desktop app: a new version from the GitHub
+ * The self updater of the app: a new version from the GitHub
  * releases, see src-tauri/src/updater.rs. Checked on startup
  * (UpdatePrompt, the setting checkForUpdates) and from About.
  */
@@ -66,7 +66,8 @@ export async function checkForUpdate(): Promise<UpdateInfo | null> {
 
 /**
  * Save what waits to be saved, download and install the update, restart.
- * Resolves only on failure: the app restarts on success.
+ * Resolves only on failure, the app restarts on success; on Android once the
+ * installer of the system is open.
  */
 export async function installUpdate(): Promise<void> {
   if (useUpdater.getState().status !== "available") return;
@@ -82,6 +83,8 @@ export async function installUpdate(): Promise<void> {
   try {
     await flushBeforeExit();
     await invoke("update_install");
+    // Android: the installer of the system asks now, it can be refused
+    useUpdater.setState({ status: "available", percent: null });
   } catch (e) {
     // the update of the check is used up (check again to retry); kept here
     // for the link to download it

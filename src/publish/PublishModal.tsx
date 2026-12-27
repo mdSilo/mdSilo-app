@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import type { PublishOptions } from "mdsilo-publish";
+import { open } from "@/host/dialog";
 import { NoteMap, useStore } from "@/state/store";
 import { BaseModal } from "@/ui/BaseModal";
 import { Spinner, Toggle } from "@/ui/ui";

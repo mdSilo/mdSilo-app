@@ -14,7 +14,7 @@ import {
 const CHECK_DELAY = 5000;
 
 /**
- * The desktop app offers its new version: checked on startup (the setting
+ * The app offers its new version: checked on startup (the setting
  * Check for Updates on Startup) or from About, see ./updater.
  */
 export default function UpdatePrompt() {

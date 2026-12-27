@@ -1,11 +1,10 @@
+use crate::window::MAIN_WIN;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{
   App, Manager, Runtime,
   menu::{Menu, MenuItem, PredefinedMenuItem},
   tray::{TrayIconBuilder, TrayIconEvent},
 };
-
-pub const MAIN_WIN: &str = "main";
 
 /// Quit asked once: closing the main window, which may sync first (see
 /// src/sync/autoSync.ts); asked again, quit at once.

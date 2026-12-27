@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { store, useStore } from "@/state/store";
 import { DARK_QUERY, isSystemDark, resolveTheme } from "@/lib/themes";
 import { allCustomThemes, themeInfoOf } from "@/custom/themes";
+import { isAndroid } from "@/workspace/env";
+import { syncBarColor } from "@/host/android/barColor";
 
 /**
  * Apply the theme setting on <html>: daisyUI `data-theme` and the `dark`
@@ -30,6 +32,7 @@ export default function useTheme() {
     const root = document.documentElement;
     root.dataset.theme = name;
     root.classList.toggle("dark", dark);
+    if (isAndroid) syncBarColor();
     if (store.getState().darkMode !== dark) store.getState().setDarkMode(dark);
   }, [theme, systemDark, customThemes, workspaceThemes]);
 }
