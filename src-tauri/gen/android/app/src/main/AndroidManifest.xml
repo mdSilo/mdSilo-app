@@ -27,7 +27,7 @@
         android:theme="@style/Theme.mdsilo"
         android:usesCleartextTraffic="${usesCleartextTraffic}">
         <activity
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|fontScale|density|layoutDirection|navigation|touchscreen|colorMode|fontWeightAdjustment"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"
             android:label="@string/main_activity_title"

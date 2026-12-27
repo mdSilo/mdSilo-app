@@ -15,7 +15,10 @@ export type Segment = { mark?: string; text: string };
 export function parseSSML(ssml: string): Segment[] {
   const doc = new DOMParser().parseFromString(ssml, "application/xml");
   if (doc.getElementsByTagName("parsererror").length > 0) {
-    const plain = ssml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    const plain = ssml
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
     return plain ? [{ text: plain }] : [];
   }
   const segments: Segment[] = [];
@@ -96,8 +99,9 @@ function highlight(range: Range | undefined) {
 
 function clearHighlight(view: FoliateView | null) {
   for (const { doc } of view?.renderer?.getContents?.() ?? []) {
+    // the page may be gone already: the book closed
     (
-      doc.defaultView as Window & {
+      doc?.defaultView as Window & {
         CSS?: { highlights?: Map<string, unknown> };
       }
     )?.CSS?.highlights?.delete(HIGHLIGHT);
@@ -176,6 +180,12 @@ export class TTSController {
   async start(from?: Range) {
     this.stop();
     const run = this.run;
+    // the other page of a spread: it is the one read then
+    const { renderer } = this.view;
+    const doc = from?.startContainer.ownerDocument;
+    const index = renderer.getContents().find((c) => c.doc === doc)?.index;
+    if (this.pagesFixed && index !== undefined)
+      await renderer.goTo?.({ index });
     const tts = await this.tts();
     // started, skipped, stopped again meanwhile: that one goes on
     if (!tts || run !== this.run) return;
@@ -277,13 +287,19 @@ export class TTSController {
     if (run === this.run) this.stop();
   }
 
+  /** a fixed layout (PDF, comics) by pages, not scrolled */
+  private get pagesFixed() {
+    return this.view.isFixedLayout && !this.view.renderer.scrolled;
+  }
+
   private async nextSection(): Promise<boolean> {
-    const renderer = this.view.renderer as {
-      nextSection?: () => Promise<void>;
-      primaryIndex: number;
-    };
+    const { renderer } = this.view;
     const before = renderer.primaryIndex;
-    if (renderer.nextSection) await renderer.nextSection();
+    // the page before may stay shown, beside the next one
+    clearHighlight(this.view);
+    // each page is a section, two of them in a spread
+    if (this.pagesFixed) await renderer.goTo?.({ index: before + 1 });
+    else if (renderer.nextSection) await renderer.nextSection();
     else await this.view.next();
     return renderer.primaryIndex !== before;
   }

@@ -355,6 +355,87 @@ export function wheelGesture({ threshold = 30, idleMs = 200 } = {}) {
   };
 }
 
+type Finger = { screenX: number; screenY: number };
+type Touches = ArrayLike<Finger>;
+
+/** px: the way of a finger to turn a page */
+const SWIPE_PX = 50;
+/** ms: slower, it is no swipe */
+const SWIPE_MS = 800;
+
+const distance = (t: Touches) =>
+  Math.hypot(t[0].screenX - t[1].screenX, t[0].screenY - t[1].screenY);
+
+/**
+ * The fingers on a page of a fixed layout: a swipe turns it, unless the page,
+ * larger than the view, `scrolls` that way; two fingers zoom it. By the points
+ * of the screen: the pages are in frames, scaled.
+ */
+export function touchGesture(on: {
+  /** the page can scroll by this now */
+  scrolls: (deltaX: number, deltaY: number) => boolean;
+  turn: (side: Side) => void;
+  /** while the fingers move: the zoom to show, 1 = as it was */
+  zooming: (scale: number) => void;
+  /** the fingers are off; undefined if cancelled */
+  zoomed: (scale?: number) => void;
+}) {
+  let from: (Finger & { time: number; left: boolean; right: boolean }) | null =
+    null;
+  let spread = 0;
+  let scale = 1;
+  const endZoom = (to?: number) => {
+    if (!spread) return;
+    spread = 0;
+    on.zoomed(to);
+  };
+  return {
+    start(touches: Touches, time: number) {
+      if (touches.length === 2) {
+        from = null;
+        spread = distance(touches);
+        scale = 1;
+      } else if (touches.length === 1) {
+        const { screenX, screenY } = touches[0];
+        // read before the page scrolls: at its edge only at the start, it turns
+        from = {
+          screenX,
+          screenY,
+          time,
+          left: on.scrolls(-1, 0),
+          right: on.scrolls(1, 0),
+        };
+      } else {
+        from = null;
+        endZoom();
+      }
+    },
+    /** true if it zooms */
+    move(touches: Touches): boolean {
+      if (!spread || touches.length !== 2) return false;
+      scale = distance(touches) / spread;
+      on.zooming(scale);
+      return true;
+    },
+    end(changed: Touches, time: number) {
+      endZoom(scale);
+      const start = from;
+      from = null;
+      if (!start || !changed.length || time - start.time > SWIPE_MS) return;
+      const x = changed[0].screenX - start.screenX;
+      const y = changed[0].screenY - start.screenY;
+      if (Math.abs(x) < SWIPE_PX || Math.abs(x) < Math.abs(y) * 2) return;
+      // the finger to the left shows what is at the right
+      if (x < 0 ? start.right : start.left) return;
+      on.turn(x < 0 ? "right" : "left");
+    },
+    cancel() {
+      from = null;
+      endZoom();
+    },
+  };
+}
+
 /** The wheel scrolls the page there, larger than the view: not at its edge on the way of the wheel. */
 export function wheelScrolls(
   el: Scroller,

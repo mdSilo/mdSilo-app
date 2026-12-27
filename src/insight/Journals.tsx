@@ -6,7 +6,7 @@ import { useStore } from "@/state/store";
 import { Note } from "@/types/model";
 import ErrorBoundary from "@/ui/ErrorBoundary";
 import FindOrCreateInput from "@/writer/NoteNewInput";
-import { dateCompare, regDateStr, strToDate } from "@/lib/helper";
+import { dateCompare, regDateStr, strToDate, touchScreen } from "@/lib/helper";
 import { openFilePath } from "@/workspace/open";
 import { useNoteContent } from "@/lib/contentCache";
 import useLoadNotes from "@/lib/hooks/useLoadNotes";
@@ -30,7 +30,11 @@ export default function Journals() {
       <div className="flex flex-1 flex-col shrink-0 md:shrink p-6 w-full mx-auto md:w-128 lg:w-160 xl:w-192 bg-base-100 overflow-y-auto">
         <div className="flex justify-center my-6">
           {initDir ? (
-            <FindOrCreateInput className="w-full bg-base-200 rounded-sm shadow-popover" />
+            <FindOrCreateInput
+              // the keyboard of a phone would cover the notes
+              autoFocus={!touchScreen()}
+              className="w-full bg-base-200 rounded-sm shadow-popover"
+            />
           ) : null}
         </div>
         <div className="overflow-y-auto">

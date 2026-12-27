@@ -1557,6 +1557,10 @@ export class FixedLayout extends HTMLElement {
             ? spread.left ?? spread.right : spread.right ?? spread.left)
         return this.book.sections.indexOf(section)
     }
+    // the page shown, or used last of a spread: as in the paginator
+    get primaryIndex() {
+        return this.index
+    }
     get pageColors() {
         return this.#pageColors
     }
@@ -1605,7 +1609,12 @@ export class FixedLayout extends HTMLElement {
     async goToSpread(index, side, reason) {
         if (index < 0 || index > this.#spreads.length - 1) return
         if (index === this.#index) {
+            // the other page of the spread: the one shown alone in portrait
+            const other = side && side !== this.#side && !this.#center
+                && !this.#left?.blank && !this.#right?.blank
+            if (other) this.#side = side
             this.#render(side)
+            if (other) this.#reportLocation(reason)
             return
         }
         // The spread being left is the one the reader may still be touching: a

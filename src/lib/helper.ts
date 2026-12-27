@@ -59,6 +59,10 @@ export const isMobile = (breakpoint: number = SM_BREAKPOINT) => {
   return winWidth <= breakpoint && winWidth !== 0;
 };
 
+/** a screen touched, no mouse: e.g. a phone, a tablet */
+export const touchScreen = () =>
+  window.matchMedia?.("(hover: none) and (pointer: coarse)")?.matches ?? false;
+
 // string
 //
 // case Insensitive
@@ -132,8 +136,7 @@ export const isUrl = (str: string) => {
   return url.protocol === "http:" || url.protocol === "https:";
 };
 
-export const isSVG = (s: string) =>
-  /<\s*svg[^>]*>[\s\S]*?<\/\s*svg>/i.test(s);
+export const isSVG = (s: string) => /<\s*svg[^>]*>[\s\S]*?<\/\s*svg>/i.test(s);
 
 export const getFavicon = (url: string) => {
   if (!url) return "https://icons.duckduckgo.com/ip3/.ico";
@@ -151,7 +154,9 @@ export const getFavicon = (url: string) => {
       )
     )
       return "";
-    return "https://icons.duckduckgo.com/ip3/" + encodeURIComponent(host) + ".ico";
+    return (
+      "https://icons.duckduckgo.com/ip3/" + encodeURIComponent(host) + ".ico"
+    );
   } catch {
     return "";
   }

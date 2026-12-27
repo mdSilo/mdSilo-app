@@ -6,6 +6,7 @@ import * as dataAgent from "@/feed/dataAgent";
 import { useCurrentViewContext } from "@/state/useCurrentView";
 import { useEngines } from "@/speech/speech";
 import { useTTS } from "@/reader/tts/tts";
+import useIsMobile from "@/lib/hooks/useIsMobile";
 import { useT } from "@/i18n";
 import TranscriptPanel from "@/ai/TranscriptPanel";
 import { usePlayer } from "./playerStore";
@@ -52,7 +53,11 @@ function PodcastControls() {
  */
 function Player() {
   const t = useT();
-  const shown = usePlayer((state) => state.shown);
+  const isShown = usePlayer((state) => state.shown);
+  // on a phone, the chat takes the whole view: its input would be under this
+  const isMobile = useIsMobile();
+  const isChatOpen = useStore((state) => state.isChatOpen);
+  const shown = isShown && !(isMobile && isChatOpen);
   const reading = useTTS((state) => state.active);
   const hasPod = useStore((state) => Boolean(state.currentPod));
   const settingsOpen = usePlayer((state) => state.settingsOpen);

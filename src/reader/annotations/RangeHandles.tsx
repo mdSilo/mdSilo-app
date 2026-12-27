@@ -6,6 +6,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { useT } from "@/i18n";
+import { touchScreen } from "@/lib/helper";
 import { defaultHighlight } from "../actions";
 import { cornerAt, cornerTurner, type TurnHint } from "../pagination";
 import { boxOfRange, usePopups, type Box } from "../popups";
@@ -162,8 +163,10 @@ export default function RangeHandles({
     annotation && !annotation.edit
       ? notes.find((n) => n.id === annotation.id)
       : undefined;
-  const target: Target | undefined = selection?.range
-    ? { kind: "selection", range: selection.range, index: selection.index }
+  // on touch, the system shows its own handles of a selection
+  const selected = touchScreen() ? undefined : selection?.range;
+  const target: Target | undefined = selected
+    ? { kind: "selection", range: selected, index: selection!.index }
     : note?.text && annotation?.range
       ? {
           kind: "annotation",

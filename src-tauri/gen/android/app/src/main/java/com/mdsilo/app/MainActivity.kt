@@ -1,5 +1,6 @@
 package com.mdsilo.app
 
+import android.content.res.Configuration
 import android.os.Bundle
 import android.view.View
 import android.webkit.WebView
@@ -9,6 +10,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
+  private var webView: WebView? = null
+
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
@@ -17,17 +20,32 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    this.webView = webView
+    // two fingers zoom a PDF or an image, by the page, not the whole app
+    webView.settings.setSupportZoom(false)
     handleBack(webView)
   }
 
   /**
-   * Back goes back in the page's history, and at its start puts the app in the
-   * background: finishing the activity, Tauri's default, ends the process.
+   * The activity stays on a change of the font size of the system, see
+   * configChanges: the page follows it here, a WebView reads it once.
+   */
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    webView?.settings?.textZoom = Math.round(100 * newConfig.fontScale)
+  }
+
+  /**
+   * Back is answered by the page, see src/host/android/back.ts: it closes what
+   * is open, or shows the view before. With nothing to go back to, the app goes
+   * to the background: finishing the activity, Tauri's default, ends the process.
    */
   private fun handleBack(webView: WebView) {
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() {
-        if (webView.canGoBack()) webView.goBack() else moveTaskToBack(true)
+        webView.evaluateJavascript("Boolean(window.mdsiloBack?.())") { done ->
+          if (done != "true") moveTaskToBack(true)
+        }
       }
     })
   }

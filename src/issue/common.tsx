@@ -74,7 +74,7 @@ export function TimeAgo({ iso }: { iso: string }) {
 }
 
 export const inputClass =
-  "px-2 py-1 text-sm bg-base-100 border border-base-300 rounded-sm";
+  "min-w-0 max-w-full px-2 py-1 text-sm bg-base-100 border border-base-300 rounded-sm";
 export const btnClass =
   "px-3 py-1 text-sm border border-base-300 rounded-sm hover:bg-base-content/5 disabled:opacity-50";
 export const primaryBtnClass =

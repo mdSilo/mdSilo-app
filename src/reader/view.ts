@@ -28,6 +28,10 @@ export interface FoliateRenderer extends HTMLElement {
   scrolled?: boolean;
   /** px, the size of a page */
   size?: number;
+  /** a fixed layout, scaled while two fingers zoom it */
+  pinchZoom?: (scale: number) => void;
+  /** ends it: the zoom set next keeps the page where it was shown */
+  pinchEnd?: () => void;
   /** the page in the section shown, and its pages; not in a fixed layout */
   page?: number;
   pages?: number;

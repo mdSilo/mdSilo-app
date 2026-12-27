@@ -42,6 +42,8 @@ type Props = {
   exclude?: (noteId: string) => boolean;
   /** smaller, e.g. in a menu */
   compact?: boolean;
+  /** focused at once, as in a dialog */
+  autoFocus?: boolean;
   className?: string;
 };
 
@@ -52,6 +54,7 @@ function FindOrCreateInput(props: Props, ref: ForwardedRef<HTMLInputElement>) {
     onPick,
     exclude,
     compact = false,
+    autoFocus = true,
     className = "",
   } = props;
 
@@ -209,7 +212,7 @@ function FindOrCreateInput(props: Props, ref: ForwardedRef<HTMLInputElement>) {
           value={inputText}
           onChange={(e) => setInputText(e.target.value)}
           onKeyDown={onKeyDown}
-          autoFocus
+          autoFocus={autoFocus}
         />
       </div>
       {options.length > 0 ? (

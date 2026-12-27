@@ -1,4 +1,6 @@
-import logo from "@/asset/logo.svg";
+// cut into halves in the file: with a CSS mask the image was not drawn in the
+// sticky bar of the library, in the WebView of the Android emulator
+import logo from "@/asset/logo-halves.svg";
 
 type Props = {
   width?: number;
@@ -11,7 +13,7 @@ export default function Logo(props: Props) {
   const {
     width = 32,
     height = 32,
-    className = "rounded-sm img-effect",
+    className = "rounded-sm",
     wrapperClassName = "text-center p-2",
   } = props;
   return (

@@ -8,6 +8,7 @@ import { Spinner } from "@/ui/ui";
 import useNoteTaskSync from "@/issue/useNoteTaskSync";
 import { useCurrentViewContext } from "@/state/useCurrentView";
 import useStartupView from "@/state/useStartupView";
+import useBackKey from "@/host/android/useBackKey";
 import useFollowClosed from "@/state/useFollowClosed";
 import useFollowRenames from "@/state/useFollowRenames";
 import { useViewsOfBookWindows } from "@/shell/windows";
@@ -57,6 +58,7 @@ export default function MainView() {
   // issues created from note tasks follow their tasks, whatever the view
   useNoteTaskSync();
   useStartupView();
+  useBackKey();
   const { state, dispatch } = useCurrentViewContext();
   // the views asked by the book windows, e.g. a note linking to the book
   useViewsOfBookWindows(dispatch);

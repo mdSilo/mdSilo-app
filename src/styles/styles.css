@@ -254,6 +254,14 @@ body {
   }
 }
 
+/* A finger needs more room than a mouse: the small buttons are bigger. */
+@media (hover: none) and (pointer: coarse) {
+  .btn-xs,
+  .select-xs {
+    --size: 2rem;
+  }
+}
+
 @utility pop-btn {
   @apply px-2 py-2 text-sm text-base-content rounded-sm shadow-sm bg-primary/25 hover:bg-primary/15;
 }
@@ -276,16 +284,6 @@ body {
 
 @utility splash-bg {
   background: linear-gradient(55deg, #414b61 0 45%, #2d3343 45% 100%);
-}
-
-@utility img-effect {
-  --m:
-    radial-gradient(circle farthest-side at right, #000 99%, #0000) 0 100%/46%
-      92% no-repeat,
-    radial-gradient(circle farthest-side at left, #000 99%, #0000) 100% 0/46%
-      92% no-repeat;
-  -webkit-mask: var(--m);
-  mask: var(--m);
 }
 
 @utility content {

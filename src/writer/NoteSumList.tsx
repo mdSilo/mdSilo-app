@@ -67,7 +67,7 @@ const NoteSum = memo(function NoteSum({ note }: { note: Note }) {
   const content = useNoteContent(note);
   // parsed once for its content, not on each render of the list
   const summary = useMemo(() => (content ? summaryOf(content) : ""), [content]);
-  return <div>{summary}</div>;
+  return <div className="wrap-anywhere">{summary}</div>;
 });
 
 const noteToTreeData = (dispatch: DispatchType) => (note: Note) => {

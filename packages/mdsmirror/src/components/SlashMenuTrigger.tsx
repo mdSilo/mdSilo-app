@@ -48,6 +48,13 @@ function run(
   return true;
 }
 
+/** the text before the cursor opens the menu, or filters it */
+const isQuery = ({ selection: { $from } }: EditorState) =>
+  $from.parent.isTextblock &&
+  OPEN_REGEX.test(
+    $from.parent.textBetween(0, $from.parentOffset, undefined, "\ufffc")
+  );
+
 export default class SlashMenuTrigger extends Extension {
   get name() {
     return "slashmenu";
@@ -56,6 +63,14 @@ export default class SlashMenuTrigger extends Extension {
   get plugins() {
     return [
       new Plugin({
+        // the slash deleted by a keyboard without keydown events (Android),
+        // or by an undo: the menu closes
+        view: () => ({
+          update: (view, prevState) => {
+            if (isQuery(prevState) && !isQuery(view.state))
+              this.options.onClose();
+          },
+        }),
         props: {
           handleClick: () => {
             this.options.onClose();

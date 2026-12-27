@@ -118,6 +118,32 @@ describe("TTSController", () => {
     expect(statuses.at(-1)).toBe("idle");
   });
 
+  test("reads a PDF page by page, from the page of the text selected", async () => {
+    const { tts, spoken, view } = setup([
+      [ssml('<mark name="0"/>One.')],
+      [ssml('<mark name="0"/>Two.')],
+      [ssml('<mark name="0"/>Three.')],
+    ]);
+    const { renderer } = view;
+    const goTo = vi.fn(async ({ index }: { index: number }) => {
+      // foliate's does nothing in a fixed layout by pages
+      while (renderer.primaryIndex < Math.min(index, 2))
+        await renderer.nextSection();
+    });
+    const other = { doc: null, index: 0 };
+    Object.assign(view, { isFixedLayout: true });
+    Object.assign(renderer, {
+      goTo,
+      getContents: () => [other, { doc: document, index: 1 }],
+    });
+    const range = document.createRange();
+    range.selectNodeContents(document.body);
+    await tts.start(range);
+    for (let i = 0; i < 10; i++) await settle();
+    expect(goTo.mock.calls[0][0]).toEqual({ index: 1 });
+    expect(spoken).toEqual(["Two.", "Three."]);
+  });
+
   test("pauses, resumes and stops", async () => {
     const { tts, spoken, statuses, speech } = setup([
       [ssml('<mark name="0"/>One. <mark name="1"/>Two.')],

@@ -8,6 +8,7 @@ import {
   keyAction,
   panStep,
   runKeyAction,
+  touchGesture,
   turn,
   wheelGesture,
   wheelPixels,
@@ -575,5 +576,61 @@ describe("scrolled by whole lines", () => {
     expect(wheelPixels(100, 0, 600)).toBe(100);
     expect(wheelPixels(3, 1, 600)).toBe(48);
     expect(wheelPixels(1, 2, 600)).toBe(600);
+  });
+});
+
+describe("touchGesture", () => {
+  const at = (...points: [number, number][]) =>
+    points.map(([screenX, screenY]) => ({ screenX, screenY }));
+  const setup = (scrolls = (_x: number, _y: number) => false) => {
+    const on = { turn: vi.fn(), zooming: vi.fn(), zoomed: vi.fn() };
+    return { ...on, touches: touchGesture({ scrolls, ...on }) };
+  };
+
+  test("a swipe turns the page", () => {
+    const { touches, turn } = setup();
+    touches.start(at([300, 100]), 0);
+    touches.end(at([200, 110]), 200);
+    expect(turn).toHaveBeenLastCalledWith("right");
+    touches.start(at([200, 100]), 1000);
+    touches.end(at([300, 110]), 1200);
+    expect(turn).toHaveBeenLastCalledWith("left");
+  });
+
+  test("not a tap, a scroll down, a slow drag, a page that scrolls that way", () => {
+    const { touches, turn } = setup((x) => x > 0);
+    touches.start(at([300, 100]), 0);
+    touches.end(at([290, 100]), 100);
+    touches.start(at([200, 100]), 0);
+    touches.end(at([260, 300]), 100);
+    touches.start(at([200, 100]), 0);
+    touches.end(at([300, 100]), 2000);
+    touches.start(at([300, 100]), 0);
+    touches.end(at([200, 100]), 100);
+    expect(turn).not.toHaveBeenCalled();
+    touches.start(at([200, 100]), 0);
+    touches.end(at([300, 100]), 100);
+    expect(turn).toHaveBeenCalledWith("left");
+  });
+
+  test("two fingers zoom, and turn no page", () => {
+    const { touches, turn, zooming, zoomed } = setup();
+    touches.start(at([100, 100]), 0);
+    touches.start(at([100, 100], [200, 100]), 10);
+    expect(touches.move(at([50, 100], [250, 100]))).toBe(true);
+    expect(zooming).toHaveBeenCalledWith(2);
+    touches.end(at([250, 100]), 100);
+    touches.end(at([50, 100]), 110);
+    expect(zoomed).toHaveBeenCalledOnce();
+    expect(zoomed).toHaveBeenCalledWith(2);
+    expect(turn).not.toHaveBeenCalled();
+  });
+
+  test("a zoom cancelled changes nothing", () => {
+    const { touches, zoomed } = setup();
+    touches.start(at([100, 100], [200, 100]), 0);
+    touches.move(at([50, 100], [250, 100]));
+    touches.cancel();
+    expect(zoomed).toHaveBeenCalledWith(undefined);
   });
 });

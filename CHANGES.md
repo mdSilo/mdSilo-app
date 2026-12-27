@@ -5,6 +5,9 @@
 Unreleased
 
 - Android: A first version of the app, see Development in the README. Any folder or file of the device is opened in place, once the access to files is given; notes and books are in Documents/mdSilo and stay when the app is uninstalled. Reads aloud with the voices of the device, offline. Updates itself from the GitHub releases
+- Reader: On a touch screen, swipe to turn the pages of a PDF, and pinch to zoom it
+- Fix: The toolbar of the text selected in a book did not show on a touch screen
+- Fix: Reading a PDF aloud stopped at the end of the page, or did not start from the text selected, and closing the book while reading showed an error
 - Performance: Faster typing in long notes: in one of 1800 blocks, a key press takes a third of the time
 - Performance: No more freeze on pasting a long text
 - Performance: A big library opens faster, is sorted and searched faster, and the books added to it are read and indexed much faster; only the covers shown are in memory

@@ -18,6 +18,7 @@ import {
   TbBlockquote,
 } from "react-icons/tb";
 import copy from "copy-to-clipboard";
+import { touchScreen } from "@/lib/helper";
 import { useStore } from "@/state/store";
 import { IconButton } from "@/ui/ui";
 import { t, useT } from "@/i18n";
@@ -368,7 +369,7 @@ export function HighlightOptions({
         {HIGHLIGHT_COLORS.map((c) => (
           <button
             key={c}
-            className="flex items-center justify-center w-4 h-4 rounded-full"
+            className="flex items-center justify-center w-4 h-4 pointer-coarse:w-6 pointer-coarse:h-6 rounded-full"
             style={{ backgroundColor: HIGHLIGHT_CSS[c] }}
             title={t("Highlight {color}", { color: c })}
             aria-label={t("Highlight {color}", { color: c })}
@@ -457,13 +458,6 @@ function NoteCard({ note, onEdit }: { note: BookNote; onEdit: () => void }) {
         <TbBallpen />
       </IconButton>
     </div>
-  );
-}
-
-/** a screen touched, no mouse: e.g. a phone, a tablet */
-function touchScreen() {
-  return (
-    window.matchMedia?.("(hover: none) and (pointer: coarse)")?.matches ?? false
   );
 }
 

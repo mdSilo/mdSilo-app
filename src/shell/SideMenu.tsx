@@ -161,14 +161,15 @@ export default function SideMenu() {
   // the hotkeys above stay
   const inView = orientation === "auto" && mobile;
   // a row on top: the buttons scroll sideways when they do not fit (a phone),
-  // the bottom section (player, sync, settings) stays at the end
+  // the bottom section (player, sync, settings) stays at the end; a column
+  // scrolls down, e.g. on a phone held sideways
   const menuClassName = isHorizontal
     ? "flex flex-row items-center w-full min-w-0 shrink-0 px-1 bg-base-200"
     : "flex flex-col h-full pb-3 bg-base-200";
   const buttonsClassName = isHorizontal
     ? "flex flex-row items-center flex-1 min-w-0 overflow-x-auto no-scrollbar"
-    : "flex flex-col h-full";
-  const bottomClassName = isHorizontal ? "shrink-0 ml-auto" : "";
+    : "flex flex-col flex-1 min-h-0 overflow-y-auto no-scrollbar";
+  const bottomClassName = isHorizontal ? "shrink-0 ml-auto" : "shrink-0";
   if (inView) return null;
 
   return (

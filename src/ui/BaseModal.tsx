@@ -83,7 +83,7 @@ export const BaseModal = ({
               className={`relative inline-block bg-base-100 rounded-sm p-4 overflow-hidden shadow-xl transform transition-all w-full ${panelClassName}`}
             >
               <button
-                className="absolute right-4 top-4"
+                className="absolute right-2 top-2 z-10 p-2"
                 aria-label={t("Close")}
                 onClick={() => handleClose()}
               >

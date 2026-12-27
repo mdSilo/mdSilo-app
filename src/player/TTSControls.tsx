@@ -110,7 +110,7 @@ function TTSControls() {
       >
         {usable.length > 1 ? (
           <select
-            className="select select-xs w-32"
+            className="select select-xs w-32 min-w-0"
             value={engine?.id ?? ""}
             aria-label={t("Engine")}
             onChange={(e) => {
@@ -127,7 +127,7 @@ function TTSControls() {
         ) : null}
         {engine && shown.length > 1 ? (
           <select
-            className="select select-xs w-32"
+            className="select select-xs w-32 min-w-0"
             value={settings.ttsVoices[engine.id] ?? ""}
             aria-label={t("Voice")}
             onChange={(e) =>

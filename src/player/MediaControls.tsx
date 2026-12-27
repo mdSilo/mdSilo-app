@@ -78,21 +78,26 @@ export default function MediaControls(props: Props) {
   } = props;
   return (
     <div className="flex flex-col w-full gap-0.5" data-testid={testId}>
-      <div className="flex items-center gap-1 min-w-0">
+      {/* on a phone, more controls take the room of the title: it is above them */}
+      <div
+        className={`flex items-center gap-1 min-w-0 ${children ? "max-sm:flex-col max-sm:items-stretch" : ""}`}
+      >
         <div className="flex-1 min-w-0 text-xs truncate">{title}</div>
-        {children}
-        <button
-          className={button}
-          title={t("Hide")}
-          onClick={() => usePlayer.getState().setShown(false)}
-        >
-          <MdMinimize />
-        </button>
-        {onClose ? (
-          <button className={button} title={t("Close")} onClick={onClose}>
-            <TbX />
+        <div className="flex items-center justify-end gap-1 min-w-0">
+          {children}
+          <button
+            className={button}
+            title={t("Hide")}
+            onClick={() => usePlayer.getState().setShown(false)}
+          >
+            <MdMinimize />
           </button>
-        ) : null}
+          {onClose ? (
+            <button className={button} title={t("Close")} onClick={onClose}>
+              <TbX />
+            </button>
+          ) : null}
+        </div>
       </div>
       <div className="flex items-center gap-1">
         {onPrev ? (

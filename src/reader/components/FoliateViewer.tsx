@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
+import { touchScreen } from "@/lib/helper";
 import { ignoreStrayDrops } from "@/lib/strayDrops";
 import { openUrl } from "@/workspace/open";
 import { allFonts, useFonts, useFontsVersion } from "@/custom/fonts";
@@ -9,6 +10,7 @@ import {
   DEFAULT_READER_SETTINGS,
   lookKey,
   withDefaults,
+  ZOOM_STEP,
   zoomBy,
 } from "../settings";
 import {
@@ -41,6 +43,7 @@ import {
   keyAction,
   runKeyAction,
   turn,
+  touchGesture,
   wheelGesture,
   wheelPixels,
   wheelScrolls,
@@ -104,6 +107,8 @@ const markValue = (mark: Pick<ReaderMark, "cfi">) => FLASH_PREFIX + mark.cfi;
 /** the bubble on a highlight with a note: its CFI, as the marks apart from the notes */
 const bubbleOf = (cfi: string) => FLASH_PREFIX + cfi;
 const hasNote = (note: BookNote) => Boolean(noteText(note.note));
+/** ms a selection by touch rests before its toolbar shows */
+const TOUCH_SELECT_MS = 300;
 /** ms the note shown by the bubble hovered stays, the pointer gone: to get to it */
 const HOVER_MS = 300;
 /** px: the bubble, and the room around it to click */
@@ -583,6 +588,53 @@ function FoliateViewer({ book, initialCfi, pane = "main" }: Props) {
       passive: book.rendition?.layout !== "pre-paginated",
     };
 
+    // the fingers on a fixed layout; the pages of the others turn by themselves
+    const touches = touchGesture({
+      scrolls: (dx, dy) => {
+        const renderer = viewRef.current?.renderer;
+        return Boolean(
+          renderer && (renderer.scrolled || wheelScrolls(renderer, dx, dy)),
+        );
+      },
+      turn: (side) => {
+        const selected = viewRef.current?.renderer
+          .getContents()
+          .some(({ doc }) => doc?.getSelection()?.isCollapsed === false);
+        if (!selected) void turn(viewRef.current, side);
+      },
+      // the pages drawn once the fingers are off, scaled until then
+      zooming: (scale) => viewRef.current?.renderer.pinchZoom?.(scale),
+      zoomed: (scale) => {
+        viewRef.current?.renderer.pinchEnd?.();
+        if (scale)
+          setZoom((now) => zoomBy(now, (now * (scale - 1)) / ZOOM_STEP));
+      },
+    });
+    const listenToTouches = (target: HTMLElement | Document) => {
+      if (book.rendition?.layout !== "pre-paginated") return () => {};
+      const start = (e: Event) => {
+        bookStore.getState().touch();
+        touches.start((e as TouchEvent).touches, e.timeStamp);
+      };
+      const move = (e: Event) => {
+        if (touches.move((e as TouchEvent).touches) && e.cancelable)
+          e.preventDefault();
+      };
+      const end = (e: Event) =>
+        touches.end((e as TouchEvent).changedTouches, e.timeStamp);
+      const cancel = () => touches.cancel();
+      target.addEventListener("touchstart", start, { passive: true });
+      target.addEventListener("touchmove", move, { passive: false });
+      target.addEventListener("touchend", end);
+      target.addEventListener("touchcancel", cancel);
+      return () => {
+        target.removeEventListener("touchstart", start);
+        target.removeEventListener("touchmove", move);
+        target.removeEventListener("touchend", end);
+        target.removeEventListener("touchcancel", cancel);
+      };
+    };
+
     // the back and forward buttons of a mouse
     const onMouseUp = (e: MouseEvent) => {
       if (e.button === 3) viewRef.current?.history.back();
@@ -803,6 +855,14 @@ function FoliateViewer({ book, initialCfi, pane = "main" }: Props) {
       // reading: for the time read, see readerStore
       doc.addEventListener("pointerdown", onPointerDown);
       doc.addEventListener("pointerup", onPointerUp);
+      // a long press: the system takes the finger, to select
+      doc.addEventListener("pointercancel", () => {
+        onPointerUp();
+        reportSelection();
+      });
+      listenToTouches(doc);
+      // two fingers are ours there: touch-action does not reach into a frame
+      if (fixed && doc.body) doc.body.style.touchAction = "pan-x pan-y";
       doc.addEventListener("pointermove", (ev) => onSelectDrag(ev, doc));
       doc.addEventListener("mousemove", (ev) => onHover(ev, doc));
       doc.addEventListener("click", (ev) => onClick(ev, doc));
@@ -827,11 +887,15 @@ function FoliateViewer({ book, initialCfi, pane = "main" }: Props) {
       doc.addEventListener("keyup", (ev) => {
         if (ev.shiftKey) reportSelection();
       });
+      let selectTimer: ReturnType<typeof setTimeout> | undefined;
       doc.addEventListener("selectionchange", () => {
-        if (
-          doc.getSelection()?.isCollapsed &&
-          usePopups.getState().selection?.index === index
-        ) {
+        clearTimeout(selectTimer);
+        if (!doc.getSelection()?.isCollapsed) {
+          // by touch, no pointerup comes: neither of a long press, nor of the
+          // handles of the system; taken once the selection rests
+          if (touchScreen())
+            selectTimer = setTimeout(reportSelection, TOUCH_SELECT_MS);
+        } else if (usePopups.getState().selection?.index === index) {
           usePopups.getState().setSelection(undefined);
         }
       });
@@ -1031,6 +1095,8 @@ function FoliateViewer({ book, initialCfi, pane = "main" }: Props) {
     window.addEventListener("keydown", onWindowKeydown);
     container.addEventListener("pointerdown", onPointerDown);
     container.addEventListener("pointerup", onPointerUp);
+    container.addEventListener("pointercancel", onPointerUp);
+    const stopTouches = listenToTouches(container);
     container.addEventListener("click", onContainerClick);
     container.addEventListener("mouseup", onMouseUp);
     container.addEventListener("wheel", onWheel, wheelOptions);
@@ -1041,6 +1107,8 @@ function FoliateViewer({ book, initialCfi, pane = "main" }: Props) {
       window.removeEventListener("keydown", onWindowKeydown);
       container.removeEventListener("pointerdown", onPointerDown);
       container.removeEventListener("pointerup", onPointerUp);
+      container.removeEventListener("pointercancel", onPointerUp);
+      stopTouches();
       container.removeEventListener("click", onContainerClick);
       container.removeEventListener("mouseup", onMouseUp);
       container.removeEventListener("wheel", onWheel);

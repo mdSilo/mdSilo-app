@@ -5,7 +5,7 @@ import ErrorBoundary from "@/ui/ErrorBoundary";
 import NoteSumList from "@/writer/NoteSumList";
 import FindOrCreateInput from "@/writer/NoteNewInput";
 import HeatMap from "@/insight/HeatMap";
-import { dateCompare, getStrDate, regDateStr } from "@/lib/helper";
+import { dateCompare, getStrDate, regDateStr, touchScreen } from "@/lib/helper";
 import { joinPaths } from "@/workspace/util";
 import { defaultNote, Note } from "@/types/model";
 import { addToListedDir, openFilePath } from "@/workspace/open";
@@ -62,10 +62,14 @@ export default function Chronicle() {
 
   return (
     <ErrorBoundary>
-      <div className="flex flex-1 flex-col shrink-0 py-6 px-12 w-full mx-auto bg-base-100 overlfow-y-auto">
+      <div className="flex flex-1 flex-col shrink-0 py-6 px-4 sm:px-12 w-full mx-auto bg-base-100 overlfow-y-auto">
         <div className="flex justify-center my-6">
           {initDir ? (
-            <FindOrCreateInput className="w-full bg-base-200 rounded-sm shadow-popover" />
+            <FindOrCreateInput
+              // the keyboard of a phone would cover the notes
+              autoFocus={!touchScreen()}
+              className="w-full bg-base-200 rounded-sm shadow-popover"
+            />
           ) : null}
         </div>
         <div className="my-1 p-1 rounded-sm text-center">

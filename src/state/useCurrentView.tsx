@@ -14,6 +14,7 @@ import {
   ViewAction,
   ViewState,
 } from "./viewReducer";
+import { recordView } from "./viewHistory";
 
 export type DispatchType = Dispatch<ViewAction>;
 
@@ -36,6 +37,7 @@ export function ProvideCurrentView({ children, route }: Props) {
     (action: ViewAction) => {
       if (route?.(action)) return;
       viewEffects(action);
+      recordView(action);
       reduce(action);
     },
     [route],
