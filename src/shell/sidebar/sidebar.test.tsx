@@ -373,6 +373,32 @@ describe("SidebarHistory", () => {
     expect(invoke).toHaveBeenCalledWith("index_open", { dir: "/home/me/last" });
   });
 
+  test("switching folders is not undone by the startup folder", async () => {
+    mockInvoke(invoke, { file_exist: false });
+    store.getState().setRecentDir(["/home/me/other", "/home/me/last"]);
+    await act(async () => {
+      renderWithView(withContainer(<SidebarNotes />));
+    });
+    await waitFor(() =>
+      expect(store.getState().currentDir).toBe("/home/me/last"),
+    );
+    // the history is mounted meanwhile, with the folder left as the latest
+    await userEvent.click(screen.getByRole("button", { name: /^last/ }));
+    await userEvent.click(screen.getByTitle("/home/me/other"));
+    await waitFor(() => expect(store.getState().currentDir).toBeTruthy());
+    expect(store.getState().currentDir).toBe("/home/me/other");
+    expect(store.getState().initDir).toBe("/home/me/other");
+    expect(
+      vi
+        .mocked(invoke)
+        .mock.calls.filter(
+          (c) =>
+            c[0] === "index_open" &&
+            (c[1] as { dir: string }).dir === "/home/me/last",
+        ),
+    ).toHaveLength(1);
+  });
+
   test("tells the folder being opened until it shows", async () => {
     let listed = () => {};
     mockInvoke(invoke, {

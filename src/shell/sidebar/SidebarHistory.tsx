@@ -1,6 +1,6 @@
-import React, { memo, useCallback, useEffect, useRef } from "react";
+import React, { memo, useCallback, useEffect } from "react";
 import { TbPin as IconPin, TbTrash as IconTrash } from "react-icons/tb";
-import { useStore } from "@/state/store";
+import { store, useStore } from "@/state/store";
 import { Tooltip } from "@/ui/ui";
 import { listInitDir, startupDir } from "@/workspace/useOpen";
 import { isAndroid, isWeb } from "@/workspace/util";
@@ -33,15 +33,13 @@ function SidebarHistory(props: Props) {
   );
 
   const openOnStartup = useStore((state) => state.openOnStartup);
-  // open the startup folder once: listInitDir updates recentDir, which
-  // would otherwise re-run this effect forever while the history is mounted
-  const isOpened = useRef(false);
+  // open the startup folder once a session (listInitDir sets isStartupDone),
+  // not each time the history is mounted: it is while switching folders too
   useEffect(() => {
     // web, Android: the workspace is opened on startup, see openWebWorkspace
-    if (isWeb || isAndroid || isOpened.current) return;
+    if (isWeb || isAndroid || store.getState().isStartupDone) return;
     const dir = startupDir({ openOnStartup, recentDir: history, pinnedDir });
     if (!dir) return;
-    isOpened.current = true;
     listInitDir(dir).catch((error) =>
       console.error(`Failed to open ${dir}:`, error),
     );

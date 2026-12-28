@@ -229,6 +229,7 @@ async function stuckOn(): Promise<string> {
 }
 
 export const listInitDir = async (dirPath: string) => {
+  store.setState({ isStartupDone: true });
   // shown in the explorer until the folder shows, or fails
   store.getState().setOpeningDir(dirPath);
   try {
@@ -488,6 +489,9 @@ async function showAgain(id: string) {
 
 function cleanStore() {
   initDirSeq++;
+  // before the folder is unset: the history shows meanwhile, and would open
+  // the previous folder over the one being opened
+  store.setState({ isStartupDone: true });
   void flushSave().catch(() => undefined);
   // cleaning store, *first tree then notes*
   store.getState().setNoteTree({});

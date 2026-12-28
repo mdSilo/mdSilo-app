@@ -193,6 +193,8 @@ export type Store = {
   setOpenProblem: Setter<string | undefined>;
   // the folder being opened, shown in the explorer meanwhile
   openingDir: string | undefined;
+  /** A folder or file was opened in this session: no startup folder to open. */
+  isStartupDone: boolean;
   setOpeningDir: Setter<string | undefined>;
   // input end
   currentArticle: ArticleType | null; // feed article
@@ -415,6 +417,7 @@ export const store = createStore<Store>()(
       openProblem: undefined,
       setOpenProblem: setter(set, "openProblem"),
       openingDir: undefined,
+      isStartupDone: false,
       setOpeningDir: setter(set, "openingDir"),
       // input end
       currentArticle: null,
