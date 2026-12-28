@@ -27,6 +27,7 @@ import {
   androidWorkspace,
   bringIn,
   isCopy,
+  needsAccessAgain,
 } from "@/host/android/storage";
 import DirectoryAPI from "@/workspace/directory";
 import { flushSave } from "@/workspace/pendingSaves";
@@ -43,7 +44,8 @@ const openFiles = async (multi = true) => {
   const openPaths = typeof filePaths === "string" ? [filePaths] : filePaths;
   if (openPaths?.some(isCopy)) {
     // Android, files not on the device: copied into the folder open, which
-    // stays open, shown in the explorer
+    // stays open, shown in the explorer; none open: the default one
+    if (!store.getState().initDir) await listInitDir(await androidWorkspace());
     const brought = await bringIn(openPaths);
     const { initDir } = store.getState();
     if (initDir) await listDir(initDir, false);
@@ -330,7 +332,18 @@ async function openWebWorkspaceOnce(): Promise<string | undefined> {
   );
   if (isAndroid) {
     const dir = await androidStartupDir(candidates.map(normalizeSlash));
-    if (!store.getState().currentDir) await listInitDir(dir);
+    if (store.getState().currentDir) return dir;
+    await listInitDir(dir);
+    // refused now: still the previous folder, to ask for on the next start;
+    // not if the user opened another one meanwhile
+    const { openOnStartup, upsertRecentDir } = store.getState();
+    if (
+      openOnStartup === "previous" &&
+      candidates[0] &&
+      (await needsAccessAgain(normalizeSlash(candidates[0]), dir)) &&
+      store.getState().initDir === dir
+    )
+      upsertRecentDir(candidates[0]);
     return dir;
   }
   for (const dir of candidates) {

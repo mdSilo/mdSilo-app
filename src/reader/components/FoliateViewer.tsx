@@ -605,9 +605,11 @@ function FoliateViewer({ book, initialCfi, pane = "main" }: Props) {
       // the pages drawn once the fingers are off, scaled until then
       zooming: (scale) => viewRef.current?.renderer.pinchZoom?.(scale),
       zoomed: (scale) => {
-        viewRef.current?.renderer.pinchEnd?.();
-        if (scale)
-          setZoom((now) => zoomBy(now, (now * (scale - 1)) / ZOOM_STEP));
+        const now = withDefaults(store.getState().readerSettings).zoomLevel;
+        const to = scale ? zoomBy(now, (now * (scale - 1)) / ZOOM_STEP) : now;
+        // not zoomed: no page is drawn, which would take the place kept
+        viewRef.current?.renderer.pinchEnd?.(to !== now);
+        setZoom(() => to);
       },
     });
     const listenToTouches = (target: HTMLElement | Document) => {

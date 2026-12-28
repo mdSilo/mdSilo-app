@@ -86,7 +86,8 @@ pub fn local_dir(root: &Path) -> Option<PathBuf> {
   if root.join(".mdsilo").join("workspace.json").is_file() {
     return Some(root.join(".mdsilo").join("local"));
   }
-  dirs::data_local_dir().map(|d| d.join("mdsilo").join("index").join(path_key(root)))
+  crate::app_dirs::data_local_dir()
+    .map(|d| d.join("mdsilo").join("index").join(path_key(root)))
 }
 
 impl WorkspaceIndex {
@@ -821,7 +822,8 @@ mod tests {
     assert_eq!(
       local_dir(&root),
       None.or(
-        dirs::data_local_dir().map(|d| d.join("mdsilo/index").join(path_key(&root)))
+        crate::app_dirs::data_local_dir()
+          .map(|d| d.join("mdsilo/index").join(path_key(&root)))
       )
     );
     fs::write(root.join(".mdsilo/workspace.json"), "{}").unwrap();

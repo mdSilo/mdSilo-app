@@ -7,6 +7,8 @@ import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.os.HandlerCompat
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -34,12 +36,16 @@ class SynthesizeArgs {
 @TauriPlugin
 class SpeechPlugin(private val activity: Activity) : Plugin(activity) {
   private val main = Handler(Looper.getMainLooper())
+  /** marks the timeouts, to cancel them alone: the requests are posted to `main` too */
+  private val timeouts = Any()
   private val sequence = AtomicLong()
   private val making = ConcurrentHashMap<String, (String?) -> Unit>()
 
   // all on the main thread
   private var speech: TextToSpeech? = null
   private var ready = false
+  /** which start: the answer of one given up must not end the next one */
+  private var start = 0
   private val waiting = mutableListOf<(TextToSpeech?) -> Unit>()
 
   /** The engine, started on the first use; none if the device has none. */
@@ -47,12 +53,17 @@ class SpeechPlugin(private val activity: Activity) : Plugin(activity) {
     if (ready) return@post use(speech)
     waiting += use
     if (speech != null) return@post
-    speech = TextToSpeech(activity.applicationContext) { status -> main.post { started(status == TextToSpeech.SUCCESS) } }
-    main.postDelayed({ if (!ready) started(false) }, START_TIMEOUT)
+    val mine = ++start
+    speech = TextToSpeech(activity.applicationContext) { status ->
+      main.post { started(mine, status == TextToSpeech.SUCCESS) }
+    }
+    later(START_TIMEOUT) { started(mine, false) }
   }
 
-  private fun started(ok: Boolean) {
-    if (ready) return
+  private fun later(delay: Long, run: () -> Unit) = HandlerCompat.postDelayed(main, run, timeouts, delay)
+
+  private fun started(which: Int, ok: Boolean) {
+    if (which != start || ready || speech == null) return
     ready = ok
     if (ok) speech?.setOnUtteranceProgressListener(listener)
     // tried again the next time: an engine may be installed meanwhile
@@ -60,6 +71,19 @@ class SpeechPlugin(private val activity: Activity) : Plugin(activity) {
     val uses = waiting.toList()
     waiting.clear()
     uses.forEach { it(speech) }
+  }
+
+  override fun onDestroy(activity: AppCompatActivity) {
+    // on the main thread; started again if used after
+    start++
+    main.removeCallbacksAndMessages(timeouts)
+    speech?.shutdown()
+    speech = null
+    ready = false
+    val uses = waiting.toList()
+    waiting.clear()
+    uses.forEach { it(null) }
+    making.keys.toList().forEach { finish(it, "stopped") }
   }
 
   private val listener = object : UtteranceProgressListener() {
@@ -117,7 +141,7 @@ class SpeechPlugin(private val activity: Activity) : Plugin(activity) {
       if (speech.synthesizeToFile(args.text, Bundle(), File(args.path), id) != TextToSpeech.SUCCESS) {
         finish(id, "the text was refused")
       }
-      main.postDelayed({ finish(id, "no answer") }, MAKE_TIMEOUT)
+      later(MAKE_TIMEOUT) { finish(id, "no answer") }
     }
   }
 
@@ -125,7 +149,8 @@ class SpeechPlugin(private val activity: Activity) : Plugin(activity) {
   private fun choose(speech: TextToSpeech, args: SynthesizeArgs): Voice? {
     val voices = localVoices(speech)
     args.voice?.let { id -> voices.find { it.name == id }?.let { return it } }
-    val own = speech.defaultVoice?.let { own -> voices.find { it.name == own.name } }
+    // some engines throw here too
+    val own = runCatching { speech.defaultVoice }.getOrNull()?.let { own -> voices.find { it.name == own.name } }
     val wanted = Locale.forLanguageTag(args.lang ?: return own ?: voices.firstOrNull())
     // 3 letter codes: an engine may say zho or cmn for zh
     val language = iso3(wanted)

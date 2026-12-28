@@ -626,6 +626,13 @@ describe("touchGesture", () => {
     expect(turn).not.toHaveBeenCalled();
   });
 
+  test("fingers too close do not zoom by a tiny move", () => {
+    const { touches, zooming } = setup();
+    touches.start(at([100, 100], [100.5, 100]), 0);
+    touches.move(at([100, 100], [110, 100]));
+    expect(zooming).toHaveBeenCalledWith(1);
+  });
+
   test("a zoom cancelled changes nothing", () => {
     const { touches, zoomed } = setup();
     touches.start(at([100, 100], [200, 100]), 0);

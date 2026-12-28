@@ -8,8 +8,11 @@ import { t } from "@/i18n";
 import { pickFolder } from "./folderPicker";
 import { askForStorage, isPrivateDir, markCopy } from "./storage";
 
-const extensionOf = (path: string) =>
-  path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+const extensionOf = (path: string) => {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  return dot <= 0 ? "" : name.slice(dot + 1).toLowerCase();
+};
 
 type Picked = { path: string; copied: boolean };
 
@@ -42,8 +45,9 @@ export async function openOnAndroid(
   const uris = typeof answer === "string" ? [answer] : (answer ?? []);
   if (!uris.length) return null;
 
-  const picked = await invoke<Picked[]>("android_picked", { uris });
   const extensions = (filters ?? []).flatMap((f) => f.extensions);
+  // those of other types are not copied
+  const picked = await invoke<Picked[]>("android_picked", { uris, extensions });
   const fit = picked.filter(
     ({ path }) =>
       !extensions.length ||

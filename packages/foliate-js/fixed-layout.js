@@ -1982,7 +1982,9 @@ export class FixedLayout extends HTMLElement {
             frame.element.style.transformOrigin = 'center'
         }
     }
-    pinchEnd() {
+    // commit: a zoom follows, whose render takes the anchor; without one it
+    // would stay, and move the page on a later render
+    pinchEnd(commit = true) {
         if (this.#scrollMode) {
             // Snapshot the centre page's on-screen rect from the still-scaled
             // preview, then drop the transform and resume paging. The committed
@@ -1990,7 +1992,7 @@ export class FixedLayout extends HTMLElement {
             // scrolls that page back to this rect, so the zoom doesn't jump.
             this.#pinching = false
             if (this.#scrollContainer) {
-                this.#pinchAnchor = this.#captureCenterPageRect()
+                if (commit) this.#pinchAnchor = this.#captureCenterPageRect()
                 this.#scrollContainer.style.removeProperty('transform')
                 this.#scrollContainer.style.removeProperty('transform-origin')
             }
@@ -2000,7 +2002,7 @@ export class FixedLayout extends HTMLElement {
         // preview so the committed zoom (#render) can scroll it back to the same
         // spot instead of re-centring and jumping.
         const shown = this.#center ?? this.#left ?? this.#right
-        if (shown?.element) {
+        if (commit && shown?.element) {
             const b = shown.element.getBoundingClientRect()
             this.#pinchAnchor = { top: b.top, left: b.left }
         }

@@ -2,8 +2,9 @@
 //! settings, with its voices on the device; the audio is a WAV file, made by
 //! SpeechPlugin.kt in gen/android.
 
-use super::{Audio, Config, Engine, EngineInfo, Kind, Result, SpeakOptions, Voice};
+use super::{Config, Engine, EngineInfo, Kind, Result, SpeakOptions, Voice};
 use crate::android;
+use std::path::PathBuf;
 
 pub struct Android;
 
@@ -27,15 +28,15 @@ impl Engine for Android {
     android::voices()
   }
 
-  fn synthesize(
+  fn synthesize_file(
     &self,
     text: &str,
     options: &SpeakOptions,
     _: &Config,
-  ) -> Result<Audio> {
-    let bytes =
+  ) -> Result<Option<(PathBuf, &'static str)>> {
+    let path =
       android::synthesize(text, options.voice.as_deref(), options.lang.as_deref())
         .map_err(|e| format!("The speech of Android: {e}"))?;
-    Ok(Audio { bytes, ext: "wav" })
+    Ok(Some((path, "wav")))
   }
 }

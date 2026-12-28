@@ -52,6 +52,53 @@ describe("back", () => {
     expect(dispatch).toHaveBeenCalledWith({ view: "default" });
   });
 
+  test("an overlay hidden, not removed, is closed again once shown again", () => {
+    vi.useFakeTimers();
+    recordView({ view: "graph" });
+    const menu = overlay("menu");
+    // after a slow animation
+    menu.addEventListener("keydown", () =>
+      setTimeout(() => (menu.style.visibility = "hidden"), 500),
+    );
+    back(dispatch);
+    vi.runAllTimers();
+    menu.style.visibility = "";
+    expect(back(dispatch)).toBe(true);
+    vi.runAllTimers();
+    vi.useRealTimers();
+    expect(menu.style.visibility).toBe("hidden");
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  test("Back twice: only the last note shows, also if read first", async () => {
+    const reads: Record<string, (note: unknown) => void> = {};
+    vi.mocked(openFilePath).mockImplementation(
+      (id) => new Promise((r) => (reads[id] = r as never)),
+    );
+    for (const id of ["/a.md", "/b.md", "/c.md"])
+      recordView({ view: "md", params: { noteId: id } });
+    back(dispatch);
+    back(dispatch);
+    reads["/a.md"]({});
+    reads["/b.md"]({});
+    await new Promise((r) => setTimeout(r));
+    expect(dispatch.mock.calls).toEqual([
+      [{ view: "md", params: { noteId: "/a.md" } }],
+    ]);
+  });
+
+  test("a note which can't be read is skipped", async () => {
+    vi.spyOn(console, "error").mockImplementationOnce(() => {});
+    vi.mocked(openFilePath).mockRejectedValue(new Error("read"));
+    recordView({ view: "library" });
+    recordView({ view: "md", params: { noteId: "/bad.md" } });
+    recordView({ view: "graph" });
+    back(dispatch);
+    await vi.waitFor(() =>
+      expect(dispatch).toHaveBeenCalledWith({ view: "library" }),
+    );
+  });
+
   test("closes the panes over the view on a phone only", () => {
     store.getState().setIsSidebarOpen(true);
     window.innerWidth = 1200;

@@ -1,6 +1,6 @@
 import { store } from "@/state/store";
 import type { DispatchType } from "@/state/useCurrentView";
-import { previousView } from "@/state/viewHistory";
+import { isLastView, previousView } from "@/state/viewHistory";
 import { isMobileWidth } from "@/lib/hooks/useIsMobile";
 import { isPopupShown, usePopups } from "@/reader/popups";
 import { openFilePath } from "@/workspace/open";
@@ -34,6 +34,18 @@ const lastShown = (selector: string) =>
 
 // an overlay Escape does not close must not hold Back for ever
 let tried: Element | undefined;
+/** ms, times: an overlay closes, with its animation, within 1 s */
+const CHECK_MS = 100;
+const CHECKS = 10;
+
+/** Once closed, maybe only hidden, Back closes it again when it is shown again. */
+function forgetOnceClosed(overlay: Element, checks = CHECKS) {
+  setTimeout(() => {
+    if (tried !== overlay) return;
+    if (!isShown(overlay)) tried = undefined;
+    else if (checks > 1) forgetOnceClosed(overlay, checks - 1);
+  }, CHECK_MS);
+}
 
 function closeOverlay(): boolean {
   const overlay = lastShown(OVERLAYS);
@@ -47,6 +59,7 @@ function closeOverlay(): boolean {
         cancelable: true,
       }),
     );
+    forgetOnceClosed(overlay);
     return true;
   }
   if (!overlay) tried = undefined;
@@ -80,11 +93,13 @@ function goBack(dispatch: DispatchType): boolean {
   // a note may be gone since: the view before it then
   const { noteId } = action.params;
   openFilePath(noteId, true)
+    .catch((e) => console.error("Failed to go back to the note:", e))
     .then((note) => {
+      // Back pressed again, or another view opened meanwhile
+      if (!isLastView(action)) return;
       if (note) dispatch(action);
       else if (!goBack(dispatch)) dispatch({ view: "default" });
-    })
-    .catch((e) => console.error("Failed to go back to the note:", e));
+    });
   return true;
 }
 

@@ -62,7 +62,7 @@ export default function Chronicle() {
 
   return (
     <ErrorBoundary>
-      <div className="flex flex-1 flex-col shrink-0 py-6 px-4 sm:px-12 w-full mx-auto bg-base-100 overlfow-y-auto">
+      <div className="flex flex-1 flex-col shrink-0 py-6 px-4 sm:px-12 w-full mx-auto bg-base-100 overflow-y-auto">
         <div className="flex justify-center my-6">
           {initDir ? (
             <FindOrCreateInput

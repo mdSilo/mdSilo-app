@@ -65,7 +65,7 @@ fn is_safe_clear_target(ws: &Path, target: &Path) -> bool {
   if real.parent().is_none() {
     return false;
   }
-  if dirs::home_dir()
+  if crate::app_dirs::home_dir()
     .and_then(|h| h.canonicalize().ok())
     .is_some_and(|h| h == real)
   {

@@ -363,8 +363,14 @@ const SWIPE_PX = 50;
 /** ms: slower, it is no swipe */
 const SWIPE_MS = 800;
 
+/** px: fingers closer than this zoom no more, by a tiny move, to the limit */
+const MIN_SPREAD = 20;
+
 const distance = (t: Touches) =>
-  Math.hypot(t[0].screenX - t[1].screenX, t[0].screenY - t[1].screenY);
+  Math.max(
+    MIN_SPREAD,
+    Math.hypot(t[0].screenX - t[1].screenX, t[0].screenY - t[1].screenY),
+  );
 
 /**
  * The fingers on a page of a fixed layout: a swipe turns it, unless the page,

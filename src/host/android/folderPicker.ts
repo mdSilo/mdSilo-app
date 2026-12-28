@@ -54,12 +54,14 @@ export function pickFolder(
     nameInput.placeholder = t("New folder name");
     nameInput.setAttribute("aria-label", t("New folder name"));
     naming.append(nameInput, el("button", "btn btn-sm", t("Create")));
+    const problem = el("div", "hidden px-4 pb-2 text-sm text-error");
+    problem.setAttribute("role", "alert");
     const list = el("div", "flex-1 overflow-y-auto border-y border-base-300");
     const foot = el("div", "flex justify-end gap-2 px-4 py-3");
     const cancel = el("button", "btn btn-sm", t("Cancel"));
     const ok = el("button", "btn btn-sm btn-primary", t("Select Folder"));
     foot.append(cancel, ok);
-    box.append(head, bar, naming, list, foot);
+    box.append(head, bar, naming, problem, list, foot);
     overlay.append(box);
 
     // "": the list of the volumes
@@ -67,6 +69,7 @@ export function pickFolder(
     let shown = 0;
 
     const close = (picked: string | null) => {
+      shown++; // what is still being read or made is not shown any more
       document.removeEventListener("keydown", onKey, true);
       overlay.remove();
       resolve(picked);
@@ -82,14 +85,23 @@ export function pickFolder(
       nameInput.value = "";
       if (show) nameInput.focus();
     };
+    const showProblem = (text: string) => {
+      problem.textContent = text;
+      problem.classList.toggle("hidden", !text);
+    };
 
     const show = async (next: string) => {
       const seq = ++shown;
       let folders: Volume[] = volumes;
+      let readable = true;
       if (next) {
-        const entries = await invoke<Entry[]>("list_directory", {
-          dir: next,
-        }).catch(() => []);
+        const [entries, canRead] = await Promise.all([
+          invoke<Entry[]>("list_directory", { dir: next }).catch(() => []),
+          invoke<boolean>("android_can_read_dir", { dir: next }).catch(
+            () => false,
+          ),
+        ]);
+        readable = canRead;
         folders = entries
           .filter((e) => e.is_dir)
           .map((e) => ({ name: e.file_name, path: e.file_path }))
@@ -98,12 +110,13 @@ export function pickFolder(
       if (seq !== shown) return; // another one tapped meanwhile
       dir = next;
       showNaming(false);
+      showProblem("");
       const root = rootOf(volumes, dir);
       where.textContent = root ? root.name + dir.slice(root.path.length) : "";
       up.disabled = !dir || (dir === root?.path && volumes.length === 1);
       // the storage itself is not a workspace: all the files of the device
-      ok.disabled = !dir || dir === root?.path;
-      add.disabled = !dir;
+      ok.disabled = !dir || dir === root?.path || !readable;
+      add.disabled = !dir || !readable;
       list.replaceChildren(
         ...folders.map(({ name, path }) => {
           const row = el(
@@ -119,7 +132,15 @@ export function pickFolder(
         }),
       );
       if (!folders.length)
-        list.append(el("div", "p-4 text-sm opacity-70", t("No folders in it")));
+        list.append(
+          el(
+            "div",
+            "p-4 text-sm opacity-70",
+            readable
+              ? t("No folders in it")
+              : t("Android gives no access to this folder"),
+          ),
+        );
       list.scrollTop = 0;
     };
 
@@ -131,9 +152,16 @@ export function pickFolder(
       const name = nameInput.value.trim();
       if (!name || name.startsWith(".") || name.includes("/")) return;
       const made = `${dir}/${name}`;
-      void invoke("create_dir_recursive", { dirPath: made }).then(() =>
-        show(made),
-      );
+      showProblem("");
+      const seq = shown;
+      void invoke<boolean>("create_dir_recursive", { dirPath: made })
+        .catch(() => false)
+        .then((ok) => {
+          if (seq !== shown) return; // gone to another folder, or closed
+          if (ok) void show(made);
+          else
+            showProblem(t("The folder {name} can't be created here", { name }));
+        });
     };
     cancel.onclick = () => close(null);
     ok.onclick = () => close(dir);

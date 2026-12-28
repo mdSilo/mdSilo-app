@@ -1,6 +1,6 @@
+use crate::app_dirs::data_local_dir;
 use crate::atomic::{write_atomic, write_atomic_private};
 use chrono::offset::Local;
-use dirs::data_local_dir;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;

@@ -459,7 +459,15 @@ pub async fn read_file(file_path: String) -> String {
 // write to a file
 #[tauri::command]
 pub async fn write_file(file_path: String, text: String) -> bool {
-  write_out(&file_path, text.as_bytes())
+  write_out_blocking(file_path, text.into_bytes()).await
+}
+
+/// `write_out`, which may take long (a file in a cloud), not on a thread of the
+/// async runtime.
+async fn write_out_blocking(file_path: String, data: Vec<u8>) -> bool {
+  tauri::async_runtime::spawn_blocking(move || write_out(&file_path, &data))
+    .await
+    .unwrap_or(false)
 }
 
 /// Write the file of the path; on Android it may be the URI of a file created
@@ -476,7 +484,7 @@ pub fn write_out(file_path: &str, data: &[u8]) -> bool {
 
 #[tauri::command]
 pub async fn download_file(file_path: String, blob: Vec<u8>) -> bool {
-  write_out(&file_path, &blob)
+  write_out_blocking(file_path, blob).await
 }
 
 // rename the file
@@ -597,10 +605,25 @@ pub async fn copy_file_to_assets(
 pub async fn delete_files(paths: Vec<String>) -> bool {
   // no trash on mobile: gone for good
   #[cfg(mobile)]
-  let deleted = paths.iter().all(|p| LocalFs.remove(Path::new(p)).is_ok());
+  let delete = move || remove_all(&paths);
   #[cfg(desktop)]
-  let deleted = trash::delete_all(paths).is_ok();
-  deleted
+  let delete = move || trash::delete_all(paths).is_ok();
+  tauri::async_runtime::spawn_blocking(delete)
+    .await
+    .unwrap_or(false)
+}
+
+/// Remove each, also after one which can't be.
+/// @returns all are removed
+#[cfg(any(mobile, test))]
+fn remove_all(paths: &[String]) -> bool {
+  paths.iter().fold(true, |all, path| {
+    let removed = LocalFs.remove(Path::new(path));
+    if let Err(e) = &removed {
+      log_error(format!("Error on [delete_files: {path}]: {e}"));
+    }
+    all && removed.is_ok()
+  })
 }
 
 #[tauri::command]
@@ -623,6 +646,9 @@ fn log_watch_err(info: String) {
 /// A folder broad enough to hold everything: the root of a drive, the home.
 fn is_too_broad(dir: &Path) -> bool {
   use std::path::Component;
+  // where it leads to: not `/a/..`, nor a link to a broad one
+  let real = dir.canonicalize().unwrap_or_else(|_| lexical(dir));
+  let dir = real.as_path();
   let named = dir
     .components()
     .filter(|c| matches!(c, Component::Normal(_)))
@@ -631,14 +657,51 @@ fn is_too_broad(dir: &Path) -> bool {
     return true;
   }
   #[cfg(target_os = "android")]
-  if crate::android::is_shared_root(dir) {
+  if is_shared_root(dir) {
     return true;
   }
-  dirs::home_dir().is_some_and(|home| {
-    let a = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    let b = home.canonicalize().unwrap_or(home);
-    a == b || b.starts_with(&a)
+  crate::app_dirs::home_dir().is_some_and(|home| {
+    // the home, or above it
+    home.canonicalize().unwrap_or(home).starts_with(dir)
   })
+}
+
+/// The path without `.` and `..`, by its text only: of a dir not there.
+fn lexical(path: &Path) -> PathBuf {
+  use std::path::Component;
+  let mut out = PathBuf::new();
+  for part in path.components() {
+    match part {
+      Component::CurDir => {}
+      Component::ParentDir => {
+        out.pop();
+      }
+      part => out.push(part),
+    }
+  }
+  out
+}
+
+/// Android: a folder with all the files of a storage of the device, by any of
+/// its paths, or above it.
+#[cfg(any(target_os = "android", test))]
+fn is_shared_root(dir: &Path) -> bool {
+  let parts: Vec<_> = dir.iter().skip(1).filter_map(|p| p.to_str()).collect();
+  matches!(
+    parts[..],
+    // /storage, /sdcard
+    []
+      | [_]
+      // /storage/<SD card>, /mnt/sdcard, /data/media
+      | ["storage" | "mnt" | "data", _]
+      // /storage/emulated/0, /storage/self/primary
+      | ["storage", "emulated" | "self", _]
+      | ["data", "media" | "user", _]
+      // /mnt/media_rw/<SD card>, /mnt/user/0/primary, /mnt/user/0/emulated/0
+      | ["mnt", _, _]
+      | ["mnt", _, _, "primary" | "emulated"]
+      | ["mnt", _, _, "emulated", _]
+  )
 }
 
 /// Copy a folder out to `to`, or beside it (`to-1`...) if that exists; the
@@ -647,16 +710,22 @@ fn is_too_broad(dir: &Path) -> bool {
 /// @returns the folder to use: `to`, or the one copied to
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub fn move_out(from: &Path, to: &Path) -> std::io::Result<PathBuf> {
+  // one at a time: another one would remove the copy being made
+  static MOVING: Mutex<()> = Mutex::new(());
+  let _moving = MOVING.lock().unwrap_or_else(|e| e.into_inner());
+
   fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
       let entry = entry?;
       let target = to.join(entry.file_name());
-      if entry.file_type()?.is_dir() {
+      let kind = entry.file_type()?;
+      if kind.is_dir() {
         copy(&entry.path(), &target)?;
-      } else {
+      } else if kind.is_file() || entry.path().is_file() {
         fs::copy(entry.path(), target)?;
       }
+      // else a link to a folder, or to nothing: left in the folder renamed
     }
     Ok(())
   }
@@ -676,10 +745,17 @@ pub fn move_out(from: &Path, to: &Path) -> std::io::Result<PathBuf> {
   // whole or not at all: stopped halfway, it is copied again
   let part = target.with_extension("part");
   let _ = fs::remove_dir_all(&part);
-  copy(from, &part)?;
-  fs::rename(&part, &target)?;
+  if let Err(e) = copy(from, &part).and_then(|_| fs::rename(&part, &target)) {
+    let _ = fs::remove_dir_all(&part);
+    return Err(e);
+  }
   let done = free(&from.with_extension("moved"));
-  fs::rename(from, done.unwrap_or_else(|| from.with_extension("moved")))?;
+  let done = done.unwrap_or_else(|| from.with_extension("moved"));
+  if let Err(e) = fs::rename(from, done) {
+    // it would be copied again each time, to another folder
+    let _ = fs::remove_dir_all(&target);
+    return Err(e);
+  }
   Ok(target)
 }
 
@@ -1285,6 +1361,34 @@ mod tests {
     let _ = fs::remove_dir_all(dir);
   }
 
+  #[cfg(unix)]
+  #[test]
+  fn moves_out_past_links_and_leaves_no_part() {
+    use std::os::unix::fs::symlink;
+    let dir = temp_dir("move-out-links");
+    let (from, to) = (dir.join("app"), dir.join("ws"));
+    fs::create_dir_all(from.join("sub")).unwrap();
+    fs::write(from.join("a.md"), "a").unwrap();
+    symlink(from.join("a.md"), from.join("b.md")).unwrap();
+    symlink(&from, from.join("sub/loop")).unwrap();
+    symlink(dir.join("gone"), from.join("dangling")).unwrap();
+    assert_eq!(move_out(&from, &to).unwrap(), to);
+    assert_eq!(fs::read_to_string(to.join("b.md")).unwrap(), "a");
+    assert!(!to.join("sub/loop").exists() && !to.join("dangling").exists());
+    assert!(!dir.join("ws.part").exists());
+    let _ = fs::remove_dir_all(dir);
+  }
+
+  #[test]
+  fn removes_the_others_after_one_missing() {
+    let dir = temp_dir("remove-all");
+    fs::write(dir.join("a.md"), "a").unwrap();
+    let path = |name: &str| dir.join(name).display().to_string();
+    assert!(!remove_all(&[path("gone.md"), path("a.md")]));
+    assert!(!dir.join("a.md").exists());
+    let _ = fs::remove_dir_all(dir);
+  }
+
   #[test]
   fn kinds_of_missing_paths() {
     let missing = Path::new("/no/such/mdsilo/path");
@@ -1329,9 +1433,39 @@ mod tests {
   fn never_grants_a_whole_drive_or_home() {
     assert!(is_too_broad(Path::new("/")));
     assert!(is_too_broad(Path::new("relative/dir")));
+    assert!(is_too_broad(Path::new("/no-such-dir/..")));
     if let Some(home) = dirs::home_dir() {
       assert!(is_too_broad(&home));
+      assert!(is_too_broad(&home.join("no-such-dir/..")));
       assert!(!is_too_broad(&home.join("notes-workspace")));
     }
+  }
+
+  #[test]
+  fn knows_the_storage_of_android_by_any_path() {
+    for root in [
+      "/storage",
+      "/sdcard",
+      "/storage/emulated/0",
+      "/storage/self/primary",
+      "/storage/1234-5678",
+      "/mnt/sdcard",
+      "/mnt/media_rw/1234-5678",
+      "/mnt/user/0/primary",
+      "/mnt/user/0/emulated/0",
+      "/data/media/0",
+    ] {
+      assert!(is_shared_root(Path::new(root)), "{root}");
+    }
+    for dir in [
+      "/storage/emulated/0/Documents",
+      "/storage/1234-5678/notes",
+      "/data/user/0/com.mdsilo.app/files/mdSilo",
+      "/mnt/media_rw/1234-5678/notes",
+    ] {
+      assert!(!is_shared_root(Path::new(dir)), "{dir}");
+    }
+    let up = lexical(Path::new("/storage/emulated/0/Documents/.."));
+    assert!(is_shared_root(&up));
   }
 }

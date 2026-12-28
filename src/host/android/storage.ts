@@ -81,6 +81,22 @@ export async function androidStartupDir(wanted: string[]): Promise<string> {
   return movedTo ?? androidWorkspace();
 }
 
+/**
+ * The folder `wanted` was not opened as the access to files is not given: the
+ * private one is, in its place.
+ */
+export async function needsAccessAgain(
+  wanted: string,
+  opened: string,
+): Promise<boolean> {
+  const state = await storageState();
+  return (
+    !state.granted &&
+    isPrivateDir(opened, state) &&
+    !isPrivateDir(wanted, state)
+  );
+}
+
 /** the paths of files which are only copies in the cache, see `openOnAndroid` */
 const copies = new Set<string>();
 export const markCopy = (path: string) => copies.add(normalizeSlash(path));

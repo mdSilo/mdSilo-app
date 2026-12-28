@@ -46,6 +46,10 @@ export function previousView(): ViewAction | undefined {
   return undefined;
 }
 
+/** The view is still the last one, as `previousView` gave it: nothing shown since. */
+export const isLastView = (action: ViewAction) =>
+  entries.at(-1)?.action === action;
+
 export function resetViewHistory() {
   entries = [{ action: { view: "default" } }];
 }

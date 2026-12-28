@@ -121,6 +121,17 @@ pub trait Engine: Send + Sync {
   ) -> Result<Audio> {
     Err(format!("{} speaks, it makes no audio", self.info().id))
   }
+  /// `Audio`, of an engine which writes a file itself: a temp file with the
+  /// audio, moved to the cache by the caller, and its extension. None: made by
+  /// `synthesize`.
+  fn synthesize_file(
+    &self,
+    _text: &str,
+    _options: &SpeakOptions,
+    _config: &Config,
+  ) -> Result<Option<(PathBuf, &'static str)>> {
+    Ok(None)
+  }
   /// `Live`: stop speaking.
   fn stop(&self) {}
 }
@@ -265,7 +276,7 @@ fn shown_config(info: &EngineInfo, config: &Config) -> Config {
 // the audio made, by engine, its settings (e.g. a model), voice and text
 
 pub(crate) fn cache_dir() -> Result<PathBuf> {
-  dirs::cache_dir()
+  crate::app_dirs::cache_dir()
     .map(|dir| dir.join("mdsilo").join("tts"))
     .ok_or_else(|| "No cache dir for the speech".into())
 }
@@ -308,6 +319,14 @@ fn audio_file(
       return Ok(candidate);
     }
   }
+  if let Some((made, ext)) = engine.synthesize_file(text, options, config)? {
+    let path = dir.join(format!("{key}.{ext}"));
+    let kept = keep_file(&made, &path);
+    if kept.is_err() {
+      let _ = std::fs::remove_file(&made);
+    }
+    return kept.map(|_| path).map_err(|e| format!("{id}: {e}"));
+  }
   let audio = engine.synthesize(text, options, config)?;
   if audio.bytes.is_empty() {
     return Err(format!("{id} made no audio"));
@@ -316,6 +335,25 @@ fn audio_file(
   let path = dir.join(format!("{key}.{}", audio.ext));
   write_atomic(&path, &audio.bytes).map_err(|e| e.to_string())?;
   Ok(path)
+}
+
+/// Move the audio made to its place in the cache, on the same disk. Synced
+/// before, as `write_atomic` does: one cut off would be played for good.
+fn keep_file(made: &Path, path: &Path) -> std::io::Result<()> {
+  // to write also: Windows syncs no file opened only to read
+  let file = std::fs::OpenOptions::new()
+    .read(true)
+    .write(true)
+    .open(made)?;
+  if file.metadata()?.len() == 0 {
+    return Err(std::io::Error::other("made no audio"));
+  }
+  file.sync_all()?;
+  drop(file);
+  if let Some(dir) = path.parent() {
+    std::fs::create_dir_all(dir)?;
+  }
+  std::fs::rename(made, path)
 }
 
 #[derive(Debug, Serialize)]
@@ -570,6 +608,55 @@ mod tests {
     assert!(!read_configs(&file).contains_key("fake"));
     assert!(read_configs(&file).contains_key("other"));
     let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// writes its audio to a file, empty for no text
+  struct FileEngine(PathBuf);
+  impl Engine for FileEngine {
+    fn info(&self) -> EngineInfo {
+      EngineInfo {
+        id: "file",
+        name: "File",
+        kind: Kind::Audio,
+        online: false,
+        fields: vec![],
+      }
+    }
+    fn available(&self, _: &Config) -> bool {
+      true
+    }
+    fn voices(&self, _: &Config) -> Result<Vec<Voice>> {
+      Ok(vec![])
+    }
+    fn synthesize_file(
+      &self,
+      text: &str,
+      _: &SpeakOptions,
+      _: &Config,
+    ) -> Result<Option<(PathBuf, &'static str)>> {
+      std::fs::write(&self.0, text).map_err(|e| e.to_string())?;
+      Ok(Some((self.0.clone(), "wav")))
+    }
+  }
+
+  #[test]
+  fn a_file_made_is_moved_to_the_cache() {
+    let dir = tempfile_dir("tts-file");
+    std::fs::create_dir_all(&dir).unwrap();
+    let made = dir.join("made.wav");
+    let engine = FileEngine(made.clone());
+    let cache = dir.join("cache");
+    let options = SpeakOptions::default();
+    let config = Config::new();
+    let path = audio_file(&cache, &engine, "Hello.", &options, &config).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"Hello.");
+    assert_eq!(path.extension().unwrap(), "wav");
+    assert!(!made.exists());
+    // empty: an error, nothing left
+    assert!(audio_file(&cache, &engine, "", &options, &config).is_err());
+    assert!(!made.exists());
+    assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1);
+    let _ = std::fs::remove_dir_all(dir);
   }
 
   fn tempfile_dir(name: &str) -> PathBuf {

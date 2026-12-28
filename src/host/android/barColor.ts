@@ -5,10 +5,13 @@ function hexOf(color: string): string | undefined {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 1;
   const ctx = canvas.getContext("2d");
-  if (!ctx) return;
+  // not a color: the canvas would keep its black
+  if (!ctx || !CSS.supports("color", color)) return;
   ctx.fillStyle = color;
   ctx.fillRect(0, 0, 1, 1);
-  const rgb = [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3);
+  const [r, g, b, alpha] = ctx.getImageData(0, 0, 1, 1).data;
+  if (!alpha) return; // transparent: no color to show, not black
+  const rgb = [r, g, b];
   return `#${rgb.map((n) => n.toString(16).padStart(2, "0")).join("")}`;
 }
 

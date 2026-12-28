@@ -54,8 +54,11 @@ fn can_install() -> bool {
 }
 
 #[cfg(target_os = "android")]
-fn can_install() -> bool {
-  !cfg!(debug_assertions) && crate::android::can_update()
+async fn can_install() -> bool {
+  !cfg!(debug_assertions)
+    && tauri::async_runtime::spawn_blocking(crate::android::can_update)
+      .await
+      .unwrap_or(false)
 }
 
 /// A setting of the updater in tauri.conf.json, as the plugin reads it.
@@ -71,15 +74,24 @@ fn setting(app: &tauri::AppHandle, pointer: &str) -> Result<String, String> {
     .ok_or_else(|| format!("no {pointer} of the updater"))
 }
 
+/// more is no manifest, or no APK of the app (some 40 MB): all is in memory
+#[cfg(target_os = "android")]
+const MAX_MANIFEST: u64 = 1 << 20;
+#[cfg(target_os = "android")]
+const MAX_APK: u64 = 256 << 20;
+
 #[cfg(target_os = "android")]
 async fn fetch(
   url: &str,
+  max: u64,
   mut on_chunk: impl FnMut(u64, Option<u64>),
 ) -> Result<Vec<u8>, String> {
   let error = |e: reqwest::Error| e.to_string();
   let mut response = crate::http::client_builder()
     .connect_timeout(std::time::Duration::from_secs(15))
     .read_timeout(std::time::Duration::from_secs(60))
+    // the redirects too
+    .https_only(true)
     .build()
     .map_err(error)?
     .get(url)
@@ -88,8 +100,16 @@ async fn fetch(
     .and_then(|r| r.error_for_status())
     .map_err(error)?;
   let total = response.content_length();
-  let mut data = Vec::new();
+  let too_big = || format!("{url} is too big");
+  if total.is_some_and(|total| total > max) {
+    return Err(too_big());
+  }
+  // the size told is not trusted beyond that of a usual APK
+  let mut data = Vec::with_capacity(total.unwrap_or(0).min(64 << 20) as usize);
   while let Some(chunk) = response.chunk().await.map_err(error)? {
+    if (data.len() + chunk.len()) as u64 > max {
+      return Err(too_big());
+    }
     data.extend_from_slice(&chunk);
     on_chunk(data.len() as u64, total);
   }
@@ -145,7 +165,8 @@ pub async fn update_check(
   #[cfg(target_os = "android")]
   {
     let endpoint = setting(&app, "/endpoints/0")?;
-    let manifest = fetch(&endpoint, |_, _| {}).await?;
+    let manifest = fetch(&endpoint, MAX_MANIFEST, |_, _| {}).await?;
+    let can_install = can_install().await;
     let current = &app.package_info().version;
     let update =
       crate::update_apk::update_in(&manifest, current, std::env::consts::ARCH)?;
@@ -154,7 +175,7 @@ pub async fn update_check(
       current_version: current.to_string(),
       date: u.date.clone(),
       notes: u.notes.clone(),
-      can_install: can_install(),
+      can_install,
     });
     *pending.0.lock().map_err(|e| e.to_string())? = update;
     Ok(info)
@@ -209,7 +230,7 @@ pub async fn update_install(
   }
   #[cfg(target_os = "android")]
   {
-    if !can_install() {
+    if !can_install().await {
       return Err("this build cannot update itself".into());
     }
     // kept: the user may refuse the installer, and update later
@@ -219,7 +240,7 @@ pub async fn update_install(
       .map_err(|e| e.to_string())?
       .clone()
       .ok_or("no update to install, check first")?;
-    let apk = fetch(&update.package.url, progress_of(&app)).await?;
+    let apk = fetch(&update.package.url, MAX_APK, progress_of(&app)).await?;
     let pubkey = setting(&app, "/pubkey")?;
     tauri::async_runtime::spawn_blocking(move || {
       crate::update_apk::verify(&apk, &update.package.signature, &pubkey)?;

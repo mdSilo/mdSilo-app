@@ -30,8 +30,8 @@ export interface FoliateRenderer extends HTMLElement {
   size?: number;
   /** a fixed layout, scaled while two fingers zoom it */
   pinchZoom?: (scale: number) => void;
-  /** ends it: the zoom set next keeps the page where it was shown */
-  pinchEnd?: () => void;
+  /** ends it: the zoom set next, if `commit`, keeps the page where it was shown */
+  pinchEnd?: (commit?: boolean) => void;
   /** the page in the section shown, and its pages; not in a fixed layout */
   page?: number;
   pages?: number;

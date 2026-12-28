@@ -1,7 +1,7 @@
-//! What Android needs of its own: the dirs of the app, set before anything
-//! looks for them, and the parts only the system can do (the files behind
-//! `content://` URIs, opening links, the colors of the bars), by the
-//! plugins in gen/android: HostPlugin.kt, StoragePlugin.kt, SpeechPlugin.kt.
+//! What Android needs of its own: the dirs of the app (see app_dirs.rs), known
+//! before anything looks for them, and the parts only the system can do (the
+//! files behind `content://` URIs, opening links, the colors of the bars), by
+//! the plugins in gen/android: HostPlugin.kt, StoragePlugin.kt, SpeechPlugin.kt.
 
 use jni::JavaVM;
 use jni::objects::{JObject, JString, JValue};
@@ -14,6 +14,9 @@ use tauri::Wry;
 use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
 
 struct Dirs {
+  /// the data: the database, secrets, settings; private
+  files: PathBuf,
+  /// private
   cache: PathBuf,
   /// in the dir of the app: without the access to all files
   private_workspace: PathBuf,
@@ -24,30 +27,35 @@ static HOST: OnceLock<PluginHandle<Wry>> = OnceLock::new();
 static STORAGE: OnceLock<PluginHandle<Wry>> = OnceLock::new();
 static SPEECH: OnceLock<PluginHandle<Wry>> = OnceLock::new();
 
-/// Point the env variables which `dirs` and `temp_dir` read to the dirs of the
-/// app: Android sets none of them. Called first thing in `run()`.
+/// Ask for the dirs of the app. Called first thing in `run()`. They are not set
+/// as env variables (HOME, XDG_...): the threads of the Java VM run already, and
+/// may read the env meanwhile.
 ///
-/// - data (the database, secrets, settings): `files/mdsilo`, private
-/// - cache: `cache/`, private
+/// - data: `files/mdsilo`
+/// - cache: `cache/`
 /// - the workspace without the access to all files:
 ///   `Android/data/<app>/files/Documents/mdSilo`, deleted with the app
 pub fn init_dirs() {
   let (files, cache, documents) =
     app_dirs().expect("Error on getting the dirs of the app");
-  // SAFETY: nothing of the app runs yet, no other thread of it reads the env
-  unsafe {
-    std::env::set_var("HOME", &files);
-    std::env::set_var("XDG_DATA_HOME", &files);
-    std::env::set_var("XDG_CONFIG_HOME", &files);
-    std::env::set_var("XDG_CACHE_HOME", &cache);
-    std::env::set_var("TMPDIR", &cache);
-  }
   clean_cache(&cache);
-  let private_workspace = documents.unwrap_or(files).join(WORKSPACE);
+  let private_workspace = documents.unwrap_or_else(|| files.clone()).join(WORKSPACE);
   let _ = DIRS.set(Dirs {
+    files,
     cache,
     private_workspace,
   });
+}
+
+/// As `dirs` has them, see app_dirs.rs.
+pub fn data_local_dir() -> Option<PathBuf> {
+  DIRS.get().map(|d| d.files.clone())
+}
+pub fn cache_dir() -> Option<PathBuf> {
+  DIRS.get().map(|d| d.cache.clone())
+}
+pub fn home_dir() -> Option<PathBuf> {
+  data_local_dir()
 }
 
 type AppDirs = (PathBuf, PathBuf, Option<PathBuf>);
@@ -114,19 +122,27 @@ pub fn plugins() -> [TauriPlugin<Wry>; 3] {
   ]
 }
 
-/// Files picked and updates downloaded before are not needed any more. On
-/// startup, before the page can ask for new ones.
+/// Files picked, updates downloaded and temp files left before are not needed
+/// any more. On startup, before the page can ask for new ones.
 fn clean_cache(cache: &Path) {
-  for dir in [PICKED, UPDATE] {
+  for dir in [PICKED, UPDATE, TEMP] {
     let _ = std::fs::remove_dir_all(cache.join(dir));
   }
 }
 
+/// A new path for a temp file, to remove after use.
+fn temp_file(name: &str) -> Result<PathBuf, String> {
+  let dir = DIRS.get().ok_or("No cache dir")?.cache.join(TEMP);
+  std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+  Ok(dir.join(format!("{}-{name}", unique())))
+}
+
 const PACKAGE: &str = "com.mdsilo.app";
 const WORKSPACE: &str = "mdSilo";
-/// dirs in the cache; `update` is shared by file_paths.xml
+/// dirs in the cache; `picked` and `update` are shared by file_paths.xml
 const PICKED: &str = "picked";
 const UPDATE: &str = "update";
+const TEMP: &str = "tmp";
 
 fn ask<T: DeserializeOwned>(
   plugin: &OnceLock<PluginHandle<Wry>>,
@@ -138,6 +154,15 @@ fn ask<T: DeserializeOwned>(
     .ok_or("The app is not ready")?
     .run_mobile_plugin(command, args)
     .map_err(|e| e.to_string())
+}
+
+/// `ask` waits for the answer of the system: not on a thread of the async runtime.
+async fn blocking<T: Send + 'static>(
+  f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+  tauri::async_runtime::spawn_blocking(f)
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn call(command: &str, args: impl Serialize) -> Result<(), String> {
@@ -164,10 +189,10 @@ pub fn write_uri(uri: &str, data: &[u8]) -> Result<(), String> {
     uri: &'a str,
     path: &'a Path,
   }
-  let cache = &DIRS.get().ok_or("No cache dir")?.cache;
-  let path = cache.join(format!("save-{}", unique()));
-  std::fs::write(&path, data).map_err(|e| e.to_string())?;
-  let written = call("writeUri", Args { uri, path: &path });
+  let path = temp_file("save")?;
+  let written = std::fs::write(&path, data)
+    .map_err(|e| e.to_string())
+    .and_then(|_| call("writeUri", Args { uri, path: &path }));
   let _ = std::fs::remove_file(&path);
   written
 }
@@ -206,43 +231,58 @@ fn path_of(uri: &str) -> Option<PathBuf> {
   ask::<Found>(&STORAGE, "pathOf", Args { uri }).ok()?.path
 }
 
-/// The files behind the URIs picked, in the same order.
+/// The files behind the URIs picked, in the same order. Those to copy only if of
+/// the `extensions`, if any is given: a wrong one may be a big download.
 #[tauri::command]
-pub async fn android_picked(uris: Vec<String>) -> Result<Vec<Picked>, String> {
+pub async fn android_picked(
+  uris: Vec<String>,
+  extensions: Vec<String>,
+) -> Result<Vec<Picked>, String> {
   #[derive(Serialize)]
   struct Args<'a> {
     uri: &'a str,
     dir: &'a Path,
+    extensions: &'a [String],
   }
-  tauri::async_runtime::spawn_blocking(move || {
+  blocking(move || {
     let cache = &DIRS.get().ok_or("No cache dir")?.cache;
     uris
       .iter()
-      .map(|uri| {
+      .filter_map(|uri| {
         if let Some(path) = path_of(uri) {
-          return Ok(Picked {
+          return Some(Ok(Picked {
             path,
             copied: false,
-          });
+          }));
         }
         // a dir each: two files picked may have the same name
         let dir = cache.join(PICKED).join(unique());
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        call("copyIn", Args { uri, dir: &dir })?;
-        std::fs::read_dir(&dir)
-          .map_err(|e| e.to_string())?
-          .find_map(|entry| {
+        let args = Args {
+          uri,
+          dir: &dir,
+          extensions: &extensions,
+        };
+        let copied = std::fs::create_dir_all(&dir)
+          .map_err(|e| e.to_string())
+          .and_then(|_| call("copyIn", args))
+          .and_then(|_| std::fs::read_dir(&dir).map_err(|e| e.to_string()))
+          // none if of another type
+          .map(|mut entries| entries.find_map(|entry| Some(entry.ok()?.path())));
+        if !matches!(copied, Ok(Some(_))) {
+          let _ = std::fs::remove_dir_all(&dir);
+        }
+        copied
+          .map(|path| {
             Some(Picked {
-              path: entry.ok()?.path(),
+              path: path?,
               copied: true,
             })
           })
-          .ok_or_else(|| format!("Can't read {uri}"))
+          .transpose()
       })
       .collect()
   })
   .await
-  .map_err(|e| e.to_string())?
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -278,16 +318,21 @@ fn storage_of(access: Access) -> Result<Storage, String> {
 
 #[tauri::command]
 pub async fn android_storage() -> Result<Storage, String> {
-  storage_of(ask(&STORAGE, "state", ())?)
+  blocking(|| storage_of(ask(&STORAGE, "state", ())?)).await
+}
+
+/// The folder can be read: Android refuses some, as `Android/data`, also with
+/// the access to all files, and `list_directory` shows them as empty ones.
+#[tauri::command]
+pub async fn android_can_read_dir(dir: PathBuf) -> Result<bool, String> {
+  blocking(move || Ok(std::fs::read_dir(dir).is_ok())).await
 }
 
 /// Ask the user for the access to all files, a page of the system's settings:
 /// returns once they are back.
 #[tauri::command]
 pub async fn android_request_storage() -> Result<Storage, String> {
-  tauri::async_runtime::spawn_blocking(|| storage_of(ask(&STORAGE, "request", ())?))
-    .await
-    .map_err(|e| e.to_string())?
+  blocking(|| storage_of(ask(&STORAGE, "request", ())?)).await
 }
 
 /// The default workspace, created if missing: `Documents/mdSilo` of the
@@ -295,7 +340,7 @@ pub async fn android_request_storage() -> Result<Storage, String> {
 /// access. Notes made there before the access was given are copied out of it.
 #[tauri::command]
 pub async fn android_workspace() -> Result<PathBuf, String> {
-  tauri::async_runtime::spawn_blocking(|| {
+  blocking(|| {
     let access: Access = ask(&STORAGE, "state", ())?;
     let private = &DIRS.get().ok_or("No dirs")?.private_workspace;
     let dir = match access.volumes.first() {
@@ -310,17 +355,6 @@ pub async fn android_workspace() -> Result<PathBuf, String> {
     Ok(dir)
   })
   .await
-  .map_err(|e| e.to_string())?
-}
-
-/// A folder with all the files of the device, or above it.
-pub fn is_shared_root(dir: &Path) -> bool {
-  let named = dir.components().count();
-  // /storage/emulated/0, /storage/<SD card>
-  dir.starts_with("/storage/emulated") && named <= 4
-    || dir.starts_with("/storage")
-      && !dir.starts_with("/storage/emulated")
-      && named <= 3
 }
 
 /// The voices on the device of its speech engine, see tts/android.rs.
@@ -332,12 +366,12 @@ pub fn voices() -> Result<Vec<crate::tts::Voice>, String> {
   ask::<Voices>(&SPEECH, "voices", ()).map(|v| v.voices)
 }
 
-/// The speech of the text, a WAV file.
+/// The speech of the text, a WAV file in the temp dir: to move or remove.
 pub fn synthesize(
   text: &str,
   voice: Option<&str>,
   lang: Option<&str>,
-) -> Result<Vec<u8>, String> {
+) -> Result<PathBuf, String> {
   #[derive(Serialize)]
   struct Args<'a> {
     text: &'a str,
@@ -345,18 +379,18 @@ pub fn synthesize(
     lang: Option<&'a str>,
     path: &'a Path,
   }
-  let cache = &DIRS.get().ok_or("No cache dir")?.cache;
-  let path = cache.join(format!("speech-{}.wav", unique()));
+  let path = temp_file("speech.wav")?;
   let args = Args {
     text,
     voice,
     lang,
     path: &path,
   };
-  let made = ask::<IgnoredAny>(&SPEECH, "synthesize", args)
-    .and_then(|_| std::fs::read(&path).map_err(|e| e.to_string()));
-  let _ = std::fs::remove_file(&path);
-  made
+  if let Err(e) = ask::<IgnoredAny>(&SPEECH, "synthesize", args) {
+    let _ = std::fs::remove_file(&path);
+    return Err(e);
+  }
+  Ok(path)
 }
 
 /// The app is not updated by a store.
@@ -375,9 +409,9 @@ pub fn install(apk: &[u8]) -> Result<(), String> {
     path: &'a Path,
   }
   let dir = DIRS.get().ok_or("No cache dir")?.cache.join(UPDATE);
-  std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
   let path = dir.join("mdsilo.apk");
-  std::fs::write(&path, apk).map_err(|e| e.to_string())?;
+  // at once: the installer may still be reading the one before
+  crate::atomic::write_atomic(&path, apk).map_err(|e| e.to_string())?;
   call("install", Args { path: &path })
 }
 
@@ -388,5 +422,5 @@ pub async fn android_bar_color(color: String) -> Result<(), String> {
   struct Args {
     color: String,
   }
-  call("barColor", Args { color })
+  blocking(|| call("barColor", Args { color })).await
 }

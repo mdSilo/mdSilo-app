@@ -5,5 +5,8 @@
   <external-files-path name="workspace" path="." />
   <!-- an SD card -->
   <root-path name="storage" path="storage/" />
+  <!-- the workspace while the shared storage is not mounted, see android.rs -->
+  <files-path name="internal" path="mdSilo/" />
+  <cache-path name="picked" path="picked/" />
   <cache-path name="update" path="update/" />
 </paths>

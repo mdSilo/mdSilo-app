@@ -2,7 +2,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { store } from "@/state/store";
 import { openOnAndroid } from "./dialog";
-import { androidStartupDir, bringIn, isCopy } from "./storage";
+import {
+  androidStartupDir,
+  bringIn,
+  isCopy,
+  needsAccessAgain,
+} from "./storage";
 
 const PRIVATE = "/storage/emulated/0/Android/data/com.mdsilo.app/files/mdSilo";
 const SHARED = "/storage/emulated/0/Documents/mdSilo";
@@ -68,7 +73,16 @@ describe("openOnAndroid", () => {
     expect(vi.mocked(open).mock.calls[0][0]).not.toHaveProperty("filters");
     expect(invoke).toHaveBeenCalledWith("android_picked", {
       uris: ["content://a", "content://b"],
+      extensions: ["md"],
     });
+  });
+
+  test("the extension is of the name, not of a folder", async () => {
+    const filters = [{ name: "file", extensions: ["md", "0/readme"] }];
+    for (const path of ["/s/v1.0/README", "/s/md", "/s/.md"]) {
+      picks("content://a", [{ path, copied: false }]);
+      expect(await openOnAndroid({ filters }), path).toBeNull();
+    }
   });
 
   test("a file of another type is refused, saying so", async () => {
@@ -107,6 +121,75 @@ describe("openOnAndroid", () => {
     expect(await picked).toBe("/storage/emulated/0/Download");
     expect(document.querySelector("[data-testid=folder-picker]")).toBeNull();
     expect(open).not.toHaveBeenCalled();
+  });
+
+  test("a folder not readable, or not created, is not chosen", async () => {
+    device(true);
+    const base = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation((async (cmd: string, args: never) => {
+      if (cmd === "create_dir_recursive") return false;
+      if (cmd === "android_can_read_dir")
+        return !(args as { dir: string }).dir.endsWith("/Download");
+      return base(cmd, args);
+    }) as never);
+    const picked = openOnAndroid({ directory: true });
+    const picker = () =>
+      document.querySelector<HTMLElement>("[data-testid=folder-picker]")!;
+    const button = (text: string) =>
+      [...picker().querySelectorAll("button")].find((b) =>
+        b.textContent?.includes(text),
+      )!;
+    await vi.waitFor(() => expect(button("Download")).toBeTruthy());
+
+    const input = picker().querySelector("input")!;
+    input.value = "a:b";
+    picker()
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() =>
+      expect(picker().querySelector("[role=alert]")?.textContent).toContain(
+        "a:b",
+      ),
+    );
+    // still in the folder before
+    button("Download").click();
+    await vi.waitFor(() =>
+      expect(picker().textContent).toContain("no access to this folder"),
+    );
+    expect(button("Select Folder").disabled).toBe(true);
+    expect(button("New Folder").disabled).toBe(true);
+    button("Cancel").click();
+    expect(await picked).toBeNull();
+  });
+
+  test("a folder created after going to another one is not shown", async () => {
+    device(true);
+    const base = vi.mocked(invoke).getMockImplementation()!;
+    let created = (_ok: boolean) => {};
+    vi.mocked(invoke).mockImplementation(((cmd: string, args: never) =>
+      cmd === "create_dir_recursive"
+        ? new Promise((r) => (created = r))
+        : base(cmd, args)) as never);
+    const picked = openOnAndroid({ directory: true });
+    const picker = () =>
+      document.querySelector<HTMLElement>("[data-testid=folder-picker]")!;
+    const button = (text: string) =>
+      [...picker().querySelectorAll("button")].find((b) =>
+        b.textContent?.includes(text),
+      )!;
+    await vi.waitFor(() => expect(button("Download")).toBeTruthy());
+    picker().querySelector("input")!.value = "new";
+    picker()
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true }));
+    button("Download").click();
+    await vi.waitFor(() =>
+      expect(button("Select Folder").disabled).toBe(false),
+    );
+    created(true);
+    await new Promise((r) => setTimeout(r));
+    button("Select Folder").click();
+    expect(await picked).toBe("/storage/emulated/0/Download");
   });
 
   test("no folder without the access to files", async () => {
@@ -159,6 +242,18 @@ describe("androidStartupDir", () => {
     );
     expect(ask).toHaveBeenCalledTimes(1);
   });
+});
+
+test("a folder is asked for again only if the access was refused", async () => {
+  device(false);
+  expect(await needsAccessAgain("/storage/emulated/0/Notes", PRIVATE)).toBe(
+    true,
+  );
+  expect(await needsAccessAgain(PRIVATE, PRIVATE)).toBe(false);
+  device(true);
+  expect(await needsAccessAgain("/storage/emulated/0/Notes", SHARED)).toBe(
+    false,
+  );
 });
 
 test("bringIn copies only the copies, not over a file there", async () => {

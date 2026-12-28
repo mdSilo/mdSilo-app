@@ -6,6 +6,7 @@
 mod ai;
 #[cfg(target_os = "android")]
 mod android;
+mod app_dirs;
 mod atomic;
 mod book_images;
 mod books;
@@ -93,6 +94,8 @@ pub fn run() {
       android::android_picked,
       #[cfg(target_os = "android")]
       android::android_storage,
+      #[cfg(target_os = "android")]
+      android::android_can_read_dir,
       #[cfg(target_os = "android")]
       android::android_request_storage,
       #[cfg(target_os = "android")]

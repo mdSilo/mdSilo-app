@@ -31,6 +31,8 @@ import kotlin.concurrent.thread
 class CopyInArgs {
   lateinit var uri: String
   lateinit var dir: String
+  /** without the dot; any if none */
+  var extensions: List<String> = emptyList()
 }
 
 @InvokeArg
@@ -67,15 +69,20 @@ class HostPlugin(private val activity: Activity) : Plugin(activity) {
     this.webView = webView
   }
 
-  /** Copies the file of a URI picked into the dir, by its name. */
+  /** Copies the file of a URI picked into the dir, by its name; nothing if it is of another type. */
   @Command
   fun copyIn(invoke: Invoke) {
     val args = invoke.parseArgs(CopyInArgs::class.java)
     background(invoke) {
       val uri = Uri.parse(args.uri)
+      val name = nameOf(uri)
+      val type = name.substringAfterLast('.', "")
+      if (args.extensions.isNotEmpty() && args.extensions.none { it.equals(type, ignoreCase = true) }) {
+        return@background
+      }
       val input = resolver.openInputStream(uri) ?: error("can't read the file")
       input.use { from ->
-        File(args.dir, nameOf(uri)).outputStream().use { from.copyTo(it) }
+        File(args.dir, name).outputStream().use { from.copyTo(it) }
       }
     }
   }
@@ -95,10 +102,10 @@ class HostPlugin(private val activity: Activity) : Plugin(activity) {
   /** Opens a link, or a file by its path. */
   @Command
   fun open(invoke: Invoke) {
-    val target = invoke.parseArgs(OpenArgs::class.java).target
+    val target = invoke.parseArgs(OpenArgs::class.java).target.trim()
     try {
       val intent = Intent(Intent.ACTION_VIEW)
-      if (target.startsWith("/") || target.startsWith("file://")) {
+      if (target.startsWith("/") || target.startsWith("file://", ignoreCase = true)) {
         val file = File(if (target.startsWith("/")) target else Uri.parse(target).path ?: "")
         val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
         val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase())
