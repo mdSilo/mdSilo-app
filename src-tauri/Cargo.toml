@@ -1,6 +1,6 @@
 [package]
 name = "mdsilo"
-version = "0.8.5"
+version = "0.8.6"
 description = "mdSilo: From reading to knowledge."
 authors = ["dloh"]
 license = "AGPL-3.0-or-later"
@@ -19,7 +19,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.8.1", features = [] }
 
 [dependencies]
-serde_json = "1.0.157"
+serde_json = "1.0.158"
 serde = { version = "1.0.230", features = ["derive"] }
 tauri = { version = "2.13.1", features = ["tray-icon", "protocol-asset"] }
 tauri-plugin-dialog = "2.9.0"
@@ -40,8 +40,8 @@ tantivy-jieba = "0.21.0"
 # the fontconfig settings itself on Linux
 fontdb = "0.24.0"
 # plugins installed from a .zip, see custom_plugins.rs
-zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+flate2 = { version = "1.2.0", default-features = false, features = ["zlib-rs"] }
 # the books read for their metadata, cover and text, see ebook/; all pure
 # Rust, quick-xml, html5ever (by dom_query), url and encoding_rs are in the
 # tree already
@@ -68,11 +68,11 @@ iroh-mainline-address-lookup = "0.6.1"
 n0-future = "0.3.2"
 # the invites to circles, compact
 postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
-tokio = { version = "1.55.0", features = ["rt", "sync", "time", "macros"] }
+tokio = { version = "1.55.1", features = ["rt", "sync", "time", "macros"] }
 # the share codes as QR codes, SVG
 qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 ## rss reader
-reqwest = { version = "0.13.5", features = ["json", "socks", "blocking"] }
+reqwest = { version = "0.13.6", features = ["json", "socks", "blocking"] }
 rss = { version = "2.0.12", features = ["serde"] }
 atom_syndication = "0.12.7"
 bytes = "1.12.2"

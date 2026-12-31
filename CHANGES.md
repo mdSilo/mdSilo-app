@@ -1,8 +1,12 @@
 # Changelog 
 
-## app-v0.8.5
+## app-v0.8.6
 
 Unreleased
+
+## app-v0.8.5
+
+2026-12-31
 
 - Android: A first version of the app, see Development in the README. Any folder or file of the device is opened in place, once the access to files is given; notes and books are in Documents/mdSilo and stay when the app is uninstalled. Reads aloud with the voices of the device, offline. Updates itself from the GitHub releases
 - Reader: On a touch screen, swipe to turn the pages of a PDF, and pinch to zoom it

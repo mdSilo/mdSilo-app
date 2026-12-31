@@ -1,6 +1,6 @@
 {
   "productName": "mdsilo",
-  "version": "0.8.5",
+  "version": "0.8.6",
   "identifier": "mdsilo",
   "build": {
     "frontendDist": "../dist",
