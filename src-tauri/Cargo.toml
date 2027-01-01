@@ -93,7 +93,7 @@ open = "5.4.5"
 
 # see android.rs; jni as tao has it. The roots of TLS: see http.rs
 [target.'cfg(target_os = "android")'.dependencies]
-jni = "0.21"
+jni = "0.22"
 ndk-context = "0.1"
 webpki-root-certs = "1"
 # the self updater, see update_apk.rs; both as tauri-plugin-updater has them
